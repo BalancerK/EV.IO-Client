@@ -1,0 +1,243 @@
+// The render worker: owns the canvas (OffscreenCanvas), draws the map and players from the snapshots
+// the net worker sends through a MessagePort. Main thread only forwards input and size.
+import * as THREE from "three/webgpu";
+import { readAnimationFile, readMapFile, readSkinnedModel } from "../../assets/src/evformat.ts";
+import { F, HEADER, P, PLAYER_STRIDE, type RosterEntry, type WorldMessage } from "../../world/src/snapshot.ts";
+import { buildCharacterTemplate, CharacterInstance, type CharacterTemplate, type PlayerFrame } from "./character.ts";
+import { applyLegacyColour, GAME } from "./look.ts";
+import { buildMapScene } from "./map-scene.ts";
+import type { Shading } from "./materials.ts";
+
+export interface InitMessage {
+  type: "init"; canvas: OffscreenCanvas; width: number; height: number; dpr: number;
+  assetBase: string; world: MessagePort; forceWebGL: boolean; shadows: boolean;
+  /** Draw this map instead of the one the world names (look checks). */
+  mapOverride?: string;
+}
+export interface ResizeMessage { type: "resize"; width: number; height: number; dpr: number }
+export interface CameraPose { position: [number, number, number]; quaternion: [number, number, number, number]; fov: number }
+export interface CameraMessage { type: "camera"; mode?: "follow" | "first" | "free"; next?: number; dx?: number; dy?: number; zoom?: number; move?: [number, number, number]; pose?: CameraPose | null; players?: boolean }
+export type RenderIn = InitMessage | ResizeMessage | CameraMessage;
+export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string }
+
+const DEFAULT_SKIN = "/sites/default/files/skins/default_2.evskin";
+const ZOMBIE_SKIN = "/sites/default/files/skins/zombiebot_0.evskin";
+const DEFAULT_ANIM = "/sites/default/files/animations/male_2.evanim";
+
+let renderer: THREE.WebGPURenderer;
+let backend = "starting";
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(GAME.DEFAULT_FOV, 1, 0.1, GAME.DEFAULT_CAMERA_FAR);
+camera.rotation.order = "YXZ";
+let sky: THREE.Mesh | null = null;
+let assetBase = "";
+let status = "waiting for the world";
+let mapName = "";
+let mapStats: unknown;
+let shading: Shading | undefined;
+let shadows = true;
+let mapOverride = "";
+
+// world
+let prev: Float32Array | null = null, cur: Float32Array | null = null, curAt = 0;
+let roster: RosterEntry[] = [];
+const characters = new Map<number, CharacterInstance>();
+const templates = new Map<string, Promise<CharacterTemplate | null>>();
+let loadedMap = "";
+
+// camera
+let mode: "follow" | "first" | "free" = "follow";
+let fixedPose: CameraPose | null = null;
+let drawPlayers = true;
+let followIndex = 0;
+let orbitYaw = 0, orbitPitch = -0.3, zoom = 1;
+const freePos = new THREE.Vector3(0, 30, 0);
+
+const post = (m: unknown) => (self as unknown as Worker).postMessage(m);
+
+async function fetchBytes(path: string): Promise<Uint8Array> {
+  const res = await fetch(assetBase + path);
+  if (!res.ok) throw new Error(`${res.status} ${path}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+const pathOf = (url: string) => { try { return new URL(url, "https://ev.io").pathname; } catch { return url; } };
+
+async function loadMap(url: string, name: string) {
+  if (loadedMap === url) return;
+  loadedMap = url; mapName = name;
+  status = "loading map " + name;
+  const t0 = performance.now();
+  const bytes = await fetchBytes(pathOf(url));
+  const t1 = performance.now();
+  const map = readMapFile(bytes);
+  const t2 = performance.now();
+  const maxTex = (renderer.backend as any).device?.limits?.maxTextureDimension2D ?? 4096;
+  const built = await buildMapScene(map, { shadows, maxShadowMapSize: maxTex });
+  shading = built.shading;
+  const t3 = performance.now();
+  scene.add(built.model);
+  for (const l of built.lights) { scene.add(l); if ((l as THREE.DirectionalLight).target) scene.add((l as THREE.DirectionalLight).target); }
+  scene.fogNode = built.fogNode;
+  scene.background = built.background;
+  if (built.sky) { sky = built.sky; scene.add(sky); }
+  camera.far = built.far; camera.near = built.near; camera.updateProjectionMatrix();
+  const s = map.playerSpawns[0]?.position;
+  if (s) freePos.set(-s.x, s.y + 10, s.z);
+  mapStats = { ...built.stats, mb: +(bytes.length / 1048576).toFixed(1), fetchMs: Math.round(t1 - t0), parseMs: Math.round(t2 - t1), buildMs: Math.round(t3 - t2) };
+  status = "map ready";
+}
+
+function template(skinPath: string): Promise<CharacterTemplate | null> {
+  let t = templates.get(skinPath);
+  if (!t) {
+    t = Promise.all([fetchBytes(skinPath), fetchBytes(DEFAULT_ANIM)])
+      .then(([s, a]) => buildCharacterTemplate(readSkinnedModel(s), readAnimationFile(a), shading))
+      .catch((e) => { status = "character failed: " + e; return null; });
+    templates.set(skinPath, t);
+  }
+  return t;
+}
+const pending = new Set<number>();
+function ensureCharacter(slot: number, zombie: boolean) {
+  if (characters.has(slot) || pending.has(slot)) return;
+  pending.add(slot);
+  template(zombie ? ZOMBIE_SKIN : DEFAULT_SKIN).then((t) => {
+    pending.delete(slot);
+    if (!t || characters.has(slot)) return;
+    const c = new CharacterInstance(t, zombie);
+    characters.set(slot, c);
+    scene.add(c.object);
+  });
+}
+
+function onWorld(m: WorldMessage) {
+  if (m.type === "map") loadMap(mapOverride || m.url, mapOverride ? pathOf(mapOverride) : m.name).catch((e) => { status = "map failed: " + e; });
+  else if (m.type === "roster") {
+    roster = m.roster;
+    const slots = new Set(roster.map((r) => r.slot));
+    for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); characters.delete(slot); }
+  } else if (m.type === "tick") { prev = cur; cur = m.buffer; curAt = performance.now(); }
+}
+
+const frame: PlayerFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, vx: 0, vz: 0, scale: 1, crouching: false, grounded: true, sprinting: false, ticksSinceLastShot: 99, bounceStrength: 0, zombie: false };
+const lerpAngle = (a: number, b: number, t: number) => a + (b - a) * t; // ev.io lerps yaw linearly too
+
+function playerAt(slot: number, t: number): PlayerFrame | null {
+  if (!cur) return null;
+  const o = HEADER + slot * PLAYER_STRIDE;
+  if (o + PLAYER_STRIDE > cur.length) return null;
+  const flags = cur[o + P.FLAGS];
+  if (!(flags & F.PRESENT) || !(flags & F.IN_GAME)) return null;
+  const hasPrev = !!prev && o + PLAYER_STRIDE <= prev.length && (prev[o + P.FLAGS] & F.PRESENT) !== 0;
+  const a = hasPrev ? prev! : cur;
+  const snap = !hasPrev || flags & F.JUST_TELEPORTED || cur[o + P.TICKS_SINCE_RESPAWN] < 2 || a[o + P.HEALTH] <= 0;
+  const k = snap ? 1 : t;
+  frame.x = a[o + P.X] + (cur[o + P.X] - a[o + P.X]) * k;
+  frame.y = a[o + P.Y] + (cur[o + P.Y] - a[o + P.Y]) * k;
+  frame.z = a[o + P.Z] + (cur[o + P.Z] - a[o + P.Z]) * k;
+  frame.yaw = lerpAngle(a[o + P.YAW], cur[o + P.YAW], hasPrev ? t : 1);
+  frame.pitch = lerpAngle(a[o + P.PITCH], cur[o + P.PITCH], hasPrev ? t : 1);
+  frame.vx = cur[o + P.VX]; frame.vz = cur[o + P.VZ];
+  frame.scale = cur[o + P.SCALE] || 1;
+  frame.crouching = (flags & F.CROUCHING) !== 0; frame.grounded = (flags & F.GROUNDED) !== 0;
+  frame.sprinting = (flags & F.SPRINTING) !== 0; frame.zombie = (flags & F.ZOMBIE) !== 0;
+  frame.ticksSinceLastShot = cur[o + P.TICKS_SINCE_LAST_SHOT]; frame.bounceStrength = cur[o + P.BOUNCE_STRENGTH];
+  return frame;
+}
+
+let last = performance.now(), frames = 0, frameMsSum = 0, statsAt = performance.now();
+function render() {
+  const now = performance.now(), dt = Math.min((now - last) / 1000, 0.1);
+  last = now;
+  const t = Math.min((now - curAt) / GAME.TICK_LENGTH_MILLIS, 1);
+  const tick = cur ? cur[0] : 0, timeScale = cur ? cur[1] || 1 : 1;
+  const f = tick + t;
+  const followed = roster.length ? roster[((followIndex % roster.length) + roster.length) % roster.length] : undefined;
+  let eye: PlayerFrame | null = null;
+
+  for (const r of roster) {
+    const p = playerAt(r.slot, t);
+    const alive = p && (cur![HEADER + r.slot * PLAYER_STRIDE + P.HEALTH] > 0);
+    const c = characters.get(r.slot);
+    if (!p || !alive || !drawPlayers) { if (c) c.object.visible = false; continue; }
+    if (r === followed) eye = { ...p };
+    ensureCharacter(r.slot, p.zombie);
+    if (!c) continue;
+    c.object.visible = !(mode === "first" && r === followed);
+    c.update(p, f, dt, timeScale);
+  }
+
+  if (fixedPose) {
+    camera.position.set(...fixedPose.position);
+    camera.quaternion.set(...fixedPose.quaternion);
+    if (camera.fov !== fixedPose.fov) { camera.fov = fixedPose.fov; camera.updateProjectionMatrix(); }
+  } else if (mode === "free" || !eye) {
+    camera.position.copy(freePos);
+    camera.rotation.set(orbitPitch, orbitYaw, 0);
+  } else if (mode === "first") {
+    camera.position.set(eye.x, eye.y + (eye.crouching ? GAME.PLAYER_HEIGHT_DUCKED_CAMERA : GAME.PLAYER_HEIGHT_CAMERA), eye.z);
+    camera.rotation.set(eye.pitch, eye.yaw, 0);
+  } else {
+    // third person behind the player, ev.io's offsets; drag turns around the player
+    const yaw = eye.yaw + orbitYaw, pitch = Math.max(-1.4, Math.min(1.4, eye.pitch * 0.5 + orbitPitch + 0.3));
+    camera.rotation.set(pitch, yaw, 0);
+    const back = new THREE.Vector3(GAME.THIRD_PERSON_CAM_OFFSET_X, 0, GAME.THIRD_PERSON_CAM_DIST * zoom).applyEuler(camera.rotation);
+    camera.position.set(eye.x, eye.y + GAME.PLAYER_HEIGHT_CAMERA + GAME.THIRD_PERSON_CAM_OFFSET_Y, eye.z).add(back);
+  }
+  if (sky) sky.position.copy(camera.position);
+
+  const r0 = performance.now();
+  renderer.render(scene, camera);
+  frameMsSum += performance.now() - r0;
+  frames++;
+  if (now - statsAt >= 1000) {
+    const info = renderer.info.render;
+    const s: RenderStats = {
+      type: "stats", backend, fps: Math.round((frames * 1000) / (now - statsAt)), frameMs: +(frameMsSum / frames).toFixed(2),
+      drawCalls: info.drawCalls, triangles: info.triangles, players: characters.size, map: mapName, status, mapStats,
+      following: followed?.name, mode,
+    };
+    post(s);
+    frames = 0; frameMsSum = 0; statsAt = now;
+  }
+}
+
+async function init(m: InitMessage) {
+  assetBase = m.assetBase;
+  renderer = new THREE.WebGPURenderer({ canvas: m.canvas as unknown as HTMLCanvasElement, antialias: true, forceWebGL: m.forceWebGL });
+  await renderer.init();
+  backend = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? "WebGPU" : "WebGL 2";
+  shadows = m.shadows;
+  mapOverride = m.mapOverride ?? "";
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.VSMShadowMap;
+  applyLegacyColour(renderer);
+  resize(m.width, m.height, m.dpr);
+  m.world.onmessage = (e) => onWorld(e.data as WorldMessage);
+  renderer.setAnimationLoop(render);
+}
+
+function resize(w: number, h: number, dpr: number) {
+  renderer.setPixelRatio(dpr);
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+
+self.onmessage = (e: MessageEvent<RenderIn>) => {
+  const m = e.data;
+  if (m.type === "init") init(m).catch((err) => post({ type: "error", message: String(err?.stack ?? err) }));
+  else if (m.type === "resize") resize(m.width, m.height, m.dpr);
+  else if (m.type === "camera") {
+    if (m.mode) { mode = m.mode; orbitYaw = 0; orbitPitch = mode === "free" ? -0.3 : 0; zoom = 1; }
+    if (m.next) followIndex += m.next;
+    if (m.pose !== undefined) { fixedPose = m.pose; if (!m.pose) { camera.fov = GAME.DEFAULT_FOV; camera.updateProjectionMatrix(); } }
+    if (m.players !== undefined) drawPlayers = m.players;
+    if (m.dx || m.dy) { orbitYaw -= (m.dx ?? 0) * 0.004; orbitPitch = Math.max(-1.5, Math.min(1.5, orbitPitch - (m.dy ?? 0) * 0.004)); }
+    if (m.zoom) zoom = Math.max(0.3, Math.min(4, zoom * (m.zoom > 0 ? 1.1 : 1 / 1.1)));
+    if (m.move) {
+      const v = new THREE.Vector3(...m.move).applyEuler(new THREE.Euler(orbitPitch, orbitYaw, 0, "YXZ"));
+      freePos.add(v);
+    }
+  }
+};

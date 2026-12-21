@@ -1,0 +1,92 @@
+// Development viewer: builds apps/viewer and serves it on http://127.0.0.1:5178
+//
+//   node tools/viewer.ts            build, watch and serve
+//   node tools/viewer.ts --build    build once (dist/viewer)
+//
+// /fixture.json   the recorded match (packages/protocol/test/fixtures)
+// /ev/<path>      ev.io model and map files, fetched once from ev.io into work/assets (local cache,
+//                 gitignored, never committed or shipped). Only ev.io's model formats are passed.
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import zlib from "node:zlib";
+import * as esbuild from "esbuild";
+
+const root = path.resolve(import.meta.dirname, "..");
+const out = path.join(root, "dist/viewer");
+const cacheDir = path.join(root, "work/assets");
+const fixture = path.join(root, "packages/protocol/test/fixtures/custom-lobby-1-7-1.json.gz");
+const port = Number(process.env.VIEWER_PORT ?? 5178);
+
+// three/addons import "three"; point it at the WebGPU build so there is one copy of three.
+const threeWebGPU: esbuild.Plugin = {
+  name: "three-webgpu",
+  setup(b) {
+    b.onResolve({ filter: /^three$/ }, () => ({ path: path.join(root, "node_modules/three/build/three.webgpu.js") }));
+  },
+};
+const options: esbuild.BuildOptions = {
+  entryPoints: {
+    "main": path.join(root, "apps/viewer/main.ts"),
+    "render-worker": path.join(root, "packages/render/src/worker.ts"),
+    "replay-worker": path.join(root, "packages/client/src/replay-worker.ts"),
+  },
+  outdir: out, bundle: true, format: "esm", target: "es2022", sourcemap: true, minify: false,
+  plugins: [threeWebGPU], logLevel: "info",
+};
+
+fs.mkdirSync(out, { recursive: true });
+fs.copyFileSync(path.join(root, "apps/viewer/index.html"), path.join(out, "index.html"));
+
+if (process.argv.includes("--build")) {
+  await esbuild.build(options);
+  process.exit(0);
+}
+const ctx = await esbuild.context(options);
+await ctx.watch();
+
+const types: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".map": "application/json", ".json": "application/json" };
+const MODEL = /^\/(sites\/default\/files|dist\/[\w.-]+\/public\/data)\/[^?#]+\.(evmap|evskin|evanim|evobj)$/;
+const inflight = new Map<string, Promise<Buffer>>();
+
+async function evAsset(p: string): Promise<Buffer> {
+  const file = path.join(cacheDir, decodeURIComponent(p).replace(/[^\w.-]+/g, "_"));
+  if (fs.existsSync(file)) return fs.readFileSync(file);
+  let job = inflight.get(file);
+  if (!job) {
+    job = (async () => {
+      const res = await fetch("https://ev.io" + p, { headers: { "user-agent": "Mozilla/5.0 (EV.IO Client dev viewer)" } });
+      if (!res.ok) throw Object.assign(new Error(`ev.io ${res.status}`), { status: res.status });
+      const buf = Buffer.from(await res.arrayBuffer());
+      fs.mkdirSync(cacheDir, { recursive: true });
+      fs.writeFileSync(file, buf);
+      return buf;
+    })().finally(() => inflight.delete(file));
+    inflight.set(file, job);
+  }
+  return job;
+}
+
+http.createServer(async (req, res) => {
+  const url = new URL(req.url ?? "/", "http://x");
+  try {
+    if (url.pathname === "/fixture.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(zlib.gunzipSync(fs.readFileSync(fixture)));
+    } else if (url.pathname.startsWith("/ev/")) {
+      const p = url.pathname.slice(3);
+      if (!MODEL.test(p)) { res.writeHead(403); res.end("only ev.io model files"); return; }
+      const body = await evAsset(p);
+      res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store" });
+      res.end(body);
+    } else {
+      const f = path.join(out, url.pathname === "/" ? "index.html" : path.normalize(url.pathname));
+      if (!f.startsWith(out) || !fs.existsSync(f)) { res.writeHead(404); res.end(); return; }
+      res.writeHead(200, { "content-type": types[path.extname(f)] ?? "application/octet-stream", "cache-control": "no-store" });
+      res.end(fs.readFileSync(f));
+    }
+  } catch (e) {
+    res.writeHead((e as { status?: number }).status ?? 500);
+    res.end(String(e));
+  }
+}).listen(port, "127.0.0.1", () => console.log(`viewer: http://127.0.0.1:${port}/`));

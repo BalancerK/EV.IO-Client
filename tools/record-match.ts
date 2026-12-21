@@ -13,59 +13,28 @@
 // the extension.
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
 import zlib from "node:zlib";
-import { chromium } from "playwright";
+import { launchWithExtension, makeHarnessExtension, openCustomLobby, root } from "./harness.ts";
 import schema171 from "../packages/protocol/schema/1-7-1.json" with { type: "json" };
 import { StateDecoder, type Schema, type StateView } from "../packages/protocol/src/decode.ts";
 
-const root = path.resolve(import.meta.dirname, "..");
-const enhancer = path.resolve(process.env.EVIO_UI_ENHANCER || path.join(root, "../research-notes/EV.IO UI Enhancer"));
 const seconds = Number(process.env.EVIO_SECONDS || 40), bots = Number(process.env.EVIO_BOTS || 8);
 const map = process.env.EVIO_MAP || "Winter-Evasion";
-if (!process.env.EVIO_BROWSER) throw new Error("EVIO_BROWSER: path to a Chromium browser (e.g. Opera Air)");
 
 // 1) harness copy of the extension, with the recorder patch
-const ext = path.join(root, "work/harness-ext");
-fs.rmSync(ext, { recursive: true, force: true });
-for (const f of execFileSync("git", ["ls-files", "-z"], { cwd: enhancer, encoding: "utf8" }).split("\0").filter(Boolean)) {
-  fs.mkdirSync(path.dirname(path.join(ext, f)), { recursive: true });
-  fs.copyFileSync(path.join(enhancer, f), path.join(ext, f));
-}
-const hookFile = path.join(ext, "page-socket-hook.js");
-let hook = fs.readFileSync(hookFile, "utf8");
-const anchor = "    const patches = [\n";
-if (hook.split(anchor).length !== 2) throw new Error("UI Enhancer patch list not found");
-hook = hook.replace(anchor, anchor + `        {
-            name: 'EV.IO-Client harness: record applyGameStateDiff calls',
-            from: 't.applyGameStateDiff=function(e,a){var n=(0,t.cloneGameStateView)(e)',
-            to: 't.applyGameStateDiff=function(e,a){return globalThis.__evioRecDiff?globalThis.__evioRecDiff(e,a,t.__evioApplyDiff):t.__evioApplyDiff(e,a)},t.__evioApplyDiff=function(e,a){var n=(0,t.cloneGameStateView)(e)',
-        },
-`);
-fs.writeFileSync(hookFile, hook);
+const ext = makeHarnessExtension("harness-ext", [{
+  name: "EV.IO-Client harness: record applyGameStateDiff calls",
+  from: "t.applyGameStateDiff=function(e,a){var n=(0,t.cloneGameStateView)(e)",
+  to: "t.applyGameStateDiff=function(e,a){return globalThis.__evioRecDiff?globalThis.__evioRecDiff(e,a,t.__evioApplyDiff):t.__evioApplyDiff(e,a)},t.__evioApplyDiff=function(e,a){var n=(0,t.cloneGameStateView)(e)",
+}]);
 
 // 2) browser, lobby, bots
-const profile = fs.mkdtempSync(path.join(root, "work/profile-"));
-const ctx = await chromium.launchPersistentContext(profile, {
-  executablePath: process.env.EVIO_BROWSER, headless: true, viewport: { width: 1280, height: 720 },
-  args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`],
-});
+const { ctx, profile } = await launchWithExtension(ext, true);
 const decoder = new StateDecoder(schema171 as Schema);
 const report = { map, bots, seconds, calls: 0, chained: 0, equal: 0, scanStopped: 0, mismatches: [] as any[], mismatchPaths: {} as Record<string, number> };
 const fixture = { build: "1-7-1", source: "UI Enhancer custom-lobby sim, recorded by tools/record-match.ts", map, bots, initial: null as StateView | null, bodies: [] as unknown[][] };
 try {
-  const worker = ctx.serviceWorkers().find((w) => w.url().startsWith("chrome-extension:")) || (await ctx.waitForEvent("serviceworker"));
-  for (let i = 0; i < 50 && !(await worker.evaluate("typeof sim !== 'undefined'")); i++) await new Promise((r) => setTimeout(r, 200));
-  // sim, hostLobbyCode and ensureGameServerStarted are top-level bindings of the extension's
-  // service worker script, reachable by name only.
-  await worker.evaluate(`(async () => {
-    hostLobbyCode = "evio-client-harness";
-    sim.gameServer.settings.set("startupMap", ${JSON.stringify(map)}, "evio-client-harness");
-    await ensureGameServerStarted();
-  })()`);
-  const page = await ctx.newPage();
-  await page.routeWebSocket(/.*/, (s) => s.close());
-  await page.addInitScript(() => {
+  const { page, worker } = await openCustomLobby(ctx, "evio-client-harness", map, () => {
     const g = globalThis as any;
     // Plain copy of ev.io's state: Vector3 → {x,y,z}; class instances → own enumerable fields.
     const norm = (v: any): any => {
@@ -84,8 +53,6 @@ try {
       return n;
     };
   });
-  await page.goto("https://ev.io/?evioCustom=evio-client-harness", { waitUntil: "domcontentloaded", timeout: 60000 });
-  await page.getByText("CLICK TO PLAY", { exact: true }).waitFor({ timeout: 90000 });
   await worker.evaluate(`for (let i = 0; i < ${bots}; i++) sim.gameServer.spawnBot({});`);
   await page.locator("#canvas").click();
   await new Promise((r) => setTimeout(r, 3000));

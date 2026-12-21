@@ -1,0 +1,113 @@
+// An .evmap -> what the scene needs: the model, lights, fog, sky and far plane (ev.io: the map's
+// buildSceneObjects, GradientSkybox and HackFogExpSmooth).
+import * as THREE from "three/webgpu";
+import { cameraProjectionMatrix, clamp, color, densityFogFactor, float, fog, max, mix, modelViewMatrix, normalize, positionLocal, positionView, uniform, vec4 } from "three/tsl";
+import type { MapFile } from "../../assets/src/evformat.ts";
+import { MaterialSet, type Shading } from "./materials.ts";
+import { buildStaticModel, type StaticModelStats } from "./static-model.ts";
+import { decodeCubeTexture, decodeTextures } from "./textures.ts";
+import { GAME, LEGACY_LIGHT_SCALE } from "./look.ts";
+
+export interface MapScene {
+  model: THREE.Group;
+  lights: THREE.Light[];
+  fogNode: any | null;
+  sky: THREE.Mesh | null;
+  background: THREE.CubeTexture | null;
+  far: number;
+  near: number;
+  stats: StaticModelStats & { textures: number; lights: number };
+  /** Shadow context for other models in this map (characters). */
+  shading: Shading;
+}
+
+export interface MapSceneOptions { shadows: boolean; maxShadowMapSize: number }
+
+export async function buildMapScene(map: MapFile, options: MapSceneOptions): Promise<MapScene> {
+  // Skybox faces are not material textures; ev.io leaves them out of the texture list it loads.
+  const sky = map.skybox && map.skybox.leftIndex >= 0
+    ? [map.skybox.leftIndex, map.skybox.rightIndex, map.skybox.upIndex, map.skybox.downIndex, map.skybox.frontIndex, map.skybox.backIndex]
+    : [];
+  const textures = await decodeTextures(map.textures.map((t, i) => (sky.includes(i) ? { format: t.format, bytes: new Uint8Array(0) } : t)));
+  const background = sky.length ? await decodeCubeTexture(sky.map((i) => map.textures[i])).catch(() => null) : null;
+
+  const lights: THREE.Light[] = [];
+  let shadowCasters = 0, shadowStrength = 1;
+  let main: THREE.DirectionalLight | null = null;
+  for (const l of map.directionalLights) {
+    const d = new THREE.DirectionalLight(new THREE.Color(l.color.r, l.color.g, l.color.b), l.intensity * LEGACY_LIGHT_SCALE);
+    if (l.features & 1 && ++shadowCasters === 1) {
+      const p = map.shadowSettings.position, ss = map.shadowSettings;
+      d.position.set(-p.x, p.y, p.z);
+      d.target.position.set(-p.x - l.direction.x, p.y + l.direction.y, p.z + l.direction.z);
+      // ev.io: VSM, drawn once (the map does not move), up to 4096², bias -3e-4, radius 5
+      d.castShadow = true;
+      const size = Math.min(4096, options.maxShadowMapSize);
+      d.shadow.mapSize.set(size, size);
+      d.shadow.camera.near = 0.5; d.shadow.camera.far = ss.far;
+      d.shadow.camera.left = -ss.halfWidth; d.shadow.camera.right = ss.halfWidth;
+      d.shadow.camera.top = ss.halfHeight; d.shadow.camera.bottom = -ss.halfHeight;
+      // ev.io's bias is -3e-4. r184 keeps the VSM moments in half floats (r116: 16-bit fixed point),
+      // whose rounding near depth 0.5 (~5e-4, twice: one per blur pass) is more than that bias and
+      // speckles lit surfaces; -1e-3 covers it.
+      d.shadow.bias = -1e-3; d.shadow.radius = 5;
+      d.shadow.autoUpdate = false; d.shadow.needsUpdate = true;
+      if (l.features & 2) shadowStrength = l.shadowStrength;
+      main = d;
+    } else if (l.features & 1) {
+      continue; // ev.io disables a second shadow-casting light
+    } else {
+      d.position.set(l.direction.x, -l.direction.y, -l.direction.z); // -direction, mirrored on X
+      d.target.position.set(0, 0, 0);
+    }
+    lights.push(d);
+  }
+  // With shadows off ev.io still has the patched shader for the main light (no mesh receives):
+  // the facing cut and shadow strength still apply, through the lighting model.
+  const shading: Shading = { main, inverseStrength: 1 - shadowStrength, facingCut: true };
+  if (main && !options.shadows) main.castShadow = false;
+  const materials = new MaterialSet(map.materials, map.materialsEx, textures, shading);
+  const { object, stats } = buildStaticModel(map.rootObject, map.meshes, materials, options.shadows);
+  if (map.features & 2 && map.lightProbes?.length) {
+    // Every probe has coefficients (1,1,1) and three sums probes, so they add up to one probe.
+    const sh = new THREE.SphericalHarmonics3();
+    for (const c of sh.coefficients) c.set(map.lightProbes.length, map.lightProbes.length, map.lightProbes.length);
+    lights.push(new THREE.LightProbe(sh, 1));
+  }
+  if (map.features & 1) {
+    const s = map.hemisphereSkyColor!, g = map.hemisphereGroundColor!;
+    lights.push(new THREE.HemisphereLight(new THREE.Color(s.r, s.g, s.b), new THREE.Color(g.r, g.g, g.b), map.hemisphereIntensity! * LEGACY_LIGHT_SCALE));
+  }
+
+  const far = map.featuresExt & 8 && map.cameraFarPlane ? map.cameraFarPlane : GAME.DEFAULT_CAMERA_FAR;
+  // ev.io's fog: max(exp2 fog, a linear ramp over the last 30% before the far plane).
+  let fogNode = null;
+  if (map.fogDensity > 1e-9) {
+    const depth = positionView.z.negate();
+    const lastMile = clamp(depth.div(far), 0.7, 1).sub(0.7).div(0.3);
+    fogNode = fog(color(new THREE.Color(map.fogColor.r, map.fogColor.g, map.fogColor.b)), max(lastMile, densityFogFactor(float(map.fogDensity))));
+  }
+
+  return {
+    shading,
+    model: object, lights, fogNode, sky: map.gradientSkybox ? gradientSky(map.gradientSkybox) : null, background, far, near: far / 1e4,
+    stats: { ...stats, textures: textures.filter(Boolean).length, lights: lights.length },
+  };
+}
+
+/** A box around the camera drawn at the far plane, coloured by direction (ev.io: GradientSkybox). */
+function gradientSky(g: NonNullable<MapFile["gradientSkybox"]>): THREE.Mesh {
+  const top = uniform(new THREE.Color(g.top.r, g.top.g, g.top.b));
+  const horizon = uniform(new THREE.Color(g.horizon.r, g.horizon.g, g.horizon.b));
+  const bottom = uniform(new THREE.Color(g.bottom.r, g.bottom.g, g.bottom.b));
+  const m = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, depthTest: true, fog: false });
+  const t = normalize(positionLocal).y;
+  m.colorNode = t.lessThan(0).select(mix(horizon, bottom, t.negate()), mix(horizon, top, t));
+  // gl_Position = clip.xyww: the sky sits on the far plane whatever the box size.
+  const clip = cameraProjectionMatrix.mul(modelViewMatrix).mul(vec4(positionLocal, 1));
+  m.vertexNode = vec4(clip.x, clip.y, clip.w, clip.w);
+  const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), m);
+  box.renderOrder = 1000;
+  box.frustumCulled = false;
+  return box;
+}

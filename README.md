@@ -21,6 +21,21 @@ A client that owns its state, scene and threads, as another project does, remove
 3. **ev.io's services are used as intended.** ev.io accounts, ev.io matchmaking, ev.io servers. Login tokens are passed through, never read or stored. Everything else follows the reverse-engineering repo's scope rules (research-notes/README.md).
 4. **The original client stays one switch away.** Every milestone keeps ev.io's own client as the fallback, including when the protocol version is unknown.
 
+## Development
+
+```
+npm install
+npm test                  # decoder, model readers, snapshot packing
+npm run viewer            # http://127.0.0.1:5178: the recorded match, drawn by the render worker
+```
+
+The tools that open ev.io need a Chromium-based browser in `EVIO_BROWSER` and the UI Enhancer next to this repository:
+- `npm run record`: records a custom-lobby match and checks our decoder against ev.io's;
+- `npm run compare:readers`: checks our model readers against ev.io's on real files;
+- `npm run parity`: compares our drawing with ev.io's from the same camera.
+
+Files fetched from ev.io stay in the local, ignored `work/` folder.
+
 ## Related repositories
 
 | Repo | What it gives this one |

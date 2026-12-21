@@ -8,13 +8,20 @@
   },
   "scripts": {
     "test": "node --test \"packages/*/test/*.test.ts\"",
-    "extract:decoder": "node tools/extract-decoder.ts"
+    "extract:decoder": "node tools/extract-decoder.ts",
+    "viewer": "node tools/viewer.ts",
+    "viewer:build": "node tools/viewer.ts --build",
+    "compare:readers": "node tools/compare-readers.ts",
+    "parity": "node tools/parity-shot.ts",
+    "record": "node tools/record-match.ts"
   },
   "devDependencies": {
     "@msgpack/msgpack": "^3.1.3",
     "acorn": "^8.19.2",
     "acorn-walk": "^8.3.5",
+    "esbuild": "^0.25.12",
     "playwright": "^1.56.1",
+    "pngjs": "^7.0.0",
     "three": "^0.184.0"
   }
 }
