@@ -1,0 +1,19 @@
+{
+  // Type check only (npm run typecheck): Node runs these files by stripping the types, and esbuild
+  // bundles the browser parts. erasableSyntaxOnly keeps to what Node can strip.
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["node"],
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true
+  },
+  "include": ["packages/**/*.ts", "apps/**/*.ts", "tools/**/*.ts"]
+}

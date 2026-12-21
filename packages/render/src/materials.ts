@@ -40,6 +40,9 @@ function colour(c: { r: number; g: number; b: number } | undefined): THREE.Color
 // three's ToonLightingModel is not exported; take its class (for indirect light) from a toon material.
 const ToonLightingModel = (new THREE.MeshToonNodeMaterial() as any).setupLightingModel().constructor as new () => any;
 
+// TSL expressions whose types @types/three cannot express (untyped operator nodes, unions too large
+// for TypeScript); type-only, the shader is the same.
+type TslAny = any;
 const facingLight = (lightDirection: any) => normalView.dot(lightDirection).greaterThan(0).select(float(1), float(0));
 
 /** r116's toon ramp without a gradient map, on the view-space normal. */
@@ -56,13 +59,14 @@ class EvToonLightingModel extends ToonLightingModel {
     let colour = lightColor;
     if (this.cut && lightNode?.light === this.cut.main) colour = colour.mul(max(float(this.cut.inverse), facingLight(lightDirection)));
     const irradiance = toonIrradiance(lightDirection).mul(colour);
-    reflectedLight.directDiffuse.addAssign(irradiance.mul(BRDF_Lambert({ diffuseColor: diffuseColor.rgb })));
+    reflectedLight.directDiffuse.addAssign(irradiance.mul(BRDF_Lambert({ diffuseColor: diffuseColor.rgb as TslAny }) as TslAny));
   }
 }
 
 class EvToonMaterial extends THREE.MeshToonNodeMaterial {
   evCut: { main: THREE.Light; inverse: number } | null = null;
-  setupLightingModel() { return new EvToonLightingModel(this.evCut); }
+  // (the lighting model's class comes from three at runtime, so its type is declared here)
+  setupLightingModel() { return new EvToonLightingModel(this.evCut) as unknown as ReturnType<THREE.MeshToonNodeMaterial["setupLightingModel"]>; }
 }
 
 export function buildMaterial(m: Material, textures: Tex[], lightmap: Tex, shading?: Shading, receive = false): THREE.Material {

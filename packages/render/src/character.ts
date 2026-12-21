@@ -83,7 +83,8 @@ function vertexColouredMesh(mesh: SkinnedModel["meshes"][number], plain: (i: num
   g.setIndex(index);
   const mat = buildMaterial({ features: 1, color: { r: 1, g: 1, b: 1 }, colorAlpha: 1 }, [], null, shading, true) as THREE.MeshToonNodeMaterial;
   mat.vertexColors = true;
-  mat.emissiveNode = attribute("evEmissive", "vec3");
+  // NodeMaterial reads emissiveNode on any node material; three's types declare it on the standard one only
+  (mat as THREE.MeshToonNodeMaterial & { emissiveNode: unknown }).emissiveNode = attribute("evEmissive", "vec3");
   const sm = new THREE.SkinnedMesh(g, mat);
   sm.castShadow = false;
   sm.receiveShadow = true;

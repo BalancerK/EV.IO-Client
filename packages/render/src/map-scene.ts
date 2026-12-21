@@ -38,6 +38,9 @@ export async function decodeMapImages(map: MapFile): Promise<MapImages> {
   return { textures, background, ms: Math.round(performance.now() - t0) };
 }
 
+// TSL expressions whose types @types/three cannot express (untyped operator nodes, unions too large
+// for TypeScript); type-only, the shader is the same.
+type TslAny = any;
 export async function buildMapScene(map: MapFile, options: MapSceneOptions, images?: MapImages): Promise<MapScene> {
   const { textures, background, ms: texturesMs } = images ?? (await decodeMapImages(map));
 
@@ -115,7 +118,8 @@ function gradientSky(g: NonNullable<MapFile["gradientSkybox"]>): THREE.Mesh {
   const bottom = uniform(new THREE.Color(g.bottom.r, g.bottom.g, g.bottom.b));
   const m = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, depthTest: true, fog: false });
   const t = normalize(positionLocal).y;
-  m.colorNode = t.lessThan(0).select(mix(horizon, bottom, t.negate()), mix(horizon, top, t));
+  const below = mix(horizon, bottom, t.negate()), above = mix(horizon, top, t);
+  m.colorNode = (t.lessThan(0) as TslAny).select(below, above);
   // gl_Position = clip.xyww: the sky sits on the far plane whatever the box size.
   const clip = cameraProjectionMatrix.mul(modelViewMatrix).mul(vec4(positionLocal, 1));
   m.vertexNode = vec4(clip.x, clip.y, clip.w, clip.w);

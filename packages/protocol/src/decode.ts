@@ -86,16 +86,16 @@ export class StateDecoder {
           break;
         }
         case "set":
-          if (a[cur.i] === e.op) { parentOf(base, segments)[segments.at(-1)!] = a[cur.i + 1]; cur.i += 2; this.seenOps.add(e.op); }
+          if (e.op !== undefined && a[cur.i] === e.op) { parentOf(base, segments)[segments.at(-1)!] = a[cur.i + 1]; cur.i += 2; this.seenOps.add(e.op); }
           break;
         case "absent++": case "absent--": {
           const parent = parentOf(base, segments), key = segments.at(-1)!;
-          if (a[cur.i] === e.op) { parent[key] = a[cur.i + 1]; cur.i += 2; this.seenOps.add(e.op); }
+          if (e.op !== undefined && a[cur.i] === e.op) { parent[key] = a[cur.i + 1]; cur.i += 2; this.seenOps.add(e.op); }
           else parent[key] = (parent[key] as number) + (e.kind === "absent++" ? 1 : -1);
           break;
         }
         case "vec3": {
-          if (a[cur.i] !== e.op) break;
+          if (e.op === undefined || a[cur.i] !== e.op) break;
           const parent = parentOf(base, segments), key = segments.at(-1)!;
           const v: Vec3 = (parent[key] ??= { x: 0, y: 0, z: 0 });
           const mode = a[cur.i + 1] as number; cur.i += 2; this.seenOps.add(e.op);

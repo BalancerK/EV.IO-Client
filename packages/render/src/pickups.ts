@@ -36,8 +36,12 @@ export class Pickups {
   /** spots shown this frame (stats, harness) */
   shown: THREE.Vector3[] = [];
 
-  constructor(scene: THREE.Scene, private readonly loadModel: (path: string) => Promise<WeaponTemplate | null>,
-    private readonly publicDir: string, private readonly pathOf: (url: string) => string, glowTexture: Promise<THREE.Texture | null>) {
+  private readonly loadModel: (path: string) => Promise<WeaponTemplate | null>;
+  private readonly publicDir: string;
+  private readonly pathOf: (url: string) => string;
+  constructor(scene: THREE.Scene, loadModel: (path: string) => Promise<WeaponTemplate | null>,
+    publicDir: string, pathOf: (url: string) => string, glowTexture: Promise<THREE.Texture | null>) {
+    this.loadModel = loadModel; this.publicDir = publicDir; this.pathOf = pathOf;
     this.group.name = "pickups";
     scene.add(this.group);
     glowTexture.then((t) => { this.whiteLight = t; this.buildGlow(); });
@@ -71,9 +75,9 @@ export class Pickups {
     this.glowPos = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3);
     this.glowTint = new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4);
     const mat = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false });
-    mat.positionNode = instancedDynamicBufferAttribute(this.glowPos);
+    mat.positionNode = instancedDynamicBufferAttribute(this.glowPos, "vec3" as const);
     // per-instance data is read in the vertex stage and handed on (a varying)
-    mat.colorNode = texture(this.whiteLight).mul(vec4(varying(instancedDynamicBufferAttribute(this.glowTint))));
+    mat.colorNode = texture(this.whiteLight).mul(vec4(varying(instancedDynamicBufferAttribute(this.glowTint, "vec4" as const))));
     // 4 m wide (ev.io's scale 4). Not through sprite.scale: r184 applies the sprite's own transform to
     // the instanced positions too, which would put every glow 4x as far from the origin.
     mat.scaleNode = float(4);

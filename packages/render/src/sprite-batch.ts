@@ -9,6 +9,9 @@ import * as THREE from "three/webgpu";
 import { instancedDynamicBufferAttribute, texture, varying, vec2, vec4 } from "three/tsl";
 import { LAYER } from "./look.ts";
 
+// TSL expressions whose types @types/three cannot express (untyped operator nodes, unions too large
+// for TypeScript); type-only, the shader is the same.
+type TslAny = any;
 export class SpriteBatch {
   readonly sprite: THREE.Sprite;
   private capacity: number;
@@ -18,7 +21,9 @@ export class SpriteBatch {
   private tint!: THREE.InstancedBufferAttribute;
   private n = 0;
 
-  constructor(private readonly map: THREE.Texture, capacity = 64, name = "sprites") {
+  private readonly map: THREE.Texture;
+  constructor(map: THREE.Texture, capacity = 64, name = "sprites") {
+    this.map = map;
     this.capacity = capacity;
     this.sprite = new THREE.Sprite(this.material());
     this.sprite.name = name;
@@ -32,12 +37,12 @@ export class SpriteBatch {
     this.pos = new THREE.InstancedBufferAttribute(new Float32Array(this.capacity * 3), 3);
     this.sro = new THREE.InstancedBufferAttribute(new Float32Array(this.capacity * 3), 3);
     this.tint = new THREE.InstancedBufferAttribute(new Float32Array(this.capacity * 3).fill(1), 3);
-    const sro = instancedDynamicBufferAttribute(this.sro);
+    const sro = instancedDynamicBufferAttribute(this.sro, "vec3" as const);
     const m = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false });
-    m.positionNode = instancedDynamicBufferAttribute(this.pos);
+    m.positionNode = instancedDynamicBufferAttribute(this.pos, "vec3" as const);
     m.scaleNode = vec2(sro.x, sro.x);
     m.rotationNode = sro.y;
-    m.colorNode = texture(this.map).mul(vec4(varying(instancedDynamicBufferAttribute(this.tint)), varying(sro.z)));
+    m.colorNode = texture(this.map).mul(vec4(varying(instancedDynamicBufferAttribute(this.tint, "vec3" as const)) as TslAny, varying(sro.z)));
     return m;
   }
 

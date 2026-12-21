@@ -26,7 +26,10 @@ class TagBatch {
   private n = 0;
   private capacity = 16;
 
-  constructor(private readonly atlas: ReturnType<typeof texture>, private readonly depthTest: boolean) {
+  private readonly atlas: ReturnType<typeof texture>;
+  private readonly depthTest: boolean;
+  constructor(atlas: ReturnType<typeof texture>, depthTest: boolean) {
+    this.atlas = atlas; this.depthTest = depthTest;
     this.sprite = new THREE.Sprite(this.material());
     this.sprite.name = depthTest ? "name tags" : "name tags (over walls)";
     this.sprite.frustumCulled = false;
@@ -40,11 +43,11 @@ class TagBatch {
     this.pos = new THREE.InstancedBufferAttribute(new Float32Array(this.capacity * 3), 3);
     this.size = new THREE.InstancedBufferAttribute(new Float32Array(this.capacity * 3), 3);
     this.bar = new THREE.InstancedBufferAttribute(new Float32Array(this.capacity * 4), 4);
-    const size = instancedDynamicBufferAttribute(this.size), bar = varying(instancedDynamicBufferAttribute(this.bar)), cell = varying(size.z);
+    const size = instancedDynamicBufferAttribute(this.size, "vec3" as const), bar = varying(instancedDynamicBufferAttribute(this.bar, "vec4" as const)), cell = varying(size.z);
     const m = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false, depthTest: this.depthTest });
     m.sizeAttenuation = false;
     m.fog = false;
-    m.positionNode = instancedDynamicBufferAttribute(this.pos);
+    m.positionNode = instancedDynamicBufferAttribute(this.pos, "vec3" as const);
     m.scaleNode = vec2(size.x, size.y);
     m.colorNode = Fn(() => {
       // canvas pixels of this cell, y down as in ev.io's canvas
@@ -53,7 +56,9 @@ class TagBatch {
       const text = this.atlas.sample(vec2(col.mul(CELL_W).add(px).div(ATLAS_W), row.mul(CELL_H).add(py).div(ATLAS_H)));
       const inBar = px.greaterThanEqual(46).and(px.lessThan(206)).and(py.greaterThanEqual(84)).and(py.lessThan(94)).and(bar.z.greaterThan(0.5));
       const team = bar.w.greaterThan(0.5).select(GREEN, RED);
-      const fill = px.lessThan(float(46).add(bar.y.mul(160))).select(BLUE, px.lessThan(float(46).add(bar.x.mul(160))).select(team, WHITE));
+      const healthEnd = float(46).add(bar.x.mul(160)), armourEnd = float(46).add(bar.y.mul(160));
+      const health = px.lessThan(healthEnd).select(team, WHITE);
+      const fill = px.lessThan(armourEnd).select(BLUE, health);
       return inBar.select(vec4(fill, 1), text);
     })();
     return m;

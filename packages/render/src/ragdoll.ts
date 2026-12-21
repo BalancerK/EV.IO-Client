@@ -33,7 +33,10 @@ const m0 = new THREE.Matrix4(), ZERO = new THREE.Vector3(), ray = new THREE.Ray(
 
 /** The four limb roots (hips, shoulders): the body's frame (ev.io's ragdoll roots class). */
 class Roots {
-  constructor(readonly topRight: Point, readonly topLeft: Point, readonly bottomRight: Point, readonly bottomLeft: Point) {}
+  readonly topRight: Point; readonly topLeft: Point; readonly bottomRight: Point; readonly bottomLeft: Point;
+  constructor(topRight: Point, topLeft: Point, bottomRight: Point, bottomLeft: Point) {
+    this.topRight = topRight; this.topLeft = topLeft; this.bottomRight = bottomRight; this.bottomLeft = bottomLeft;
+  }
   up(out: THREE.Vector3) {
     v0.subVectors(this.topRight.world, this.topLeft.world);
     v1.subVectors(this.bottomRight.world, this.bottomLeft.world);
@@ -81,8 +84,11 @@ export class Ragdoll {
    * gravity: the room's gravity over ev.io's default (roomParams.gravity / 0.07). The model must be in
    * its last drawn pose (world matrices current).
    */
-  constructor(private readonly gravity: number, scene: THREE.Scene, spec: { root: string; limbs: string[][] }, model: THREE.Object3D,
-    private readonly world: CollisionWorld | null, impulse: RagdollImpulse | null, timeScale: number) {
+  private readonly gravity: number;
+  private readonly world: CollisionWorld | null;
+  constructor(gravity: number, scene: THREE.Scene, spec: { root: string; limbs: string[][] }, model: THREE.Object3D,
+    world: CollisionWorld | null, impulse: RagdollImpulse | null, timeScale: number) {
+    this.gravity = gravity; this.world = world;
     model.traverse((o) => { if ((o as THREE.Mesh).isMesh) { this.culling.push([o, o.frustumCulled]); o.frustumCulled = false; } });
     const byName = new Map<string, Point>();
     for (const limb of spec.limbs) for (const name of limb) {

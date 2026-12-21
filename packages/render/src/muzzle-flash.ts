@@ -21,7 +21,11 @@ const q = new THREE.Quaternion(), e = new THREE.Euler(), p = new THREE.Vector3()
 class PlaneBatch {
   readonly mesh: THREE.InstancedMesh;
   private n = 0;
-  constructor(private readonly geometry: THREE.PlaneGeometry, private readonly material: THREE.Material, private capacity: number, name: string) {
+  private readonly geometry: THREE.PlaneGeometry;
+  private readonly material: THREE.Material;
+  private capacity: number;
+  constructor(geometry: THREE.PlaneGeometry, material: THREE.Material, capacity: number, name: string) {
+    this.geometry = geometry; this.material = material; this.capacity = capacity;
     this.mesh = this.make(name);
   }
   private make(name: string) {
