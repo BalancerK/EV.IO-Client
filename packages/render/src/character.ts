@@ -1,7 +1,7 @@
 // Characters: .evskin + .evanim -> a skinned model and its animation clips (ev.io: SkinnedModel,
 // SkinnedModelAnimation.buildAnimationClips), and the per-frame animation weights of ev.io's
 // PlayerAnimationController for walking, looking, crouching and jumping.
-// Not yet: ragdolls (dead players are hidden), sword, slide, dance and glide poses, weapons in hand,
+// Weapons in hand: held-weapon.ts. Not yet: ragdolls (dead players are hidden), sword, slide, dance and glide poses,
 // foot trails, shields and muzzle flashes.
 import * as THREE from "three/webgpu";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";

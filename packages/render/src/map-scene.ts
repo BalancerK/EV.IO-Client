@@ -6,7 +6,7 @@ import type { MapFile } from "../../assets/src/evformat.ts";
 import { MaterialSet, type Shading } from "./materials.ts";
 import { buildStaticModel, type StaticModelStats } from "./static-model.ts";
 import { decodeCubeTexture, decodeTextures } from "./textures.ts";
-import { GAME, LEGACY_LIGHT_SCALE } from "./look.ts";
+import { GAME, LEGACY_LIGHT_SCALE, LAYER } from "./look.ts";
 
 export interface MapScene {
   model: THREE.Group;
@@ -52,6 +52,7 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions): Pro
       // speckles lit surfaces; -1e-3 covers it.
       d.shadow.bias = -1e-3; d.shadow.radius = 5;
       d.shadow.autoUpdate = false; d.shadow.needsUpdate = true;
+      d.shadow.camera.layers.set(LAYER.WORLD); d.shadow.camera.layers.enable(LAYER.SHADOW_MARK); // the map only (see LAYER)
       if (l.features & 2) shadowStrength = l.shadowStrength;
       main = d;
     } else if (l.features & 1) {

@@ -9,6 +9,7 @@ import { decode as msgpack } from "@msgpack/msgpack";
 import schema from "../../protocol/schema/1-7-1.json" with { type: "json" };
 import { StateDecoder, type Schema, type StateView } from "../../protocol/src/decode.ts";
 import { SnapshotPacker, type WorldMessage } from "../../world/src/snapshot.ts";
+import { parseWeaponList, weaponListOf } from "../../world/src/weapons.ts";
 import type { TapEvent } from "./socket-tap.ts";
 
 const decoder = new StateDecoder(schema as unknown as Schema);
@@ -25,16 +26,29 @@ const send = (m: WorldMessage, transfer: Transferable[] = []) => { if (port) por
 const post = (m: unknown) => (self as unknown as Worker).postMessage(m);
 
 // ev.io's per-user info ("additional user info"): "~3`[{user, field, value}...]" replaces all of it,
-// "~2`{user, field, value}" sets one field. We keep the character skin.
-let skins: Record<string, string> = {};
+// "~2`{user, field, value}" sets one field. We keep the skins: fields "skinUrl" and "...SkinUrl".
+let profiles: Record<string, Record<string, string>> = {};
 function onUserInfo(code: string, json: string) {
   let data: unknown;
   try { data = JSON.parse(json); } catch { return; }
   const entries = (code === "3" ? data : [data]) as { user?: unknown; field?: unknown; value?: unknown }[];
   if (!Array.isArray(entries)) return;
-  const next = code === "3" ? {} as Record<string, string> : { ...skins };
-  for (const e of entries) if (e && e.field === "skinUrl" && typeof e.value === "string" && e.user != null) next[String(e.user)] = e.value;
-  if (JSON.stringify(next) !== JSON.stringify(skins)) { skins = next; send({ type: "skins", skins }); }
+  const next: Record<string, Record<string, string>> = code === "3" ? {} : structuredClone(profiles);
+  for (const e of entries) {
+    if (!e || e.user == null || typeof e.field !== "string" || typeof e.value !== "string" || !/(^s|S)kinUrl$/.test(e.field)) continue;
+    (next[String(e.user)] ??= {})[e.field] = e.value;
+  }
+  if (JSON.stringify(next) !== JSON.stringify(profiles)) { profiles = next; send({ type: "profiles", profiles }); }
+}
+
+// Replies to ev.io's own event requests ("`" + JSON): the weapon list comes in the replies to "2"
+// and "18". Recognised by content; other replies are ignored.
+function onEventReply(json: string) {
+  if (json.length < 64) return; // pings and acknowledgements
+  let reply: unknown;
+  try { reply = JSON.parse(json); } catch { return; }
+  const list = weaponListOf(reply);
+  if (list) send({ type: "weapons", weapons: parseWeaponList(list) });
 }
 
 function reset() {
@@ -50,6 +64,7 @@ function onTap(e: TapEvent) {
   if (e.kind === "text") {
     if (e.data.startsWith("ID")) { localId = e.data.slice(2); send({ type: "local", id: localId }); }
     else if (e.data.startsWith("~2`") || e.data.startsWith("~3`")) onUserInfo(e.data[1], e.data.slice(3));
+    else if (e.data.startsWith("`")) onEventReply(e.data.slice(1));
     return;
   }
   let packet: unknown;

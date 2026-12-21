@@ -9,6 +9,17 @@ import * as THREE from "three/webgpu";
 
 export const LEGACY_LIGHT_SCALE = Math.PI;
 
+/**
+ * Layers. ev.io draws its shadow map once, when the map is added (GameRenderer: updateShadows()),
+ * before any player model exists: players and what they hold are never in it. Ours is drawn at map
+ * load too, but players may already be there, and three draws shadow receivers into VSM maps. So
+ * players and their weapons live on their own layer, which the shadow camera does not see.
+ * SHADOW_MARK: r184 replaces a shadow camera's layers by the view camera's when it only has layer 0;
+ * a second, unused layer keeps them.
+ */
+export const LAYER = { WORLD: 0, PLAYERS: 1, SHADOW_MARK: 31 } as const;
+export function setLayer(o: { traverse(f: (o: { layers: { set(n: number): void } }) => void): void }, layer: number) { o.traverse((x) => x.layers.set(layer)); }
+
 export function applyLegacyColour(renderer: THREE.WebGPURenderer): void {
   THREE.ColorManagement.enabled = false;
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace;

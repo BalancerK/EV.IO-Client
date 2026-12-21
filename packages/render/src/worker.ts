@@ -1,12 +1,14 @@
 // The render worker: owns the canvas (OffscreenCanvas), draws the map and players from the snapshots
 // the net worker sends through a MessagePort. Main thread only forwards input and size.
 import * as THREE from "three/webgpu";
-import { readAnimationFile, readMapFile, readSkinnedModel } from "../../assets/src/evformat.ts";
+import { readAnimationFile, readMapFile, readObjectModel, readSkinnedModel } from "../../assets/src/evformat.ts";
 import { F, HEADER, P, PLAYER_STRIDE, type RosterEntry, type WorldMessage } from "../../world/src/snapshot.ts";
 import { buildCharacterTemplate, CharacterInstance, type CharacterTemplate, type PlayerFrame } from "./character.ts";
-import { applyLegacyColour, GAME } from "./look.ts";
+import { applyLegacyColour, GAME, LAYER, setLayer } from "./look.ts";
 import { buildMapScene } from "./map-scene.ts";
 import type { Shading } from "./materials.ts";
+import { attachWeapon, buildWeaponTemplate, type WeaponTemplate } from "./held-weapon.ts";
+import { heldWeaponModel, type WeaponTable } from "../../world/src/weapons.ts";
 
 export interface InitMessage {
   type: "init"; canvas: OffscreenCanvas; width: number; height: number; dpr: number;
@@ -16,7 +18,7 @@ export interface InitMessage {
 }
 export interface ResizeMessage { type: "resize"; width: number; height: number; dpr: number }
 export interface CameraPose { position: [number, number, number]; quaternion: [number, number, number, number]; fov: number }
-export interface CameraMessage { type: "camera"; mode?: "follow" | "first" | "free"; next?: number; dx?: number; dy?: number; zoom?: number; move?: [number, number, number]; pose?: CameraPose | null; players?: boolean }
+export interface CameraMessage { type: "camera"; mode?: "follow" | "first" | "free"; next?: number; dx?: number; dy?: number; zoom?: number; move?: [number, number, number]; pose?: CameraPose | null; players?: boolean; weapons?: boolean }
 export type RenderIn = InitMessage | ResizeMessage | CameraMessage;
 export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string }
 
@@ -28,6 +30,7 @@ let renderer: THREE.WebGPURenderer;
 let backend = "starting";
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(GAME.DEFAULT_FOV, 1, 0.1, GAME.DEFAULT_CAMERA_FAR);
+camera.layers.enable(LAYER.PLAYERS);
 camera.rotation.order = "YXZ";
 let sky: THREE.Mesh | null = null;
 let assetBase = "";
@@ -52,6 +55,7 @@ let followLocal = true;
 let mode: "follow" | "first" | "free" = "follow";
 let fixedPose: CameraPose | null = null;
 let drawPlayers = true;
+let drawWeapons = true;
 let followIndex = 0;
 let orbitYaw = 0, orbitPitch = -0.3, zoom = 1;
 const freePos = new THREE.Vector3(0, 30, 0);
@@ -105,8 +109,44 @@ function template(skinPath: string): Promise<CharacterTemplate | null> {
   return t;
 }
 // ev.io: zombies wear the zombie skin; everyone else the skin from their user info, default_2 if none.
-let skins: Record<string, string> = {};
-const skinOf = (id: string, zombie: boolean) => (zombie ? ZOMBIE_SKIN : skins[id] ? pathOf(skins[id]) : DEFAULT_SKIN);
+let profiles: Record<string, Record<string, string>> = {};
+const skinOf = (id: string, zombie: boolean) => { const s = profiles[id]?.skinUrl; return zombie ? ZOMBIE_SKIN : s ? pathOf(s) : DEFAULT_SKIN; };
+
+// Weapons in hand (ev.io's GameRenderer + setWeaponModel). A player whose weapon has no model keeps
+// the previous one, as in ev.io (setWeaponModel(null) changes nothing).
+let weapons: WeaponTable = {};
+const weaponTemplates = new Map<string, Promise<WeaponTemplate | null>>();
+const held = new Map<CharacterInstance, { path: string; object: THREE.Object3D | null; loading: string | null }>();
+function weaponTemplate(path: string): Promise<WeaponTemplate | null> {
+  let t = weaponTemplates.get(path);
+  if (!t) {
+    t = fetchBytes(path).then((b) => buildWeaponTemplate(readObjectModel(b), shading)).catch(() => null);
+    weaponTemplates.set(path, t);
+  }
+  return t;
+}
+function updateHeldWeapon(c: CharacterInstance, id: string, weaponId: number) {
+  const url = heldWeaponModel(weaponId, weapons, profiles[id]);
+  if (!url) return;
+  const path = pathOf(url);
+  let h = held.get(c);
+  if (!h) held.set(c, (h = { path: "", object: null, loading: null }));
+  if (h.path === path || h.loading === path) return;
+  h.loading = path;
+  const defaultSword = weaponId === SWORD_ID && !profiles[id]?.swordSkinUrl;
+  weaponTemplate(path).then((t) => {
+    if (h!.loading !== path) return; // another weapon since
+    h!.loading = null;
+    if (!t || !characters.has(slotOf.get(c) ?? -1)) return;
+    const w = attachWeapon(c.object, t, defaultSword);
+    if (!w) return; // ev.io: a model without its bind bone is not shown, and the current one stays
+    setLayer(w, LAYER.PLAYERS);
+    h!.object?.removeFromParent();
+    h!.object = w; h!.path = path;
+  });
+}
+const SWORD_ID = 262;
+const slotOf = new Map<CharacterInstance, number>();
 const characterSkin = new Map<number, string>();
 const pending = new Map<number, string>();
 function ensureCharacter(slot: number, id: string, zombie: boolean) {
@@ -117,9 +157,12 @@ function ensureCharacter(slot: number, id: string, zombie: boolean) {
     if (pending.get(slot) !== skin) return; // asked for another skin meanwhile
     pending.delete(slot);
     if (!t) return;
-    characters.get(slot)?.dispose();
+    const old = characters.get(slot);
+    if (old) { old.dispose(); held.delete(old); slotOf.delete(old); }
     const c = new CharacterInstance(t, zombie);
+    setLayer(c.object, LAYER.PLAYERS);
     characters.set(slot, c);
+    slotOf.set(c, slot);
     characterSkin.set(slot, skin);
     scene.add(c.object);
   });
@@ -127,12 +170,13 @@ function ensureCharacter(slot: number, id: string, zombie: boolean) {
 
 function onWorld(m: WorldMessage) {
   if (m.type === "local") localId = m.id;
-  else if (m.type === "skins") skins = m.skins;
+  else if (m.type === "profiles") profiles = m.profiles;
+  else if (m.type === "weapons") weapons = m.weapons;
   else if (m.type === "map") loadMap(mapOverride || m.url, mapOverride ? pathOf(mapOverride) : m.name).catch((e) => { status = "map failed: " + e; });
   else if (m.type === "roster") {
     roster = m.roster;
     const slots = new Set(roster.map((r) => r.slot));
-    for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); characters.delete(slot); characterSkin.delete(slot); }
+    for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); held.delete(c); slotOf.delete(c); characters.delete(slot); characterSkin.delete(slot); }
   } else if (m.type === "tick") { prev = cur; cur = m.buffer; curAt = performance.now(); }
 }
 
@@ -184,6 +228,7 @@ function render() {
     // first person, or ev.io's own camera (a fixed pose): the eye's own body is not drawn
     c.object.visible = !((mode === "first" || (fixedPose && r === local)) && r === followed);
     c.update(p, f, dt, timeScale);
+    if (drawWeapons) updateHeldWeapon(c, r.id, cur![HEADER + r.slot * PLAYER_STRIDE + P.EQUIPPED_WEAPON]);
   }
 
   if (fixedPose) {
@@ -252,6 +297,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
     if (m.next) { followIndex += m.next; followLocal = false; }
     if (m.pose !== undefined) { fixedPose = m.pose; if (!m.pose) { camera.fov = GAME.DEFAULT_FOV; camera.updateProjectionMatrix(); } }
     if (m.players !== undefined) drawPlayers = m.players;
+    if (m.weapons !== undefined) { drawWeapons = m.weapons; for (const h of held.values()) if (h.object) h.object.visible = drawWeapons; }
     if (m.dx || m.dy) { orbitYaw -= (m.dx ?? 0) * 0.004; orbitPitch = Math.max(-1.5, Math.min(1.5, orbitPitch - (m.dy ?? 0) * 0.004)); }
     if (m.zoom) zoom = Math.max(0.3, Math.min(4, zoom * (m.zoom > 0 ? 1.1 : 1 / 1.1)));
     if (m.move) {

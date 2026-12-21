@@ -83,17 +83,18 @@ try {
       for (const sc of scenes) sc.traverse((o: any) => { if (o.isPoints) { o.layers.mask = v ? 1 : 0; n++; } });
       return n;
     }
-    // a player model is the parent of a skinned mesh: the body, its bones and what they carry (the
-    // gun). Weapon pickups and other pooled objects are not skinned and stay.
-    const roots = new Set<any>();
-    for (const sc of scenes) sc.traverse((o: any) => { if (o.isSkinnedMesh && o.parent) roots.add(o.parent); });
-    for (const root of roots) {
-      root.traverse((o: any) => {
-        if (!o.isMesh || o.isSprite) return;
-        if (!v) { o.userData.__layers ??= o.layers.mask; o.layers.mask = 0; n++; }
-        else if (o.userData.__layers !== undefined) { o.layers.mask = o.userData.__layers; delete o.userData.__layers; }
-      });
-    }
+    // a player is its skinned body and whatever hangs from its bones (the gun in hand). Weapon pickups
+    // and other pooled objects have no bones and stay.
+    // bones: the skinned meshes' skeleton nodes (ev.io's are not all THREE.Bone). ev.io sets the gun's
+    // parent to the hand directly, so the parent chain (not the children lists) is what links them.
+    const bones = new Set<any>();
+    for (const sc of scenes) sc.traverse((o: any) => { if (o.isSkinnedMesh) for (const b of o.skeleton?.bones ?? []) bones.add(b); });
+    const underBone = (o: any) => { for (let q = o.parent; q; q = q.parent) if (q.isBone || bones.has(q)) return true; return false; };
+    for (const sc of scenes) sc.traverse((o: any) => {
+      if (!o.isMesh || o.isSprite || !(o.isSkinnedMesh || underBone(o))) return;
+      if (!v) { o.userData.__layers ??= o.layers.mask; o.layers.mask = 0; n++; }
+      else if (o.userData.__layers !== undefined) { o.layers.mask = o.userData.__layers; delete o.userData.__layers; }
+    });
     return n;
   }, [visible, particles] as const);
 

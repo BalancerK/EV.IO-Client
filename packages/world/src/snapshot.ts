@@ -20,9 +20,14 @@ export interface RosterMessage { type: "roster"; roster: RosterEntry[] }
 export interface MapMessage { type: "map"; url: string; name: string }
 /** The id of the player this client plays (the game socket's "ID" message). */
 export interface LocalMessage { type: "local"; id: string | null }
-/** Character skins by player id (ev.io's per-user info, from the "~2"/"~3" notifications). */
-export interface SkinsMessage { type: "skins"; skins: Record<string, string> }
-export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | SkinsMessage;
+/**
+ * Per-player skins by player id (ev.io's per-user info, from the "~2"/"~3" notifications): the
+ * character's "skinUrl" and the weapon skins ("autoRifleSkinUrl", ...), as model URLs.
+ */
+export interface ProfilesMessage { type: "profiles"; profiles: Record<string, Record<string, string>> }
+/** ev.io's weapon list, reduced to what drawing needs (see weapons.ts). */
+export interface WeaponsMessage { type: "weapons"; weapons: import("./weapons.ts").WeaponTable }
+export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | WeaponsMessage;
 
 /** Packs ev.io's fullGameState.players into a snapshot. Slots are kept per id across calls. */
 export class SnapshotPacker {
