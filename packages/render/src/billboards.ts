@@ -31,7 +31,8 @@ export class Billboards {
     });
   }
 
-  constructor(private readonly fetchBytes: Fetch) {}
+  private readonly fetchBytes: Fetch;
+  constructor(fetchBytes: Fetch) { this.fetchBytes = fetchBytes; }
 
   /** Fills the billboards of a newly built map model. */
   async fill(model: THREE.Object3D): Promise<void> {

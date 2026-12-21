@@ -16,20 +16,30 @@ export interface MapScene {
   background: THREE.CubeTexture | null;
   far: number;
   near: number;
-  stats: StaticModelStats & { textures: number; lights: number };
+  stats: StaticModelStats & { textures: number; lights: number; texturesMs: number; modelMs: number };
   /** Shadow context for other models in this map (characters). */
   shading: Shading;
 }
 
 export interface MapSceneOptions { shadows: boolean; maxShadowMapSize: number }
 
-export async function buildMapScene(map: MapFile, options: MapSceneOptions): Promise<MapScene> {
+/** A map's images, decoded (most of a map's build time). Needs no renderer: can run while it starts. */
+export interface MapImages { textures: (THREE.Texture | null)[]; background: THREE.CubeTexture | null; ms: number }
+export async function decodeMapImages(map: MapFile): Promise<MapImages> {
+  const t0 = performance.now();
   // Skybox faces are not material textures; ev.io leaves them out of the texture list it loads.
   const sky = map.skybox && map.skybox.leftIndex >= 0
     ? [map.skybox.leftIndex, map.skybox.rightIndex, map.skybox.upIndex, map.skybox.downIndex, map.skybox.frontIndex, map.skybox.backIndex]
     : [];
-  const textures = await decodeTextures(map.textures.map((t, i) => (sky.includes(i) ? { format: t.format, bytes: new Uint8Array(0) } : t)));
-  const background = sky.length ? await decodeCubeTexture(sky.map((i) => map.textures[i])).catch(() => null) : null;
+  const [textures, background] = await Promise.all([
+    decodeTextures(map.textures.map((t, i) => (sky.includes(i) ? { format: t.format, bytes: new Uint8Array(0) } : t))),
+    sky.length ? decodeCubeTexture(sky.map((i) => map.textures[i])).catch(() => null) : Promise.resolve(null),
+  ]);
+  return { textures, background, ms: Math.round(performance.now() - t0) };
+}
+
+export async function buildMapScene(map: MapFile, options: MapSceneOptions, images?: MapImages): Promise<MapScene> {
+  const { textures, background, ms: texturesMs } = images ?? (await decodeMapImages(map));
 
   const lights: THREE.Light[] = [];
   let shadowCasters = 0, shadowStrength = 1;
@@ -68,7 +78,9 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions): Pro
   const shading: Shading = { main, inverseStrength: 1 - shadowStrength, facingCut: true };
   if (main && !options.shadows) main.castShadow = false;
   const materials = new MaterialSet(map.materials, map.materialsEx, textures, shading);
+  const t2 = performance.now();
   const { object, stats } = buildStaticModel(map.rootObject, map.meshes, materials, options.shadows);
+  const t3 = performance.now();
   if (map.features & 2 && map.lightProbes?.length) {
     // Every probe has coefficients (1,1,1) and three sums probes, so they add up to one probe.
     const sh = new THREE.SphericalHarmonics3();
@@ -92,7 +104,7 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions): Pro
   return {
     shading,
     model: object, lights, fogNode, sky: map.gradientSkybox ? gradientSky(map.gradientSkybox) : null, background, far, near: far / 1e4,
-    stats: { ...stats, textures: textures.filter(Boolean).length, lights: lights.length },
+    stats: { ...stats, textures: textures.filter(Boolean).length, lights: lights.length, texturesMs, modelMs: Math.round(t3 - t2) },
   };
 }
 

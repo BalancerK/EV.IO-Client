@@ -19,6 +19,8 @@ const g = globalThis as any;
 const config = { codeBase: "http://127.0.0.1:5178/", mirrorCamera: false, debugBodies: false, mode: "pip" as Mode, ...(g.__EVIO_CLIENT__ ?? {}) };
 
 let net: Worker | null = null;
+// the UI Enhancer's asset cache setting (its Lobbies panel toggle)
+const rawCacheOn = () => { try { return localStorage.getItem("evioAssetCache") !== "0"; } catch { return true; } };
 const early: TapEvent[] = [];
 const forward = (e: TapEvent) => net!.postMessage({ type: "tap", event: e }, e.kind === "binary" ? [e.data] : []);
 installSocketTap((e) => (net ? forward(e) : early.push(e)));
@@ -70,7 +72,7 @@ async function start() {
   const send = (m: RenderIn, t: Transferable[] = []) => render.postMessage(m, t);
   const size = () => ({ width: Math.max(1, canvas.clientWidth), height: Math.max(1, canvas.clientHeight), dpr: Math.min(devicePixelRatio, 2) });
   const offscreen = canvas.transferControlToOffscreen();
-  send({ type: "init", canvas: offscreen, ...size(), assetBase: location.origin, world: channel.port1, forceWebGL: false, shadows: true }, [offscreen, channel.port1]);
+  send({ type: "init", canvas: offscreen, ...size(), assetBase: location.origin, world: channel.port1, forceWebGL: false, shadows: true, rawCache: rawCacheOn() }, [offscreen, channel.port1]);
   new ResizeObserver(() => send({ type: "resize", ...size() })).observe(canvas);
   render.onmessage = (ev) => {
     if (ev.data.type === "stats") renderStats = ev.data;

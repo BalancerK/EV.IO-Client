@@ -1,10 +1,11 @@
 // The render worker: owns the canvas (OffscreenCanvas), draws the map and players from the snapshots
 // the net worker sends through a MessagePort. Main thread only forwards input and size.
 import * as THREE from "three/webgpu";
-import { readAnimationFile, readMapFile, readObjectModel, readSkinnedModel } from "../../assets/src/evformat.ts";
+import { readAnimationFile, readMapFile, readObjectModel, readSkinnedModel, type MapFile } from "../../assets/src/evformat.ts";
 import { F, HEADER, P, PLAYER_STRIDE, RF, type RosterEntry, type WorldMessage } from "../../world/src/snapshot.ts";
 import { BAR_MIN_DISTANCE, tagHeight, tagLook, tagScale, wantsTag, type TagRoom } from "../../world/src/name-tags.ts";
 import { NameTags } from "./name-tags.ts";
+import { RawCache } from "../../assets/src/raw-cache.ts";
 import { Billboards } from "./billboards.ts";
 import { parseColorShaders, shaderName, type ColorShader } from "../../world/src/color-shaders.ts";
 import { MuzzleFlashes } from "./muzzle-flash.ts";
@@ -12,7 +13,7 @@ import { IMPULSE, Ragdoll, type RagdollImpulse } from "./ragdoll.ts";
 import { CollisionWorld, collisionTriangles } from "../../world/src/collision.ts";
 import { buildCharacterTemplate, CharacterInstance, type CharacterTemplate, type PlayerFrame } from "./character.ts";
 import { applyLegacyColour, GAME, LAYER, setLayer } from "./look.ts";
-import { buildMapScene } from "./map-scene.ts";
+import { buildMapScene, decodeMapImages, type MapImages } from "./map-scene.ts";
 import type { Shading } from "./materials.ts";
 import { attachWeapon, buildWeaponTemplate, type WeaponTemplate } from "./held-weapon.ts";
 import { heldWeaponModel, type WeaponTable } from "../../world/src/weapons.ts";
@@ -27,6 +28,8 @@ export interface InitMessage {
   gpuTiming?: boolean;
   /** Draw this map instead of the one the world names (look checks). */
   mapOverride?: string;
+  /** Use the raw asset cache (default true; the UI Enhancer's "evioAssetCache" setting). */
+  rawCache?: boolean;
 }
 export interface ResizeMessage { type: "resize"; width: number; height: number; dpr: number }
 export interface CameraPose { position: [number, number, number]; quaternion: [number, number, number, number]; fov: number }
@@ -38,7 +41,7 @@ export interface ProbeMessage { type: "probe" }
 export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean; tags?: boolean; ragdolls?: boolean; colorShaders?: string | null }
 export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
-export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; billboards?: { slots: number; shown: number } }
+export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; billboards?: { slots: number; shown: number } }
 
 const DEFAULT_SKIN = "/sites/default/files/skins/default_2.evskin";
 const ZOMBIE_SKIN = "/sites/default/files/skins/zombiebot_0.evskin";
@@ -181,27 +184,60 @@ const freePos = new THREE.Vector3(0, 30, 0);
 
 const post = (m: unknown) => (self as unknown as Worker).postMessage(m);
 
-async function fetchBytes(path: string): Promise<Uint8Array> {
-  const res = await fetch(assetBase + path);
-  if (!res.ok) throw new Error(`${res.status} ${path}`);
-  return new Uint8Array(await res.arrayBuffer());
+// ev.io's files: through the raw cache (assets/raw-cache.ts). Files asked for while the renderer
+// starts are fetched at once (prefetch) and handed over on first use.
+let raw: RawCache | null = null;
+const prefetched = new Map<string, Promise<Uint8Array>>();
+function prefetch(path: string) {
+  if (!raw || prefetched.has(path)) return;
+  const p = raw.bytes(path);
+  p.catch(() => {}); // the user of the file sees the error
+  prefetched.set(path, p);
+}
+function fetchBytes(path: string): Promise<Uint8Array> {
+  const p = prefetched.get(path);
+  if (p) { prefetched.delete(path); return p; }
+  return raw ? raw.bytes(path) : Promise.reject(new Error("not started"));
 }
 const billboards = new Billboards(fetchBytes);
 const pathOf = (url: string) => { try { return new URL(url, "https://ev.io").pathname; } catch { return url; } };
 
+// A map's file read, parsed, its collision grid built and its images decoded: none of it needs the
+// renderer, so a map named while the renderer starts is prepared meanwhile.
+interface PreparedMap { bytes: Uint8Array; map: MapFile; collision: CollisionWorld; images: Promise<MapImages>; fetchMs: number; parseMs: number }
+const preparedMaps = new Map<string, Promise<PreparedMap>>();
+function prepareMap(path: string): Promise<PreparedMap> {
+  let p = preparedMaps.get(path);
+  if (!p) {
+    const t0 = performance.now();
+    p = fetchBytes(path).then((bytes) => {
+      const t1 = performance.now();
+      const map = readMapFile(bytes);
+      const collision = new CollisionWorld(collisionTriangles(map.rootObject, map.meshes));
+      const images = decodeMapImages(map);
+      images.catch(() => {});
+      return { bytes, map, collision, images, fetchMs: Math.round(t1 - t0), parseMs: Math.round(performance.now() - t1) };
+    });
+    p.catch(() => {});
+    preparedMaps.set(path, p);
+  }
+  return p;
+}
+
 async function loadMap(url: string, name: string) {
   if (loadedMap === url) return;
   loadedMap = url; mapName = name;
+  mark("mapAsked");
   status = "loading map " + name;
-  const t0 = performance.now();
-  const bytes = await fetchBytes(pathOf(url));
-  const t1 = performance.now();
-  const map = readMapFile(bytes);
+  const asked = performance.now();
+  const prep = prepareMap(pathOf(url));
+  preparedMaps.delete(pathOf(url)); // used once (a later visit reads the raw cache again)
+  const { bytes, map, collision: grid, images, fetchMs, parseMs } = await prep;
   for (const c of characters.values()) dropDeath(c);
-  collision = new CollisionWorld(collisionTriangles(map.rootObject, map.meshes));
+  collision = grid;
   const t2 = performance.now();
   const maxTex = (renderer.backend as any).device?.limits?.maxTextureDimension2D ?? 4096;
-  const built = await buildMapScene(map, { shadows, maxShadowMapSize: maxTex });
+  const built = await buildMapScene(map, { shadows, maxShadowMapSize: maxTex }, await images);
   shading = built.shading;
   billboards.fill(built.model).catch(() => {});
   const t3 = performance.now();
@@ -217,9 +253,10 @@ async function loadMap(url: string, name: string) {
   camera.far = built.far; camera.near = built.near; camera.updateProjectionMatrix();
   const s = map.playerSpawns[0]?.position;
   if (s) freePos.set(-s.x, s.y + 10, s.z);
-  mapStats = { ...built.stats, mb: +(bytes.length / 1048576).toFixed(1), fetchMs: Math.round(t1 - t0), parseMs: Math.round(t2 - t1), buildMs: Math.round(t3 - t2) };
+  mapStats = { ...built.stats, mb: +(bytes.length / 1048576).toFixed(1), fetchMs, parseMs, waitMs: Math.round(t2 - asked), buildMs: Math.round(t3 - t2) };
   pickups?.setMap((map.weaponSpawnsEx?.map((w) => w.position) ?? map.weaponSpawns ?? []).map((p) => new THREE.Vector3(-p.x, p.y, p.z)));
   status = "map ready";
+  mark("mapReady");
 }
 
 // ev.io's colour shaders (world/color-shaders.ts), from ev.io's skin list; loaded when first needed.
@@ -240,8 +277,16 @@ const shaderOf = (id: string, part: "skin" | "gun" | "sword") =>
 function template(skinKey: string): Promise<CharacterTemplate | null> {
   let t = templates.get(skinKey);
   if (!t) {
+    const t0 = performance.now();
     t = splitKey(skinKey).then(([skinPath, shader]) => Promise.all([fetchBytes(skinPath), fetchBytes(DEFAULT_ANIM)])
-      .then(([s, a]) => buildCharacterTemplate(readSkinnedModel(s), readAnimationFile(a), shading, shader)))
+      .then(async ([s, a]) => {
+        const t1 = performance.now();
+        const skin = readSkinnedModel(s), anim = readAnimationFile(a);
+        const t2 = performance.now();
+        const built = await buildCharacterTemplate(skin, anim, shading, shader);
+        (timeline.templates as unknown as number[][] ?? ((timeline as any).templates = [])).push([Math.round(t1 - t0), Math.round(t2 - t1), Math.round(performance.now() - t2)]);
+        return built;
+      }))
       .catch((e) => { status = "character failed: " + e; return null; });
     templates.set(skinKey, t);
   }
@@ -301,6 +346,7 @@ function ensureCharacter(slot: number, id: string, zombie: boolean) {
     const c = new CharacterInstance(t, zombie);
     setLayer(c.object, LAYER.PLAYERS);
     characters.set(slot, c);
+    mark("firstCharacter");
     slotOf.set(c, slot);
     characterSkin.set(slot, skin);
     scene.add(c.object);
@@ -454,6 +500,9 @@ function render() {
   const r0 = performance.now();
   renderer.render(scene, camera);
   const r1 = performance.now();
+  if (r1 - now > 50 && r1 < 20000) (timeline.long ??= []).push([Math.round(now), Math.round(r1 - now)]);
+  if (status === "map ready") mark("firstMapFrame");
+  if (characters.size) mark("firstPlayerFrame");
   viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   viewFrustum.setFromProjectionMatrix(viewMatrix, renderer.coordinateSystem);
   renderMsSum += r1 - r0; frameMsSum += r1 - now;
@@ -473,7 +522,7 @@ function render() {
       following: followed?.name, mode, pickups: pickups ? { shown: pickups.shown.length, draws: pickups.draws } : undefined,
       tags: tags ? { shown: tags.shown, draws: tags.draws } : undefined,
       flashes: flashes ? { shown: flashes.shown, draws: flashes.draws, fired: flashes.fired } : undefined,
-      ragdolls: [...deaths.values()].filter((d) => d.ragdoll).length, dead: deaths.size, collisionTris: collision?.triangleCount, billboards: { slots: billboards.slots, shown: billboards.shown },
+      ragdolls: [...deaths.values()].filter((d) => d.ragdoll).length, dead: deaths.size, collisionTris: collision?.triangleCount, billboards: { slots: billboards.slots, shown: billboards.shown }, timeline, rawCache: raw?.stats,
     };
     post(s);
     frames = 0; frameMsSum = 0; renderMsSum = 0; updateMsSum = 0; CharacterInstance.mixerMs = 0; statsAt = now;
@@ -481,14 +530,31 @@ function render() {
   }
 }
 
+// Load timeline (ms since the worker started): where the time to the first drawn game goes.
+// long: frames over 50 ms in the first 20 s (pipeline compiles, uploads), as [at, ms].
+const timeline: Record<string, number> & { long?: number[][] } = {};
+const mark = (name: string) => { timeline[name] ??= Math.round(performance.now()); };
+
 async function init(m: InitMessage) {
+  mark("init");
   assetBase = m.assetBase;
+  raw = new RawCache((p) => assetBase + p, m.rawCache !== false);
+  mapOverride = m.mapOverride ?? "";
+  // while the renderer starts (up to seconds): keep the world's messages, and fetch what they name
+  const early: WorldMessage[] = [];
+  m.world.onmessage = (e) => {
+    const w = e.data as WorldMessage;
+    early.push(w);
+    if (w.type === "map") prepareMap(pathOf(mapOverride || w.url));
+    else if (w.type === "profiles") for (const p of Object.values(w.profiles)) if (p.skinUrl) prefetch(pathOf(p.skinUrl));
+  };
+  prefetch(DEFAULT_SKIN); prefetch(DEFAULT_ANIM);
   renderer = new THREE.WebGPURenderer({ canvas: m.canvas as unknown as HTMLCanvasElement, antialias: true, forceWebGL: m.forceWebGL, trackTimestamp: !!m.gpuTiming });
   gpuTiming = !!m.gpuTiming;
   await renderer.init();
+  mark("renderer");
   backend = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? "WebGPU" : "WebGL 2";
   shadows = m.shadows;
-  mapOverride = m.mapOverride ?? "";
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.VSMShadowMap;
   applyLegacyColour(renderer);
@@ -498,7 +564,9 @@ async function init(m: InitMessage) {
   flashes = new MuzzleFlashes(scene, Promise.all([loadPublicTexture(fetchBytes, "enemy_muzzle_flash.png"), loadPublicTexture(fetchBytes, "enemy_muzzle_flash_side.png")]).catch(() => null));
   pickups = new Pickups(scene, weaponTemplate, GAME.PUBLIC_DIR, pathOf, loadPublicTexture(fetchBytes, "white_light.png").catch(() => null));
   m.world.onmessage = (e) => onWorld(e.data as WorldMessage);
+  for (const w of early.splice(0)) onWorld(w);
   renderer.setAnimationLoop(render);
+  mark("loop");
 }
 
 function resize(w: number, h: number, dpr: number) {
