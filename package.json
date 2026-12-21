@@ -1,0 +1,17 @@
+{
+  "name": "evio-client",
+  "private": true,
+  "type": "module",
+  "description": "Unofficial worker-threaded ev.io client",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test \"packages/*/test/*.test.ts\"",
+    "extract:decoder": "node tools/extract-decoder.ts"
+  },
+  "devDependencies": {
+    "acorn": "^8.19.2",
+    "acorn-walk": "^8.3.5"
+  }
+}

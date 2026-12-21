@@ -1,0 +1,1956 @@
+{
+ "build": "1-7-1",
+ "generatedBy": "tools/extract-decoder.ts",
+ "note": "Each packet is applied onto a clone of the previous state view; maps with ageOut drop an entry once its eventAge, incremented once per packet after the map is read, reaches that value.",
+ "vectorModes": {
+  "0": [
+   "x",
+   "y",
+   "z"
+  ],
+  "1": [
+   "y",
+   "z"
+  ],
+  "2": [
+   "x",
+   "z"
+  ],
+  "3": [
+   "z"
+  ],
+  "4": [
+   "x",
+   "y"
+  ],
+  "5": [
+   "y"
+  ],
+  "6": [
+   "x"
+  ]
+ },
+ "schema": [
+  {
+   "op": 1,
+   "kind": "absent++",
+   "path": "tick",
+   "root": "view"
+  },
+  {
+   "op": 2,
+   "kind": "set",
+   "path": "tickVer",
+   "root": "view"
+  },
+  {
+   "op": 4,
+   "kind": "absent++",
+   "path": "tick"
+  },
+  {
+   "op": 5,
+   "kind": "set",
+   "path": "tickVer"
+  },
+  {
+   "op": 6,
+   "kind": "set",
+   "path": "debugServerTickMillis"
+  },
+  {
+   "op": 7,
+   "kind": "absent--",
+   "path": "ticksLeftInRound"
+  },
+  {
+   "op": 8,
+   "kind": "set",
+   "path": "roundCounter"
+  },
+  {
+   "op": 9,
+   "kind": "set",
+   "path": "winnerId"
+  },
+  {
+   "op": 10,
+   "kind": "set",
+   "path": "roundEndAt"
+  },
+  {
+   "kind": "default",
+   "path": "roomParams",
+   "value": "object"
+  },
+  {
+   "op": 12,
+   "kind": "set",
+   "path": "roomParams.public"
+  },
+  {
+   "op": 13,
+   "kind": "set",
+   "path": "roomParams.playerCount"
+  },
+  {
+   "op": 14,
+   "kind": "set",
+   "path": "roomParams.mapId"
+  },
+  {
+   "op": 15,
+   "kind": "set",
+   "path": "roomParams.mapUrl"
+  },
+  {
+   "op": 16,
+   "kind": "set",
+   "path": "roomParams.mapRotationIndex"
+  },
+  {
+   "op": 17,
+   "kind": "set",
+   "path": "roomParams.gameModeId"
+  },
+  {
+   "op": 18,
+   "kind": "set",
+   "path": "roomParams.mapImage"
+  },
+  {
+   "op": 19,
+   "kind": "set",
+   "path": "roomParams.mapName"
+  },
+  {
+   "op": 20,
+   "kind": "set",
+   "path": "roomParams.lightning"
+  },
+  {
+   "op": 21,
+   "kind": "set",
+   "path": "roomParams.rain"
+  },
+  {
+   "op": 22,
+   "kind": "set",
+   "path": "roomParams.snow"
+  },
+  {
+   "op": 23,
+   "kind": "set",
+   "path": "roomParams.dust"
+  },
+  {
+   "op": 24,
+   "kind": "set",
+   "path": "roomParams.wind"
+  },
+  {
+   "op": 25,
+   "kind": "set",
+   "path": "roomParams.ambientURL"
+  },
+  {
+   "op": 26,
+   "kind": "set",
+   "path": "roomParams.gravity"
+  },
+  {
+   "op": 27,
+   "kind": "set",
+   "path": "roomParams.dmgMultiplier"
+  },
+  {
+   "op": 28,
+   "kind": "set",
+   "path": "roomParams.timeScale"
+  },
+  {
+   "op": 29,
+   "kind": "set",
+   "path": "roomParams.duration"
+  },
+  {
+   "op": 30,
+   "kind": "set",
+   "path": "roomParams.kills2win"
+  },
+  {
+   "op": 31,
+   "kind": "set",
+   "path": "roomParams.team1Lives"
+  },
+  {
+   "op": 32,
+   "kind": "set",
+   "path": "roomParams.team2Lives"
+  },
+  {
+   "op": 33,
+   "kind": "set",
+   "path": "roomParams.twitchUsername"
+  },
+  {
+   "op": 34,
+   "kind": "set",
+   "path": "roomParams.maxActivePlayers"
+  },
+  {
+   "op": 35,
+   "kind": "set",
+   "path": "roomParams.botCount"
+  },
+  {
+   "op": 36,
+   "kind": "set",
+   "path": "roomParams.botStrength"
+  },
+  {
+   "op": 37,
+   "kind": "set",
+   "path": "roomParams.lobby"
+  },
+  {
+   "op": 38,
+   "kind": "set",
+   "path": "roomParams.matchId"
+  },
+  {
+   "op": 39,
+   "kind": "set",
+   "path": "roomParams.matchJson"
+  },
+  {
+   "op": 40,
+   "kind": "set",
+   "path": "roomParams.tournament"
+  },
+  {
+   "op": 41,
+   "kind": "set",
+   "path": "roomParams.isDoubleTicks"
+  },
+  {
+   "op": 42,
+   "kind": "set",
+   "path": "roomParams.ticksPerSec"
+  },
+  {
+   "op": 43,
+   "kind": "set",
+   "path": "roomParams.globalVars"
+  },
+  {
+   "kind": "default",
+   "path": "events",
+   "value": "object"
+  },
+  {
+   "kind": "default",
+   "path": "events.newBullets",
+   "value": "object"
+  },
+  {
+   "op": 55,
+   "kind": "map",
+   "path": "events.newBullets",
+   "entries": [
+    {
+     "op": 46,
+     "kind": "set",
+     "path": "id"
+    },
+    {
+     "op": 47,
+     "kind": "set",
+     "path": "eventAge"
+    },
+    {
+     "op": 48,
+     "kind": "set",
+     "path": "ownerId"
+    },
+    {
+     "kind": "default",
+     "path": "origin",
+     "value": "vec3"
+    },
+    {
+     "op": 49,
+     "kind": "vec3",
+     "path": "origin"
+    },
+    {
+     "kind": "default",
+     "path": "direction",
+     "value": "vec3"
+    },
+    {
+     "op": 50,
+     "kind": "vec3",
+     "path": "direction"
+    },
+    {
+     "op": 51,
+     "kind": "set",
+     "path": "damage"
+    },
+    {
+     "op": 52,
+     "kind": "set",
+     "path": "tickTimeFired"
+    },
+    {
+     "op": 53,
+     "kind": "set",
+     "path": "multiProjectileIndex"
+    },
+    {
+     "op": 54,
+     "kind": "set",
+     "path": "wpnId"
+    }
+   ],
+   "ageOut": 5
+  },
+  {
+   "kind": "default",
+   "path": "events.damageEvents",
+   "value": "object"
+  },
+  {
+   "op": 67,
+   "kind": "map",
+   "path": "events.damageEvents",
+   "entries": [
+    {
+     "op": 57,
+     "kind": "set",
+     "path": "id"
+    },
+    {
+     "op": 58,
+     "kind": "set",
+     "path": "eventAge"
+    },
+    {
+     "op": 59,
+     "kind": "set",
+     "path": "targetId"
+    },
+    {
+     "op": 60,
+     "kind": "set",
+     "path": "originId"
+    },
+    {
+     "op": 61,
+     "kind": "set",
+     "path": "damage"
+    },
+    {
+     "op": 62,
+     "kind": "set",
+     "path": "damageMultiplier"
+    },
+    {
+     "kind": "default",
+     "path": "pos",
+     "value": "vec3"
+    },
+    {
+     "op": 63,
+     "kind": "vec3",
+     "path": "pos"
+    },
+    {
+     "kind": "default",
+     "path": "originPos",
+     "value": "vec3"
+    },
+    {
+     "op": 64,
+     "kind": "vec3",
+     "path": "originPos"
+    },
+    {
+     "op": 65,
+     "kind": "set",
+     "path": "renderNumber"
+    },
+    {
+     "op": 66,
+     "kind": "set",
+     "path": "renderOnlyToSpecs"
+    }
+   ],
+   "ageOut": 5
+  },
+  {
+   "kind": "default",
+   "path": "events.playerScoreEvents",
+   "value": "object"
+  },
+  {
+   "op": 74,
+   "kind": "map",
+   "path": "events.playerScoreEvents",
+   "entries": [
+    {
+     "op": 69,
+     "kind": "set",
+     "path": "id"
+    },
+    {
+     "op": 70,
+     "kind": "set",
+     "path": "eventAge"
+    },
+    {
+     "op": 71,
+     "kind": "set",
+     "path": "playerId"
+    },
+    {
+     "op": 72,
+     "kind": "set",
+     "path": "kind"
+    },
+    {
+     "op": 73,
+     "kind": "set",
+     "path": "actualScore"
+    }
+   ],
+   "ageOut": 5
+  },
+  {
+   "kind": "default",
+   "path": "events.debugPlayerPositions",
+   "value": "object"
+  },
+  {
+   "op": 81,
+   "kind": "map",
+   "path": "events.debugPlayerPositions",
+   "entries": [
+    {
+     "op": 76,
+     "kind": "set",
+     "path": "id"
+    },
+    {
+     "op": 77,
+     "kind": "set",
+     "path": "ownerId"
+    },
+    {
+     "op": 78,
+     "kind": "set",
+     "path": "bulletOwnerId"
+    },
+    {
+     "op": 79,
+     "kind": "set",
+     "path": "eventAge"
+    },
+    {
+     "kind": "default",
+     "path": "position",
+     "value": "vec3"
+    },
+    {
+     "op": 80,
+     "kind": "vec3",
+     "path": "position"
+    }
+   ],
+   "ageOut": 5
+  },
+  {
+   "kind": "default",
+   "path": "events.debugServerMessages",
+   "value": "object"
+  },
+  {
+   "op": 88,
+   "kind": "map",
+   "path": "events.debugServerMessages",
+   "entries": [
+    {
+     "op": 83,
+     "kind": "set",
+     "path": "id"
+    },
+    {
+     "op": 84,
+     "kind": "set",
+     "path": "eventAge"
+    },
+    {
+     "op": 85,
+     "kind": "set",
+     "path": "kind"
+    },
+    {
+     "op": 86,
+     "kind": "set",
+     "path": "key"
+    },
+    {
+     "op": 87,
+     "kind": "set",
+     "path": "value"
+    }
+   ],
+   "ageOut": 5
+  },
+  {
+   "kind": "default",
+   "path": "players",
+   "value": "object"
+  },
+  {
+   "op": 244,
+   "kind": "map",
+   "path": "players",
+   "entries": [
+    {
+     "op": 90,
+     "kind": "set",
+     "path": "id"
+    },
+    {
+     "op": 91,
+     "kind": "set",
+     "path": "joinState"
+    },
+    {
+     "kind": "default",
+     "path": "abilityBuild",
+     "value": "array"
+    },
+    {
+     "op": 93,
+     "kind": "set",
+     "path": "abilityBuild"
+    },
+    {
+     "kind": "default",
+     "path": "attributes",
+     "value": "object"
+    },
+    {
+     "op": 95,
+     "kind": "set",
+     "path": "attributes.maxHealth"
+    },
+    {
+     "op": 96,
+     "kind": "set",
+     "path": "attributes.teleportRange"
+    },
+    {
+     "op": 97,
+     "kind": "set",
+     "path": "attributes.mana3RegenerationRate"
+    },
+    {
+     "op": 98,
+     "kind": "set",
+     "path": "attributes.mana4RegenerationRate"
+    },
+    {
+     "op": 99,
+     "kind": "set",
+     "path": "attributes.mana5RegenerationRate"
+    },
+    {
+     "op": 100,
+     "kind": "set",
+     "path": "attributes.mana6RegenerationRate"
+    },
+    {
+     "op": 101,
+     "kind": "set",
+     "path": "attributes.mana7RegenerationRate"
+    },
+    {
+     "op": 102,
+     "kind": "set",
+     "path": "attributes.mana8RegenerationRate"
+    },
+    {
+     "op": 103,
+     "kind": "set",
+     "path": "attributes.hasHe"
+    },
+    {
+     "op": 104,
+     "kind": "set",
+     "path": "attributes.hasSmoke"
+    },
+    {
+     "op": 105,
+     "kind": "set",
+     "path": "attributes.hasFlash"
+    },
+    {
+     "op": 106,
+     "kind": "set",
+     "path": "attributes.hasSticky"
+    },
+    {
+     "op": 107,
+     "kind": "set",
+     "path": "attributes.hasMine"
+    },
+    {
+     "op": 108,
+     "kind": "set",
+     "path": "attributes.hasTripMine"
+    },
+    {
+     "op": 109,
+     "kind": "set",
+     "path": "attributes.hasImpulse"
+    },
+    {
+     "op": 110,
+     "kind": "set",
+     "path": "attributes.maxJumps"
+    },
+    {
+     "op": 111,
+     "kind": "set",
+     "path": "attributes.jumpPower"
+    },
+    {
+     "op": 112,
+     "kind": "set",
+     "path": "attributes.sprintManaCost"
+    },
+    {
+     "op": 113,
+     "kind": "set",
+     "path": "attributes.weaponSwitchDurationTicks"
+    },
+    {
+     "op": 114,
+     "kind": "set",
+     "path": "attributes.wpnReloadTimeBonus"
+    },
+    {
+     "op": 115,
+     "kind": "set",
+     "path": "attributes.ammoPickupMultiplier"
+    },
+    {
+     "op": 116,
+     "kind": "set",
+     "path": "attributes.clipSizeMultiplier"
+    },
+    {
+     "op": 117,
+     "kind": "set",
+     "path": "attributes.hideFootTrail"
+    },
+    {
+     "op": 118,
+     "kind": "set",
+     "path": "attributes.maxSprintSpeed"
+    },
+    {
+     "op": 119,
+     "kind": "set",
+     "path": "attributes.meleeDmgBonus"
+    },
+    {
+     "op": 120,
+     "kind": "set",
+     "path": "attributes.wallHanging"
+    },
+    {
+     "op": 121,
+     "kind": "set",
+     "path": "attributes.maxMoveSpeed"
+    },
+    {
+     "op": 122,
+     "kind": "set",
+     "path": "attributes.dmgMultiplier"
+    },
+    {
+     "op": 123,
+     "kind": "set",
+     "path": "attributes.hasSlide"
+    },
+    {
+     "op": 124,
+     "kind": "set",
+     "path": "idOfLastKiller"
+    },
+    {
+     "op": 125,
+     "kind": "set",
+     "path": "primaryWeaponId"
+    },
+    {
+     "op": 126,
+     "kind": "set",
+     "path": "currentPrimaryWeaponId"
+    },
+    {
+     "op": 127,
+     "kind": "set",
+     "path": "equippedWeaponId"
+    },
+    {
+     "op": 128,
+     "kind": "set",
+     "path": "oldEquippedWeaponId"
+    },
+    {
+     "op": 129,
+     "kind": "absent--",
+     "path": "switchWeaponCountdown"
+    },
+    {
+     "op": 130,
+     "kind": "absent--",
+     "path": "weaponReloadingCooldownCountdown"
+    },
+    {
+     "kind": "default",
+     "path": "weapons",
+     "value": "object"
+    },
+    {
+     "op": 135,
+     "kind": "map",
+     "path": "weapons",
+     "entries": [
+      {
+       "op": 132,
+       "kind": "set",
+       "path": "ammo"
+      },
+      {
+       "op": 133,
+       "kind": "set",
+       "path": "clip"
+      },
+      {
+       "op": 134,
+       "kind": "set",
+       "path": "tier"
+      }
+     ]
+    },
+    {
+     "kind": "default",
+     "path": "position",
+     "value": "vec3"
+    },
+    {
+     "op": 136,
+     "kind": "vec3",
+     "path": "position"
+    },
+    {
+     "kind": "default",
+     "path": "velocity",
+     "value": "vec3"
+    },
+    {
+     "op": 137,
+     "kind": "vec3",
+     "path": "velocity"
+    },
+    {
+     "op": 138,
+     "kind": "set",
+     "path": "grounded"
+    },
+    {
+     "op": 139,
+     "kind": "set",
+     "path": "yaw"
+    },
+    {
+     "op": 140,
+     "kind": "set",
+     "path": "pitch"
+    },
+    {
+     "op": 141,
+     "kind": "set",
+     "path": "pitchOffset"
+    },
+    {
+     "op": 142,
+     "kind": "set",
+     "path": "crouching"
+    },
+    {
+     "op": 143,
+     "kind": "set",
+     "path": "sprinting"
+    },
+    {
+     "op": 144,
+     "kind": "set",
+     "path": "zooming"
+    },
+    {
+     "op": 145,
+     "kind": "absent++",
+     "path": "ticksSinceSwitchedZoom"
+    },
+    {
+     "op": 146,
+     "kind": "absent++",
+     "path": "ticksSinceLastShot"
+    },
+    {
+     "op": 147,
+     "kind": "absent++",
+     "path": "ticksSinceLastBurst"
+    },
+    {
+     "op": 148,
+     "kind": "absent++",
+     "path": "ticksSinceLastMove"
+    },
+    {
+     "op": 149,
+     "kind": "absent++",
+     "path": "ticksSinceLastJump"
+    },
+    {
+     "op": 150,
+     "kind": "absent++",
+     "path": "ticksSinceLastDeath"
+    },
+    {
+     "op": 151,
+     "kind": "set",
+     "path": "tickOfLastSlideSpeedBoost"
+    },
+    {
+     "op": 152,
+     "kind": "set",
+     "path": "lastWeaponReloadDuration"
+    },
+    {
+     "kind": "default",
+     "path": "items",
+     "value": "object"
+    },
+    {
+     "op": 154,
+     "kind": "map",
+     "path": "items",
+     "entries": [
+      {
+       "op": 153,
+       "kind": "set",
+       "path": "players[].items[]"
+      }
+     ]
+    },
+    {
+     "op": 155,
+     "kind": "set",
+     "path": "scale"
+    },
+    {
+     "op": 156,
+     "kind": "set",
+     "path": "collisionScale"
+    },
+    {
+     "op": 157,
+     "kind": "set",
+     "path": "airJumps"
+    },
+    {
+     "op": 158,
+     "kind": "set",
+     "path": "mana"
+    },
+    {
+     "op": 159,
+     "kind": "set",
+     "path": "mana2"
+    },
+    {
+     "op": 160,
+     "kind": "set",
+     "path": "mana3"
+    },
+    {
+     "op": 161,
+     "kind": "set",
+     "path": "mana4"
+    },
+    {
+     "op": 162,
+     "kind": "set",
+     "path": "mana5"
+    },
+    {
+     "op": 163,
+     "kind": "set",
+     "path": "mana6"
+    },
+    {
+     "op": 164,
+     "kind": "set",
+     "path": "mana7"
+    },
+    {
+     "op": 165,
+     "kind": "set",
+     "path": "mana8"
+    },
+    {
+     "op": 166,
+     "kind": "set",
+     "path": "health"
+    },
+    {
+     "op": 167,
+     "kind": "set",
+     "path": "armor"
+    },
+    {
+     "op": 168,
+     "kind": "set",
+     "path": "deadCounter"
+    },
+    {
+     "kind": "default",
+     "path": "lastDamageActor",
+     "value": "object"
+    },
+    {
+     "op": 170,
+     "kind": "set",
+     "path": "lastDamageActor.playerIDDoingDamage"
+    },
+    {
+     "op": 171,
+     "kind": "set",
+     "path": "lastDamageActor.damage"
+    },
+    {
+     "op": 172,
+     "kind": "set",
+     "path": "lastDamageActor.weaponID"
+    },
+    {
+     "op": 173,
+     "kind": "set",
+     "path": "lastDamageActor.headshot"
+    },
+    {
+     "op": 174,
+     "kind": "absent++",
+     "path": "ticksSinceLastDamage"
+    },
+    {
+     "op": 175,
+     "kind": "set",
+     "path": "regAfterKillActive"
+    },
+    {
+     "kind": "default",
+     "path": "lastHitOrigin",
+     "value": "vec3"
+    },
+    {
+     "op": 176,
+     "kind": "vec3",
+     "path": "lastHitOrigin"
+    },
+    {
+     "op": 177,
+     "kind": "set",
+     "path": "lastHitByWeaponId"
+    },
+    {
+     "kind": "default",
+     "path": "lastHitVec",
+     "value": "vec3"
+    },
+    {
+     "op": 178,
+     "kind": "vec3",
+     "path": "lastHitVec"
+    },
+    {
+     "kind": "default",
+     "path": "lastHitMyPosition",
+     "value": "vec3"
+    },
+    {
+     "op": 179,
+     "kind": "vec3",
+     "path": "lastHitMyPosition"
+    },
+    {
+     "kind": "default",
+     "path": "lastHitPosition",
+     "value": "vec3"
+    },
+    {
+     "op": 180,
+     "kind": "vec3",
+     "path": "lastHitPosition"
+    },
+    {
+     "op": 181,
+     "kind": "absent--",
+     "path": "invincibleCountdown"
+    },
+    {
+     "op": 182,
+     "kind": "absent--",
+     "path": "joinCounter"
+    },
+    {
+     "kind": "default",
+     "path": "dmagedByPerc",
+     "value": "object"
+    },
+    {
+     "op": 184,
+     "kind": "map",
+     "path": "dmagedByPerc",
+     "entries": [
+      {
+       "op": 183,
+       "kind": "set",
+       "path": "players[].dmagedByPerc[]"
+      }
+     ]
+    },
+    {
+     "op": 185,
+     "kind": "set",
+     "path": "isDancing"
+    },
+    {
+     "op": 186,
+     "kind": "set",
+     "path": "isExamining"
+    },
+    {
+     "op": 187,
+     "kind": "set",
+     "path": "justUsedActiveAbility"
+    },
+    {
+     "op": 188,
+     "kind": "set",
+     "path": "justTeleported"
+    },
+    {
+     "op": 189,
+     "kind": "set",
+     "path": "lastBounceGroundStrength"
+    },
+    {
+     "op": 190,
+     "kind": "absent++",
+     "path": "ticksSinceBounceGround"
+    },
+    {
+     "op": 191,
+     "kind": "set",
+     "path": "camKnockbackMin"
+    },
+    {
+     "op": 192,
+     "kind": "set",
+     "path": "camKnockbackMax"
+    },
+    {
+     "op": 193,
+     "kind": "set",
+     "path": "yOffsetStack"
+    },
+    {
+     "op": 194,
+     "kind": "set",
+     "path": "lastTickBuildChange"
+    },
+    {
+     "op": 195,
+     "kind": "set",
+     "path": "lockedTargetId"
+    },
+    {
+     "op": 196,
+     "kind": "absent++",
+     "path": "ticksSinceRespawn"
+    },
+    {
+     "op": 197,
+     "kind": "absent++",
+     "path": "ticksSinceLastFlash"
+    },
+    {
+     "op": 198,
+     "kind": "set",
+     "path": "lastFlashStrength"
+    },
+    {
+     "op": 199,
+     "kind": "set",
+     "path": "lastCollidingTP"
+    },
+    {
+     "op": 200,
+     "kind": "set",
+     "path": "resurrectingPlayerId"
+    },
+    {
+     "op": 201,
+     "kind": "set",
+     "path": "resurrectingTimer"
+    },
+    {
+     "op": 202,
+     "kind": "set",
+     "path": "plantingBombSiteId"
+    },
+    {
+     "op": 203,
+     "kind": "set",
+     "path": "plantingBombTimer"
+    },
+    {
+     "op": 204,
+     "kind": "set",
+     "path": "defuseTimer"
+    },
+    {
+     "op": 205,
+     "kind": "set",
+     "path": "canUseGlideNow"
+    },
+    {
+     "op": 206,
+     "kind": "set",
+     "path": "lastFiredWeaponId"
+    },
+    {
+     "op": 207,
+     "kind": "set",
+     "path": "isUsing3rdPersonCam"
+    },
+    {
+     "op": 208,
+     "kind": "set",
+     "path": "godMode"
+    },
+    {
+     "op": 209,
+     "kind": "set",
+     "path": "cheating"
+    },
+    {
+     "op": 210,
+     "kind": "set",
+     "path": "displayName"
+    },
+    {
+     "kind": "default",
+     "path": "lastWallJumpAngle",
+     "value": "vec3"
+    },
+    {
+     "op": 211,
+     "kind": "vec3",
+     "path": "lastWallJumpAngle"
+    },
+    {
+     "op": 212,
+     "kind": "set",
+     "path": "name"
+    },
+    {
+     "kind": "default",
+     "path": "playerScore",
+     "value": "object"
+    },
+    {
+     "op": 214,
+     "kind": "set",
+     "path": "playerScore.kills"
+    },
+    {
+     "op": 215,
+     "kind": "set",
+     "path": "playerScore.deaths"
+    },
+    {
+     "op": 216,
+     "kind": "set",
+     "path": "playerScore.score"
+    },
+    {
+     "op": 217,
+     "kind": "set",
+     "path": "playerScore.round_wins"
+    },
+    {
+     "op": 218,
+     "kind": "set",
+     "path": "playerScore.guest_kills"
+    },
+    {
+     "op": 219,
+     "kind": "set",
+     "path": "playerScore.bot_kills"
+    },
+    {
+     "op": 220,
+     "kind": "set",
+     "path": "playerScore.registered_kills"
+    },
+    {
+     "op": 221,
+     "kind": "set",
+     "path": "playerScore.clan_kills"
+    },
+    {
+     "op": 222,
+     "kind": "set",
+     "path": "playerScore.bot_deaths"
+    },
+    {
+     "op": 223,
+     "kind": "set",
+     "path": "playerScore.boss_kills"
+    },
+    {
+     "op": 224,
+     "kind": "set",
+     "path": "playerScore.revives"
+    },
+    {
+     "op": 225,
+     "kind": "set",
+     "path": "playerScore.flags"
+    },
+    {
+     "op": 226,
+     "kind": "set",
+     "path": "playerScore.assists"
+    },
+    {
+     "op": 227,
+     "kind": "absent++",
+     "path": "ticksSinceLastKill"
+    },
+    {
+     "op": 228,
+     "kind": "set",
+     "path": "killsSinceLastDeath"
+    },
+    {
+     "op": 229,
+     "kind": "set",
+     "path": "currentKillingCombo"
+    },
+    {
+     "op": 230,
+     "kind": "set",
+     "path": "cantPickUpBombUntil"
+    },
+    {
+     "op": 231,
+     "kind": "set",
+     "path": "uid"
+    },
+    {
+     "op": 232,
+     "kind": "set",
+     "path": "team"
+    },
+    {
+     "kind": "default",
+     "path": "roles",
+     "value": "array"
+    },
+    {
+     "op": 234,
+     "kind": "set",
+     "path": "roles"
+    },
+    {
+     "op": 235,
+     "kind": "set",
+     "path": "clanInsignia"
+    },
+    {
+     "op": 236,
+     "kind": "set",
+     "path": "clanDeployed"
+    },
+    {
+     "op": 237,
+     "kind": "set",
+     "path": "isBot"
+    },
+    {
+     "op": 238,
+     "kind": "set",
+     "path": "botStrength"
+    },
+    {
+     "op": 239,
+     "kind": "set",
+     "path": "isBoss"
+    },
+    {
+     "op": 240,
+     "kind": "set",
+     "path": "isZombie"
+    },
+    {
+     "op": 241,
+     "kind": "set",
+     "path": "fractalUid"
+    },
+    {
+     "op": 242,
+     "kind": "set",
+     "path": "elo"
+    },
+    {
+     "op": 243,
+     "kind": "set",
+     "path": "bonusNFTMultiplier"
+    }
+   ]
+  },
+  {
+   "kind": "default",
+   "path": "projectiles",
+   "value": "object"
+  },
+  {
+   "op": 268,
+   "kind": "map",
+   "path": "projectiles",
+   "entries": [
+    {
+     "op": 246,
+     "kind": "set",
+     "path": "id"
+    },
+    {
+     "op": 247,
+     "kind": "set",
+     "path": "ownerId"
+    },
+    {
+     "kind": "default",
+     "path": "position",
+     "value": "vec3"
+    },
+    {
+     "op": 248,
+     "kind": "vec3",
+     "path": "position"
+    },
+    {
+     "kind": "default",
+     "path": "vec",
+     "value": "vec3"
+    },
+    {
+     "op": 249,
+     "kind": "vec3",
+     "path": "vec"
+    },
+    {
+     "op": 250,
+     "kind": "set",
+     "path": "tickOfSpawn"
+    },
+    {
+     "op": 251,
+     "kind": "set",
+     "path": "dmg"
+    },
+    {
+     "op": 252,
+     "kind": "set",
+     "path": "countdownTimer"
+    },
+    {
+     "op": 253,
+     "kind": "set",
+     "path": "isSticked"
+    },
+    {
+     "op": 254,
+     "kind": "set",
+     "path": "stickedSince"
+    },
+    {
+     "kind": "default",
+     "path": "stickNormal",
+     "value": "vec3"
+    },
+    {
+     "op": 255,
+     "kind": "vec3",
+     "path": "stickNormal"
+    },
+    {
+     "op": 256,
+     "kind": "set",
+     "path": "targetId"
+    },
+    {
+     "op": 257,
+     "kind": "set",
+     "path": "countBounces"
+    },
+    {
+     "op": 258,
+     "kind": "set",
+     "path": "lastBounceVecLen"
+    },
+    {
+     "op": 259,
+     "kind": "set",
+     "path": "aoe"
+    },
+    {
+     "op": 260,
+     "kind": "set",
+     "path": "weaponId"
+    },
+    {
+     "op": 261,
+     "kind": "set",
+     "path": "tickStartedEmittingSmoke"
+    },
+    {
+     "op": 262,
+     "kind": "set",
+     "path": "active"
+    },
+    {
+     "op": 263,
+     "kind": "set",
+     "path": "stickToPlayerID"
+    },
+    {
+     "op": 264,
+     "kind": "set",
+     "path": "stickToPlayerPosY"
+    },
+    {
+     "kind": "default",
+     "path": "rayEnd",
+     "value": "vec3"
+    },
+    {
+     "op": 265,
+     "kind": "vec3",
+     "path": "rayEnd"
+    },
+    {
+     "op": 266,
+     "kind": "set",
+     "path": "justTeleported"
+    },
+    {
+     "op": 267,
+     "kind": "set",
+     "path": "noDmgOnDeath"
+    }
+   ]
+  },
+  {
+   "kind": "default",
+   "path": "weaponSpawns",
+   "value": "object"
+  },
+  {
+   "op": 278,
+   "kind": "map",
+   "path": "weaponSpawns",
+   "entries": [
+    {
+     "op": 270,
+     "kind": "set",
+     "path": "id"
+    },
+    {
+     "op": 271,
+     "kind": "set",
+     "path": "weaponId"
+    },
+    {
+     "op": 272,
+     "kind": "set",
+     "path": "itemId"
+    },
+    {
+     "op": 273,
+     "kind": "set",
+     "path": "spawnTick"
+    },
+    {
+     "op": 274,
+     "kind": "set",
+     "path": "tier"
+    },
+    {
+     "op": 275,
+     "kind": "set",
+     "path": "nftNid"
+    },
+    {
+     "op": 276,
+     "kind": "set",
+     "path": "nftModelPath"
+    },
+    {
+     "op": 277,
+     "kind": "set",
+     "path": "nftTier"
+    }
+   ]
+  },
+  {
+   "op": 279,
+   "kind": "set",
+   "path": "subRoundCounter"
+  },
+  {
+   "op": 280,
+   "kind": "set",
+   "path": "matchState"
+  },
+  {
+   "op": 281,
+   "kind": "absent--",
+   "path": "roundWillEndIn"
+  },
+  {
+   "kind": "default",
+   "path": "teamScores",
+   "value": "object"
+  },
+  {
+   "op": 296,
+   "kind": "map",
+   "path": "teamScores",
+   "entries": [
+    {
+     "op": 283,
+     "kind": "set",
+     "path": "kills"
+    },
+    {
+     "op": 284,
+     "kind": "set",
+     "path": "deaths"
+    },
+    {
+     "op": 285,
+     "kind": "set",
+     "path": "score"
+    },
+    {
+     "op": 286,
+     "kind": "set",
+     "path": "round_wins"
+    },
+    {
+     "op": 287,
+     "kind": "set",
+     "path": "guest_kills"
+    },
+    {
+     "op": 288,
+     "kind": "set",
+     "path": "bot_kills"
+    },
+    {
+     "op": 289,
+     "kind": "set",
+     "path": "registered_kills"
+    },
+    {
+     "op": 290,
+     "kind": "set",
+     "path": "clan_kills"
+    },
+    {
+     "op": 291,
+     "kind": "set",
+     "path": "bot_deaths"
+    },
+    {
+     "op": 292,
+     "kind": "set",
+     "path": "boss_kills"
+    },
+    {
+     "op": 293,
+     "kind": "set",
+     "path": "revives"
+    },
+    {
+     "op": 294,
+     "kind": "set",
+     "path": "flags"
+    },
+    {
+     "op": 295,
+     "kind": "set",
+     "path": "assists"
+    }
+   ]
+  },
+  {
+   "op": 297,
+   "kind": "set",
+   "path": "gameStartsIn"
+  },
+  {
+   "op": 298,
+   "kind": "set",
+   "path": "gameStartedAt"
+  },
+  {
+   "op": 299,
+   "kind": "set",
+   "path": "zoneStartX"
+  },
+  {
+   "op": 300,
+   "kind": "set",
+   "path": "zoneStartZ"
+  },
+  {
+   "op": 301,
+   "kind": "set",
+   "path": "zoneEndX"
+  },
+  {
+   "op": 302,
+   "kind": "set",
+   "path": "zoneEndZ"
+  },
+  {
+   "op": 303,
+   "kind": "set",
+   "path": "zoneStartRadius"
+  },
+  {
+   "op": 304,
+   "kind": "set",
+   "path": "zoneEndRadius"
+  },
+  {
+   "op": 305,
+   "kind": "set",
+   "path": "zoneStartTime"
+  },
+  {
+   "op": 306,
+   "kind": "set",
+   "path": "survivalSpecialWaveName"
+  },
+  {
+   "kind": "default",
+   "path": "lastTickTeleportersUsed",
+   "value": "array"
+  },
+  {
+   "op": 308,
+   "kind": "set",
+   "path": "lastTickTeleportersUsed"
+  },
+  {
+   "op": 309,
+   "kind": "set",
+   "path": "shipCenterX"
+  },
+  {
+   "op": 310,
+   "kind": "set",
+   "path": "shipCenterY"
+  },
+  {
+   "op": 311,
+   "kind": "set",
+   "path": "shipCenterZ"
+  },
+  {
+   "op": 312,
+   "kind": "set",
+   "path": "tickForChanceBossSpawn"
+  },
+  {
+   "op": 313,
+   "kind": "set",
+   "path": "tickOfLastNFTBossKillMsg"
+  },
+  {
+   "op": 314,
+   "kind": "set",
+   "path": "winnerIDOfLastBossNFTDrop"
+  },
+  {
+   "op": 315,
+   "kind": "set",
+   "path": "lastBossNFTDropEReward"
+  },
+  {
+   "op": 316,
+   "kind": "set",
+   "path": "lastKilledNFTBossId"
+  },
+  {
+   "op": 317,
+   "kind": "set",
+   "path": "nextMapId"
+  },
+  {
+   "op": 318,
+   "kind": "set",
+   "path": "nextDuration"
+  },
+  {
+   "op": 319,
+   "kind": "set",
+   "path": "nextGravity"
+  },
+  {
+   "op": 320,
+   "kind": "set",
+   "path": "nextDmgMultiplier"
+  },
+  {
+   "op": 321,
+   "kind": "set",
+   "path": "nextTimeScale"
+  },
+  {
+   "op": 322,
+   "kind": "set",
+   "path": "nextKills2Win"
+  },
+  {
+   "op": 323,
+   "kind": "set",
+   "path": "nextBotCount"
+  },
+  {
+   "op": 324,
+   "kind": "set",
+   "path": "nextBotLvl"
+  },
+  {
+   "op": 325,
+   "kind": "set",
+   "path": "allowJoinWhileRunning"
+  },
+  {
+   "kind": "default",
+   "path": "blockedPlayers",
+   "value": "array"
+  },
+  {
+   "op": 327,
+   "kind": "set",
+   "path": "blockedPlayers"
+  },
+  {
+   "op": 328,
+   "kind": "set",
+   "path": "team1FlagPosX"
+  },
+  {
+   "op": 329,
+   "kind": "set",
+   "path": "team1FlagPosY"
+  },
+  {
+   "op": 330,
+   "kind": "set",
+   "path": "team1FlagPosZ"
+  },
+  {
+   "op": 331,
+   "kind": "set",
+   "path": "team2FlagPosX"
+  },
+  {
+   "op": 332,
+   "kind": "set",
+   "path": "team2FlagPosY"
+  },
+  {
+   "op": 333,
+   "kind": "set",
+   "path": "team2FlagPosZ"
+  },
+  {
+   "op": 334,
+   "kind": "set",
+   "path": "team1FlagCarriedByPlId"
+  },
+  {
+   "op": 335,
+   "kind": "set",
+   "path": "team2FlagCarriedByPlId"
+  },
+  {
+   "op": 336,
+   "kind": "set",
+   "path": "team1FlagIsInDefaultSpot"
+  },
+  {
+   "op": 337,
+   "kind": "set",
+   "path": "team2FlagIsInDefaultSpot"
+  },
+  {
+   "op": 338,
+   "kind": "set",
+   "path": "team1FlagSpawnX"
+  },
+  {
+   "op": 339,
+   "kind": "set",
+   "path": "team1FlagSpawnY"
+  },
+  {
+   "op": 340,
+   "kind": "set",
+   "path": "team1FlagSpawnZ"
+  },
+  {
+   "op": 341,
+   "kind": "set",
+   "path": "team2FlagSpawnX"
+  },
+  {
+   "op": 342,
+   "kind": "set",
+   "path": "team2FlagSpawnY"
+  },
+  {
+   "op": 343,
+   "kind": "set",
+   "path": "team2FlagSpawnZ"
+  },
+  {
+   "op": 344,
+   "kind": "set",
+   "path": "team1FlagVX"
+  },
+  {
+   "op": 345,
+   "kind": "set",
+   "path": "team1FlagVY"
+  },
+  {
+   "op": 346,
+   "kind": "set",
+   "path": "team1FlagVZ"
+  },
+  {
+   "op": 347,
+   "kind": "set",
+   "path": "team2FlagVX"
+  },
+  {
+   "op": 348,
+   "kind": "set",
+   "path": "team2FlagVY"
+  },
+  {
+   "op": 349,
+   "kind": "set",
+   "path": "team2FlagVZ"
+  },
+  {
+   "op": 350,
+   "kind": "set",
+   "path": "team1FlagRespawnCounter"
+  },
+  {
+   "op": 351,
+   "kind": "set",
+   "path": "team2FlagRespawnCounter"
+  },
+  {
+   "op": 352,
+   "kind": "set",
+   "path": "bombHasBeenDefused"
+  },
+  {
+   "op": 353,
+   "kind": "set",
+   "path": "bombHasBeenPlantedAt"
+  },
+  {
+   "op": 354,
+   "kind": "set",
+   "path": "bombPosX"
+  },
+  {
+   "op": 355,
+   "kind": "set",
+   "path": "bombPosY"
+  },
+  {
+   "op": 356,
+   "kind": "set",
+   "path": "bombPosZ"
+  },
+  {
+   "op": 357,
+   "kind": "set",
+   "path": "bombVX"
+  },
+  {
+   "op": 358,
+   "kind": "set",
+   "path": "bombVY"
+  },
+  {
+   "op": 359,
+   "kind": "set",
+   "path": "bombVZ"
+  },
+  {
+   "op": 360,
+   "kind": "set",
+   "path": "noDropBombEventUntil"
+  },
+  {
+   "op": 361,
+   "kind": "set",
+   "path": "hostId"
+  }
+ ]
+}
