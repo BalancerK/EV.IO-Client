@@ -1,0 +1,206 @@
+// Local player prediction and reconciliation (research-notes docs/NETCODE.md).
+//
+// Movement runs ev.io's own movement code, the UI Enhancer sim's physics_extracted.js, handed in at
+// runtime (`Physics`); nothing of it is in this repository. The steps around it mirror the sim's
+// per-tick player update (sim/game_server.js _integrateWithExtractedPhysics), so the client predicts
+// what the sim computes:
+//   counters advance -> look folded into yaw/pitch -> weapon onto the physics state -> the tick's
+//   frames merged (held, pressed: union) -> recoil curve -> ONE movement step.
+//
+// Reconciliation as ev.io's client (handleStateDivergence): each state echoes one of our ticks; the
+// prediction for that tick is compared with the server's on the 14 reconciler fields at 1e-4. On a
+// divergence the player becomes the server's (wholesale) and the ticks after it are replayed.
+//
+// The prediction state is a physics player (obfuscated names, as the movement code wants). Decoded
+// players (readable names) convert through the name table (names/<build>.json).
+
+/** The parts of the sim's physics_extracted.js module used here. */
+export interface Physics {
+  _THREE: { Vector3: new (x?: number, y?: number, z?: number) => Vec3 };
+  createPlayerState(id: unknown, position: XYZ, yaw: number): Ps;
+  makeRawFrames(frames: { held: Set<number>; pressed: Set<number> }[]): unknown;
+  makeGameSettings(): unknown;
+  classifyGeometry(v: Float32Array, i: Uint32Array, g: Uint32Array): unknown;
+  buildPhysicsWorld(geom: unknown, resolution: number): unknown;
+  tickMovement(settings: unknown, ps: Ps, frames: unknown, world: unknown, gs: unknown, cfg: unknown, weapons: unknown): void;
+  tickRecoilPitch(ps: Ps, gs: unknown): void;
+}
+interface XYZ { x: number; y: number; z: number }
+interface Vec3 extends XYZ { clone(): Vec3 }
+type Ps = Record<string, any>;
+
+/** One input frame as sent (docs PROTOCOL.md "Input packet"). */
+export interface InputFrame { subtick: number; held: number[]; pressed: number[]; released: number[]; look: [number, number] }
+
+/** The fields ev.io's reconciler compares (verifyPlayerStatePrediction), tolerance 1e-4. */
+export const COMPARED = ["equippedWeaponId", "position", "grounded", "yaw", "pitch", "pitchOffset", "crouching", "sprinting",
+  "zooming", "airJumps", "isDancing", "isExamining", "justUsedActiveAbility", "justTeleported"] as const;
+const TOLERANCE = 1e-4;
+const RING = 20;
+
+const VECTORS = new Set(["position", "velocity", "lastWallJumpAngle", "lastHitOrigin", "lastHitVec", "lastHitMyPosition", "lastHitPosition"]);
+const NESTED = new Set(["attributes", "lastDamageActor"]);
+
+interface Entry { tick: number; serverTick: number; frames: InputFrame[]; after: Record<string, unknown> }
+
+/** maxError: the largest distance between our position and the server's for the same tick */
+export interface PredictorStats { ticks: number; checked: number; corrections: number; noMatch: number; replayed: number; lastDiff: string; maxError: number }
+
+export class Predictor {
+  /** The predicted local player (physics names). */
+  ps: Ps | null = null;
+  readonly stats: PredictorStats = { ticks: 0, checked: 0, corrections: 0, noMatch: 0, replayed: 0, lastDiff: "", maxError: 0 };
+  private readonly ring: Entry[] = [];
+  private readonly toQ: Record<string, string>;
+  private readonly settings: unknown;
+  private readonly phys: Physics;
+  private readonly world: unknown;
+  private readonly weapons: { dataById: Record<number, unknown> };
+  /** other players' capsules (physics players), as of the latest server state */
+  private peers: Record<string, Ps> = {};
+  /** reused per tick (the sim pools these too) */
+  private readonly held = new Set<number>();
+  private readonly pressed = new Set<number>();
+
+  constructor(phys: Physics, world: unknown, weapons: { dataById: Record<number, unknown> }, names: Record<string, string>) {
+    this.phys = phys; this.world = world; this.weapons = weapons; this.toQ = names;
+    this.settings = phys.makeGameSettings();
+  }
+
+  /** The physics player for a decoded player: the movement code's defaults, then every decoded field. */
+  fromDecoded(p: Record<string, any>): Ps {
+    const V = this.phys._THREE.Vector3;
+    const ps = this.phys.createPlayerState(p.id, p.position ?? { x: 0, y: 0, z: 0 }, p.yaw ?? 0);
+    for (const [k, v] of Object.entries(p)) {
+      const q = this.toQ[k];
+      if (!q || v === undefined) continue;
+      if (VECTORS.has(k) && v && typeof v === "object") ps[q] = new V(v.x, v.y, v.z);
+      else if (NESTED.has(k) && v && typeof v === "object") ps[q] = this.translate(v, ps[q]);
+      else if (k === "weapons" && v && typeof v === "object") {
+        const w: Record<string, unknown> = {};
+        for (const [id, slot] of Object.entries(v as Record<string, any>)) w[id] = this.translate(slot, {});
+        ps[q] = w;
+      } else if (Array.isArray(v)) ps[q] = v.slice();
+      else if (v && typeof v === "object") ps[q] = { ...v };
+      else ps[q] = v;
+    }
+    return ps;
+  }
+
+  private translate(o: Record<string, unknown>, into: Record<string, unknown> | undefined): Record<string, unknown> {
+    const out: Record<string, unknown> = { ...(into ?? {}) };
+    for (const [k, v] of Object.entries(o)) { const q = this.toQ[k]; if (q) out[q] = v; }
+    return out;
+  }
+
+  /**
+   * The other players, from the latest server state: their capsules collide with ours. (ev.io's client
+   * registers its peers each tick too; the sim uses its own current positions, so a collision with a
+   * moving player can still differ, as in ev.io.)
+   */
+  setPeers(players: Record<string, Record<string, any>>, localId: string): void {
+    const peers: Record<string, Ps> = {};
+    for (const [id, p] of Object.entries(players)) if (id !== localId && p?.position && p.joinState === 1) peers[id] = this.fromDecoded(p);
+    this.peers = peers;
+  }
+
+  /** Start (or restart) predicting from a server state of the player. */
+  reset(player: Record<string, any>): void {
+    this.ps = this.fromDecoded(player);
+    this.ring.length = 0;
+  }
+
+  /**
+   * Predict one client tick from its frames. serverTick: the server tick that will simulate it
+   * (the game state's tick, which movement uses for the slide boost cooldown).
+   */
+  step(tick: number, frames: InputFrame[], serverTick: number): void {
+    if (!this.ps) return;
+    this.simulate(this.ps, frames, serverTick);
+    this.stats.ticks++;
+    this.ring.push({ tick, serverTick, frames, after: this.snapshot(this.ps) });
+    if (this.ring.length > RING) this.ring.shift();
+  }
+
+  /**
+   * A server state answering our tick `echo`: compare, and correct on a divergence.
+   * Returns the first diverging field (or "" when the prediction matched, or nothing was checked).
+   */
+  reconcile(echo: number, server: Record<string, any>): string {
+    if (!this.ps || echo < 0) return "";
+    const i = this.ring.findIndex((e) => e.tick === echo);
+    if (i < 0) { this.stats.noMatch++; return ""; }
+    this.stats.checked++;
+    const mine = this.ring[i].after.position as XYZ | undefined, theirs = server.position as XYZ | undefined;
+    if (mine && theirs) this.stats.maxError = Math.max(this.stats.maxError, Math.hypot(mine.x - theirs.x, mine.y - theirs.y, mine.z - theirs.z));
+    const diff = this.compare(this.ring[i].after, server);
+    if (!diff) return "";
+    this.stats.corrections++;
+    this.stats.lastDiff = diff;
+    // ev.io: take the server's player wholesale, then replay the inputs after the echoed tick
+    this.ps = this.fromDecoded(server);
+    this.ring[i].after = this.snapshot(this.ps);
+    for (let j = i + 1; j < this.ring.length; j++) {
+      const e = this.ring[j];
+      this.simulate(this.ps, e.frames, e.serverTick);
+      e.after = this.snapshot(this.ps);
+      this.stats.replayed++;
+    }
+    return diff;
+  }
+
+  /** The predicted value of a decoded-player field (readable name). */
+  get(field: string): any {
+    const v = this.ps?.[this.toQ[field]];
+    return v && typeof v === "object" && "x" in v ? { x: v.x, y: v.y, z: v.z } : v;
+  }
+
+  private snapshot(ps: Ps): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const k of COMPARED) {
+      const v = ps[this.toQ[k]];
+      out[k] = v && typeof v === "object" ? { x: v.x, y: v.y, z: v.z } : v;
+    }
+    return out;
+  }
+
+  private compare(mine: Record<string, any>, server: Record<string, any>): string {
+    for (const k of COMPARED) {
+      const a = mine[k], b = server[k];
+      if (k === "position") {
+        if (!b) continue;
+        for (const c of ["x", "y", "z"] as const) if (!(Math.abs(a[c] - b[c]) <= TOLERANCE)) return `position.${c} ${a[c]} vs ${b[c]}`;
+      } else if (typeof a === "number" || typeof b === "number") {
+        if (!(Math.abs((a ?? 0) - (b ?? 0)) <= TOLERANCE)) return `${k} ${a} vs ${b}`;
+      } else if (!!a !== !!b) return `${k} ${a} vs ${b}`;
+    }
+    return "";
+  }
+
+  /** One tick of the sim's player update, on `ps`. */
+  private simulate(ps: Ps, frames: InputFrame[], serverTick: number): void {
+    // counters the full client tick advances before movement (sim: Qezbnmf, then the six it owns)
+    if (Number.isFinite(ps.Qezbnmf)) ps.Qezbnmf++;
+    if (Number.isFinite(ps.Qalaptp)) ps.Qalaptp--; // invincibleCountdown
+    if (Number.isFinite(ps.Q5vx943)) ps.Q5vx943--; // joinCounter
+    if (Number.isFinite(ps.Qwx5aeh)) ps.Qwx5aeh++; // ticksSinceLastBurst
+    if (Number.isFinite(ps.Qezdgca)) ps.Qezdgca++; // ticksSinceLastMove
+    if (Number.isFinite(ps.Qd2e7ku)) ps.Qd2e7ku++; // ticksSinceBounceGround
+    if (Number.isFinite(ps.Qett9p1)) ps.Qett9p1++; // ticksSinceRespawn
+    // look: summed per frame, pitch clamped to +-pi/2 per frame (sim foldInputFrameIntoSim)
+    for (const f of frames) {
+      ps.Qqg4go0 += f.look[0] || 0;
+      ps.Qcrzrpr = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, ps.Qcrzrpr + (f.look[1] || 0)));
+    }
+    const gs = { Qbu40n9: 1, Qwhlcfo: serverTick, Qsvkg5s: this.settings };
+    // every player's capsule into the collision world (sim: _syncPhysWorldCapsules)
+    const all = { ...this.peers, [ps.Q7q6byi]: ps };
+    const sync = { Qa7phk3: all, Qbu40n9: 1 };
+    (this.world as { Qcw4fab(s: unknown[], t: number, id: unknown): void }).Qcw4fab([sync, sync], 0, ps.Q7q6byi);
+    const held = this.held, pressed = this.pressed;
+    held.clear(); pressed.clear();
+    for (const f of frames) { for (const k of f.held) held.add(k); for (const k of f.pressed) pressed.add(k); }
+    this.phys.tickRecoilPitch(ps, gs);
+    this.phys.tickMovement(this.settings, ps, this.phys.makeRawFrames([{ held, pressed }]), this.world, gs, undefined, this.weapons);
+  }
+}
