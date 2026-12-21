@@ -51,6 +51,8 @@ async function start() {
   const label = document.createElement("div");
   label.id = "evio-client-label";
   Object.assign(label.style, { position: "fixed", zIndex: "2147483647", font: "11px/1.4 ui-monospace, Consolas, monospace", color: "#fff", background: "rgba(0,0,0,.55)", padding: "2px 6px", pointerEvents: "none", whiteSpace: "pre" });
+  // started at document start: the workers can be ready before the page has its document
+  while (!document.documentElement) await new Promise((r) => setTimeout(r, 10));
   document.documentElement.append(canvas, label);
   let mode: Mode = config.mode;
   const layout = () => {

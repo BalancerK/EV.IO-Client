@@ -8,6 +8,7 @@ import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
 import { attribute } from "three/tsl";
 import type { AnimationFile, Material, SkinnedModel } from "../../assets/src/evformat.ts";
 import { buildMaterial, buildMaterialEx, type Shading } from "./materials.ts";
+import { applyColorShader, skinMeshOrder, type ColorShader } from "../../world/src/color-shaders.ts";
 import { decodeTextures } from "./textures.ts";
 
 /** feet: the bone names of the two feet (ev.io: the last bone of each ragdoll limb named "foot"). */
@@ -92,7 +93,12 @@ function vertexColouredMesh(mesh: SkinnedModel["meshes"][number], plain: (i: num
 }
 
 /** shading: the map's shadow context (characters get the shadow strength, not the facing cut). */
-export async function buildCharacterTemplate(skin: SkinnedModel, anim: AnimationFile, shading?: Shading): Promise<CharacterTemplate> {
+export async function buildCharacterTemplate(skin: SkinnedModel, anim: AnimationFile, shading?: Shading, shader?: ColorShader): Promise<CharacterTemplate> {
+  if (shader) {
+    // ev.io's colour shader, applied to the material data (see world/color-shaders.ts)
+    const order = skinMeshOrder((skin.materialsEx ?? skin.materials!).length, skin.meshes.length);
+    skin = skin.materialsEx ? { ...skin, materialsEx: applyColorShader(skin.materialsEx, order, shader) } : { ...skin, materials: applyColorShader(skin.materials!, order, shader) };
+  }
   const textures = await decodeTextures(skin.textures);
   const groups = skin.transforms.map((t) => { const g = new THREE.Bone(); g.name = t.name; return g; });
   const roots: THREE.Object3D[] = [];

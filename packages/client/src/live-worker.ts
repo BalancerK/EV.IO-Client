@@ -26,7 +26,8 @@ const send = (m: WorldMessage, transfer: Transferable[] = []) => { if (port) por
 const post = (m: unknown) => (self as unknown as Worker).postMessage(m);
 
 // ev.io's per-user info ("additional user info"): "~3`[{user, field, value}...]" replaces all of it,
-// "~2`{user, field, value}" sets one field. We keep the skins: fields "skinUrl" and "...SkinUrl".
+// "~2`{user, field, value}" sets one field. We keep the skins: fields "skinUrl" and "...SkinUrl", and
+// the colour shaders ("allColorShaders").
 let profiles: Record<string, Record<string, string>> = {};
 function onUserInfo(code: string, json: string) {
   let data: unknown;
@@ -35,7 +36,7 @@ function onUserInfo(code: string, json: string) {
   if (!Array.isArray(entries)) return;
   const next: Record<string, Record<string, string>> = code === "3" ? {} : structuredClone(profiles);
   for (const e of entries) {
-    if (!e || e.user == null || typeof e.field !== "string" || typeof e.value !== "string" || !/(^s|S)kinUrl$/.test(e.field)) continue;
+    if (!e || e.user == null || typeof e.field !== "string" || typeof e.value !== "string" || !(/(^s|S)kinUrl$/.test(e.field) || e.field === "allColorShaders")) continue;
     (next[String(e.user)] ??= {})[e.field] = e.value;
   }
   if (JSON.stringify(next) !== JSON.stringify(profiles)) { profiles = next; send({ type: "profiles", profiles }); }

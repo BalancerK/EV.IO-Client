@@ -5,6 +5,7 @@ import { readAnimationFile, readMapFile, readObjectModel, readSkinnedModel } fro
 import { F, HEADER, P, PLAYER_STRIDE, RF, type RosterEntry, type WorldMessage } from "../../world/src/snapshot.ts";
 import { BAR_MIN_DISTANCE, tagHeight, tagLook, tagScale, wantsTag, type TagRoom } from "../../world/src/name-tags.ts";
 import { NameTags } from "./name-tags.ts";
+import { parseColorShaders, shaderName, type ColorShader } from "../../world/src/color-shaders.ts";
 import { MuzzleFlashes } from "./muzzle-flash.ts";
 import { IMPULSE, Ragdoll, type RagdollImpulse } from "./ragdoll.ts";
 import { CollisionWorld, collisionTriangles } from "../../world/src/collision.ts";
@@ -32,7 +33,8 @@ export interface CameraMessage { type: "camera"; mode?: "follow" | "first" | "fr
 /** Harness only: what is drawn right now (model positions per player id, and the view clock). */
 export interface ProbeMessage { type: "probe" }
 /** Perf runs: switch parts of the drawing off to see what each costs. */
-export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean; tags?: boolean; ragdolls?: boolean }
+/** colorShaders (checks): an "allColorShaders" value for every player; null: back to their own. */
+export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean; tags?: boolean; ragdolls?: boolean; colorShaders?: string | null }
 export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
 export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number }
@@ -217,13 +219,28 @@ async function loadMap(url: string, name: string) {
   status = "map ready";
 }
 
-function template(skinPath: string): Promise<CharacterTemplate | null> {
-  let t = templates.get(skinPath);
+// ev.io's colour shaders (world/color-shaders.ts), from ev.io's skin list; loaded when first needed.
+// Models are keyed by path and shader name ("path#name").
+let shaderTable: Promise<Map<string, ColorShader>> | null = null;
+const colorShaders = () => (shaderTable ??= fetchBytes("/all-skins").then((b) => parseColorShaders(JSON.parse(new TextDecoder().decode(b)))).catch(() => new Map()));
+const withShader = (path: string, name: string | undefined) => (name ? path + "#" + name : path);
+async function splitKey(key: string): Promise<[string, ColorShader | undefined]> {
+  const i = key.indexOf("#");
+  return i < 0 ? [key, undefined] : [key.slice(0, i), (await colorShaders()).get(key.slice(i + 1))];
+}
+const rosterById = new Map<string, RosterEntry>();
+// ev.io: no shaders on a renamed player (name ≠ displayName); bots have their own user info
+let forcedShaders: string | null = null;
+const shaderOf = (id: string, part: "skin" | "gun" | "sword") =>
+  forcedShaders !== null ? shaderName(forcedShaders, part) : rosterById.get(id)?.renamed ? undefined : shaderName(profiles[id]?.allColorShaders, part);
+
+function template(skinKey: string): Promise<CharacterTemplate | null> {
+  let t = templates.get(skinKey);
   if (!t) {
-    t = Promise.all([fetchBytes(skinPath), fetchBytes(DEFAULT_ANIM)])
-      .then(([s, a]) => buildCharacterTemplate(readSkinnedModel(s), readAnimationFile(a), shading))
+    t = splitKey(skinKey).then(([skinPath, shader]) => Promise.all([fetchBytes(skinPath), fetchBytes(DEFAULT_ANIM)])
+      .then(([s, a]) => buildCharacterTemplate(readSkinnedModel(s), readAnimationFile(a), shading, shader)))
       .catch((e) => { status = "character failed: " + e; return null; });
-    templates.set(skinPath, t);
+    templates.set(skinKey, t);
   }
   return t;
 }
@@ -236,18 +253,18 @@ const skinOf = (id: string, zombie: boolean) => { const s = profiles[id]?.skinUr
 let weapons: WeaponTable = {};
 const weaponTemplates = new Map<string, Promise<WeaponTemplate | null>>();
 const held = new Map<CharacterInstance, { path: string; object: THREE.Object3D | null; loading: string | null }>();
-function weaponTemplate(path: string): Promise<WeaponTemplate | null> {
-  let t = weaponTemplates.get(path);
+function weaponTemplate(key: string): Promise<WeaponTemplate | null> {
+  let t = weaponTemplates.get(key);
   if (!t) {
-    t = fetchBytes(path).then((b) => buildWeaponTemplate(readObjectModel(b), shading)).catch(() => null);
-    weaponTemplates.set(path, t);
+    t = splitKey(key).then(([path, shader]) => fetchBytes(path).then((b) => buildWeaponTemplate(readObjectModel(b), shading, shader))).catch(() => null);
+    weaponTemplates.set(key, t);
   }
   return t;
 }
 function updateHeldWeapon(c: CharacterInstance, id: string, weaponId: number) {
   const url = heldWeaponModel(weaponId, weapons, profiles[id]);
   if (!url) return;
-  const path = pathOf(url);
+  const path = withShader(pathOf(url), shaderOf(id, weaponId === SWORD_ID ? "sword" : "gun"));
   let h = held.get(c);
   if (!h) held.set(c, (h = { path: "", object: null, loading: null }));
   if (h.path === path || h.loading === path) return;
@@ -269,7 +286,7 @@ const slotOf = new Map<CharacterInstance, number>();
 const characterSkin = new Map<number, string>();
 const pending = new Map<number, string>();
 function ensureCharacter(slot: number, id: string, zombie: boolean) {
-  const skin = skinOf(id, zombie);
+  const skin = withShader(skinOf(id, zombie), shaderOf(id, "skin"));
   if (characterSkin.get(slot) === skin || pending.get(slot) === skin) return;
   pending.set(slot, skin);
   template(skin).then((t) => t ?? template(DEFAULT_SKIN)).then((t) => {
@@ -295,6 +312,8 @@ function onWorld(m: WorldMessage) {
   else if (m.type === "map") loadMap(mapOverride || m.url, mapOverride ? pathOf(mapOverride) : m.name).catch((e) => { status = "map failed: " + e; });
   else if (m.type === "roster") {
     roster = m.roster;
+    rosterById.clear();
+    for (const r of roster) rosterById.set(r.id, r);
     for (const id of tagged) if (!roster.some((r) => r.id === id)) tagged.delete(id);
     const slots = new Set(roster.map((r) => r.slot));
     for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); held.delete(c); slotOf.delete(c); effects?.dropFeet(c); flashes?.drop(c); dropDeath(c); characters.delete(slot); characterSkin.delete(slot); }
@@ -498,6 +517,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
     }
     if (m.pickups !== undefined && pickups) pickups.group.visible = m.pickups;
     if (m.effects !== undefined) effectsOn = m.effects;
+    if (m.colorShaders !== undefined) forcedShaders = m.colorShaders;
     if (m.tags !== undefined) tagsOn = m.tags;
     if (m.ragdolls !== undefined) ragdollsOn = m.ragdolls;
     if (m.map !== undefined) for (const o of mapObjects) if (!(o as THREE.Light).isLight) o.visible = m.map;

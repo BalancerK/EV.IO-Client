@@ -31,6 +31,17 @@ export const HARMLESS_BOTS: FilePatch = {
   to: "const fire = false; // EV.IO-Client harness: bots never fire",
 };
 
+/**
+ * Harness only: every player of the lobby (bots included) gets this colour shader in their user info
+ * ("allColorShaders", e.g. "Shadow_v1" or "skin*gun*sword"). One value for all: in ev.io the last
+ * shader loaded for a model shows on everyone using that model.
+ */
+export const colorShaderPatch = (value: string): FilePatch => ({
+  file: "sim/bundle.js",
+  from: "roster.push({ user: s2.sessionId, field: PROP_KEY_SKIN_URL, value: s2.skinUrl });",
+  to: `roster.push({ user: s2.sessionId, field: PROP_KEY_SKIN_URL, value: s2.skinUrl }); roster.push({ user: s2.sessionId, field: "allColorShaders", value: ${JSON.stringify(value)} }); // EV.IO-Client harness`,
+});
+
 export function makeHarnessExtension(dir: string, patches: BundlePatch[], filePatches: FilePatch[] = []): string {
   const ext = path.join(root, "work", dir);
   fs.rmSync(ext, { recursive: true, force: true });

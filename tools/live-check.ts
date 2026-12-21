@@ -5,7 +5,7 @@
 // browser: nothing goes to ev.io, and ev.io's page never connects to this machine (no permission prompt).
 //
 //   EVIO_BROWSER=".../opera.exe" node tools/live-check.ts
-//   EVIO_MAP (Winter-Evasion)  EVIO_BOTS (8)  EVIO_SAMPLES (8)
+//   EVIO_MAP (Winter-Evasion)  EVIO_BOTS (8)  EVIO_SAMPLES (8)  EVIO_SHADER  EVIO_KILL
 //
 // For each sample the packets are held back from both clients for a moment (the same state on both
 // sides), then four screenshots: ev.io with and without its players, ours with and without. The
@@ -15,7 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { changed, compare, load, matchedOverlap, overlap, writeMasks } from "./image-diff.ts";
-import { aimAt, CAMERA_PATCH, HARMLESS_BOTS, launchWithExtension, makeHarnessExtension, openCustomLobby, root, turnTo } from "./harness.ts";
+import { aimAt, CAMERA_PATCH, colorShaderPatch, HARMLESS_BOTS, launchWithExtension, makeHarnessExtension, openCustomLobby, root, turnTo } from "./harness.ts";
 
 const map = process.env.EVIO_MAP || "Winter-Evasion";
 const bots = Number(process.env.EVIO_BOTS || 8);
@@ -28,7 +28,8 @@ const codeBase = "https://ev.io/__evio_client/";
 // top page only: init scripts also run in ev.io's iframes (ads), which must not start a client each
 const initScript = `if (window.top === window) {\nglobalThis.__EVIO_CLIENT__ = ${JSON.stringify({ codeBase, mirrorCamera: true, mode: "off" })};\n${built("overlay.js")}\n}`;
 
-const ext = makeHarnessExtension("harness-ext-live", [CAMERA_PATCH], [HARMLESS_BOTS]);
+// EVIO_SHADER=<allColorShaders value>: every player wears that colour shader
+const ext = makeHarnessExtension("harness-ext-live", [CAMERA_PATCH], [HARMLESS_BOTS, ...(process.env.EVIO_SHADER ? [colorShaderPatch(process.env.EVIO_SHADER)] : [])]);
 const { ctx, profile } = await launchWithExtension(ext, false);
 await ctx.route(codeBase + "*", (route) => {
   const name = new URL(route.request().url()).pathname.split("/").pop()!;

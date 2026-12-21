@@ -68,7 +68,8 @@ const overlayCtx = await esbuild.context(overlay);
 await overlayCtx.watch();
 
 const types: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".map": "application/json", ".json": "application/json" };
-const MODEL = /^\/((sites\/default\/files|dist\/[\w.-]+\/public\/data)\/[^?#]+\.(evmap|evskin|evanim|evobj)|dist\/[\w.-]+\/public\/img\/[\w.-]+\.png)$/;
+// ev.io's public skin list (colour shaders) too
+const MODEL = /^\/(all-skins|(sites\/default\/files|dist\/[\w.-]+\/public\/data)\/[^?#]+\.(evmap|evskin|evanim|evobj)|dist\/[\w.-]+\/public\/img\/[\w.-]+\.png)$/;
 const inflight = new Map<string, Promise<Buffer>>();
 
 async function evAsset(p: string): Promise<Buffer> {
@@ -108,7 +109,7 @@ http.createServer(async (req, res) => {
       res.end(b);
     } else if (url.pathname.startsWith("/ev/")) {
       const p = url.pathname.slice(3);
-      if (!MODEL.test(p)) { res.writeHead(403); res.end("only ev.io model files"); return; }
+      if (!MODEL.test(p)) { res.writeHead(403); res.end("only ev.io model files and the skin list"); return; }
       const body = await evAsset(p);
       res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store" });
       res.end(body);

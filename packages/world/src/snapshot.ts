@@ -27,7 +27,8 @@ export const F = {
 export const HEADER = 8;
 export const RF = { TEAMS: 1, HIDE_HEALTH_BARS: 2, HIDE_ENEMY_NON_BOSS_BARS: 4 } as const;
 
-export interface RosterEntry { slot: number; id: string; name: string; team: number; isBot: boolean }
+/** renamed: name ≠ displayName (ev.io then shows no colour shaders on the player). */
+export interface RosterEntry { slot: number; id: string; name: string; team: number; isBot: boolean; renamed: boolean }
 
 /** One server state. sync: the packet's clock channel ([sync, echoTick, body]); 0 when unknown. */
 export interface TickMessage { type: "tick"; tick: number; buffer: Float32Array; sync: number }
@@ -37,7 +38,8 @@ export interface MapMessage { type: "map"; url: string; name: string }
 export interface LocalMessage { type: "local"; id: string | null }
 /**
  * Per-player skins by player id (ev.io's per-user info, from the "~2"/"~3" notifications): the
- * character's "skinUrl" and the weapon skins ("autoRifleSkinUrl", ...), as model URLs.
+ * character's "skinUrl" and the weapon skins ("autoRifleSkinUrl", ...), as model URLs, and the colour
+ * shaders ("allColorShaders", see color-shaders.ts).
  */
 export interface ProfilesMessage { type: "profiles"; profiles: Record<string, Record<string, string>> }
 /** ev.io's weapon list, reduced to what drawing needs (see weapons.ts). */
@@ -104,7 +106,7 @@ export class SnapshotPacker {
         | (p.joinState === 1 || p.joinState === 4 ? F.IN_GAME : 0)
         | (p.crouching ? F.CROUCHING : 0) | (p.grounded ? F.GROUNDED : 0) | (p.sprinting ? F.SPRINTING : 0)
         | (p.justTeleported ? F.JUST_TELEPORTED : 0) | (p.isBot ? F.IS_BOT : 0) | (p.isZombie ? F.ZOMBIE : 0) | (p.isBoss ? F.BOSS : 0) | (p.lastDamageActor && p.lastDamageActor.playerIDDoingDamage === "" ? F.RULES_DAMAGE : 0);
-      roster.push({ slot, id, name: String(p.displayName ?? p.name ?? id), team: Number(p.team ?? 0), isBot: !!p.isBot });
+      roster.push({ slot, id, name: String(p.displayName ?? p.name ?? id), team: Number(p.team ?? 0), isBot: !!p.isBot, renamed: p.name !== p.displayName });
     }
     roster.sort((a, b) => a.slot - b.slot);
     const key = JSON.stringify(roster);

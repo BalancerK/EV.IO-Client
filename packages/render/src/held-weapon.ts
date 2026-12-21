@@ -8,11 +8,17 @@ import * as THREE from "three/webgpu";
 import type { ObjectModel } from "../../assets/src/evformat.ts";
 import { MaterialSet, type Shading } from "./materials.ts";
 import { buildStaticModel } from "./static-model.ts";
+import { applyColorShader, objectMeshOrder, type ColorShader } from "../../world/src/color-shaders.ts";
 import { decodeTextures } from "./textures.ts";
 
 export interface WeaponTemplate { object: THREE.Object3D; file: ObjectModel }
 
-export async function buildWeaponTemplate(file: ObjectModel, shading?: Shading): Promise<WeaponTemplate> {
+export async function buildWeaponTemplate(file: ObjectModel, shading?: Shading, shader?: ColorShader): Promise<WeaponTemplate> {
+  if (shader) {
+    // ev.io's colour shader, applied to the material data (see world/color-shaders.ts)
+    const order = objectMeshOrder(file.rootObject, file.meshes);
+    file = file.materialsEx ? { ...file, materialsEx: applyColorShader(file.materialsEx, order, shader) } : { ...file, materials: applyColorShader(file.materials!, order, shader) };
+  }
   const textures = await decodeTextures(file.textures);
   const materials = new MaterialSet(file.materials, file.materialsEx, textures, shading ? { ...shading, facingCut: false } : undefined);
   return { object: buildStaticModel(file.rootObject, file.meshes, materials, true).object, file };
