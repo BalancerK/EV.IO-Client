@@ -1,0 +1,71 @@
+// ev.io's view clock (NetSyncClientSession, build 1-7-1): which two server states are drawn, and how
+// far between them, at any moment. Drawing players from the newest packet as soon as it arrives runs
+// up to a tick ahead of ev.io; this reproduces ev.io's own timing.
+//
+// - Packets arriving are only taken in at the next local tick (ev.io polls its socket in tick()).
+// - A local tick lasts TICK + sync * SYNC_STEP ms, sync being the last taken packet's clock channel.
+// - Each tick takes ONE queued packet: view0 = view1, view1 = it. None queued: view0 = view1 (players
+//   hold still until the next packet).
+// - A queue that stays long is cut: after more than SKIP_AFTER steady ticks with more than SKIP_QUEUE
+//   packets waiting, the oldest is dropped.
+// - Between ticks, states are interpolated by subtick = (time into the tick) / TICK, not clamped (a
+//   tick longer than TICK extrapolates a little, as in ev.io).
+
+export const TICK_MS = 50;
+const SYNC_STEP = 2, SKIP_AFTER = 5, SKIP_QUEUE = 2;
+
+export class ViewClock<T> {
+  view0: T | null = null;
+  view1: T | null = null;
+  /** Fraction of the current tick, for lerp(view0, view1, subtick). */
+  subtick = 0;
+  /** Local ticks run (ev.io's localTick follows the server's; only differences matter here). */
+  ticks = 0;
+  /** Packets skipped to keep up, and ticks run with no packet (diagnostics). */
+  skipped = 0;
+  starved = 0;
+  private inbox: { state: T; sync: number }[] = [];
+  private queue: { state: T; sync: number }[] = [];
+  private sync = 0;
+  private steady = 0;
+  private acc = 0;
+  private last = -1;
+  private started = false;
+
+  push(state: T, sync: number): void { this.inbox.push({ state, sync }); }
+
+  /** Advances to time now (ms); returns true when the views changed. */
+  frame(now: number): boolean {
+    if (this.last < 0) this.last = now;
+    const dt = now - this.last;
+    this.last = now;
+    if (!this.started) {
+      // ev.io before it is ready: takes packets as they come, sync = backlog
+      if (!this.inbox.length) return false;
+      this.started = true;
+      this.queue.push(...this.inbox.splice(0));
+      this.sync = this.queue.length - 1;
+      this.view0 = this.view1 = this.queue.shift()!.state;
+      this.acc = 0;
+      return true;
+    }
+    this.acc += dt;
+    const period = TICK_MS + this.sync * SYNC_STEP;
+    let changed = false;
+    if (this.acc > 1000) this.acc = period; // asleep (hidden tab): do not replay a backlog of ticks
+    while (this.acc > period) { this.acc -= period; this.tick(this.acc > period); changed = true; }
+    this.subtick = this.acc / TICK_MS;
+    return changed;
+  }
+
+  private tick(catchingUp: boolean): void {
+    this.ticks++;
+    this.queue.push(...this.inbox.splice(0));
+    if (catchingUp) this.steady = 0;
+    this.steady = this.sync >= 0 ? this.steady + 1 : 0;
+    if (this.steady > SKIP_AFTER && this.queue.length > SKIP_QUEUE) { this.queue.shift(); this.skipped++; this.steady = 0; }
+    const next = this.queue.shift();
+    this.view0 = this.view1;
+    if (next) { this.view1 = next.state; this.sync = next.sync; } else this.starved++;
+  }
+}

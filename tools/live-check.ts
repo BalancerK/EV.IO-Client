@@ -90,8 +90,10 @@ try {
     const bones = new Set<any>();
     for (const sc of scenes) sc.traverse((o: any) => { if (o.isSkinnedMesh) for (const b of o.skeleton?.bones ?? []) bones.add(b); });
     const underBone = (o: any) => { for (let q = o.parent; q; q = q.parent) if (q.isBone || bones.has(q)) return true; return false; };
+    // and its effects (jump smoke, jump jets, wall-jump circles): sprites and planes by their image
+    const effect = (o: any) => /\/img\/(smoke|feet_propulsor|fullCircleThick)\.png/.test(o.material?.map?.image?.src ?? o.material?.map?.source?.data?.src ?? "");
     for (const sc of scenes) sc.traverse((o: any) => {
-      if (!o.isMesh || o.isSprite || !(o.isSkinnedMesh || underBone(o))) return;
+      if (!((o.isMesh || o.isSprite) && effect(o)) && (!o.isMesh || o.isSprite || !(o.isSkinnedMesh || underBone(o)))) return;
       if (!v) { o.userData.__layers ??= o.layers.mask; o.layers.mask = 0; n++; }
       else if (o.userData.__layers !== undefined) { o.layers.mask = o.userData.__layers; delete o.userData.__layers; }
     });
@@ -124,6 +126,31 @@ try {
       return out;
     }) : undefined;
     await page.waitForTimeout(1200); // both clients settle on the last state (and ev.io's hit shake fades)
+    // diagnostic (EVIO_DIAG): the target as ev.io draws it, ev.io's own state for it, and ours
+    const diag = process.env.EVIO_DIAG && target ? await page.evaluate(async (name) => {
+      const g = globalThis as any, seen = new Set<any>();
+      let pool: any = null, view: any = null;
+      const look = (o: any, depth: number) => {
+        if (!o || typeof o !== "object" || seen.has(o) || depth > 4 || (pool && view)) return;
+        seen.add(o);
+        if (!pool && o._modelsById && Object.values(o._modelsById).some((m: any) => m?.instance?.isObject3D && m.skinUrl)) pool = o;
+        if (!view && o.curServerView?.fullGameState?.players) view = o;
+        for (const k of Object.keys(o)) { try { look(o[k], depth + 1); } catch { /* getters */ } }
+      };
+      look(g.__evioGame, 0);
+      const ours = (await g.__evioClient.players()).find((p: any) => p.name === name);
+      const probe: any = await g.__evioClient.probe();
+      const id = ours?.id, ep = view?.curServerView?.fullGameState?.players?.[id], pp = view?.prevServerView?.fullGameState?.players?.[id];
+      const m = pool?._modelsById?.[id]?.instance;
+      const r = (v: any) => (v ? [+v.x.toFixed(3), +v.y.toFixed(3), +v.z.toFixed(3)] : null);
+      return {
+        evioModel: r(m?.position), evioState: ep && { pos: r(ep.position), grounded: ep.grounded, crouching: ep.crouching, tsj: ep.ticksSinceLastJump, prevPos: r(pp?.position), lerpTime: view.lerpTime, tick: view.curServerView.fullGameState.serverTick },
+        drawn: probe.players[ours?.id]?.pos, clock: probe.clock,
+        ours: ours && { pos: [ours.x, ours.y, ours.z].map((v: number) => +v.toFixed(3)), grounded: ours.grounded, crouching: ours.crouching, tsj: ours.ticksSinceLastJump, tick: ours.tick },
+        found: { pool: !!pool, view: !!view },
+        camera: (() => { const c = g.__evioCam; const p = c.getWorldPosition(new c.position.constructor()); return [p.x, p.y, p.z].map((v: number) => +v.toFixed(2)).concat(+c.rotation.y.toFixed(3)); })(),
+      };
+    }, target.name) : undefined;
     const shot = (name: string) => page.screenshot({ path: path.join(outDir, `live-${n}-${name}.png`) });
     await shot("evio");
     const hidden = await evioPlayers(false); await page.waitForTimeout(120); await shot("evio-empty"); await evioPlayers(true);
@@ -139,7 +166,7 @@ try {
     const a = img("evio"), b = img("ours");
     const ma = changed(a, img("evio-empty"), skip), mb = changed(b, img("ours-empty"), skip);
     writeMasks(path.join(outDir, `live-${n}-players.png`), ma, mb, a.width, a.height);
-    results.push({ sample: n, target, evioMeshesHidden: hidden, evioParticlesHidden: particles, evioLights, players: overlap(ma, mb, a.width), matched: matchedOverlap(ma, mb, a.width), scene: compare(img("evio-empty"), img("ours-empty"), skip).meanAbsDiff });
+    results.push({ sample: n, target, evioMeshesHidden: hidden, evioParticlesHidden: particles, evioLights, diag, players: overlap(ma, mb, a.width), matched: matchedOverlap(ma, mb, a.width), scene: compare(img("evio-empty"), img("ours-empty"), skip).meanAbsDiff });
   }
   const stats = await page.evaluate(() => (globalThis as any).__evioClient.stats);
   // samples with a player in view on both sides (a few hundred pixels at least)

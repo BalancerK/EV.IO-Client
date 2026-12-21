@@ -9,6 +9,8 @@ import { buildMapScene } from "./map-scene.ts";
 import type { Shading } from "./materials.ts";
 import { attachWeapon, buildWeaponTemplate, type WeaponTemplate } from "./held-weapon.ts";
 import { heldWeaponModel, type WeaponTable } from "../../world/src/weapons.ts";
+import { ViewClock } from "../../world/src/view-clock.ts";
+import { PlayerEffects, type EffectPlayer } from "./player-effects.ts";
 
 export interface InitMessage {
   type: "init"; canvas: OffscreenCanvas; width: number; height: number; dpr: number;
@@ -19,7 +21,9 @@ export interface InitMessage {
 export interface ResizeMessage { type: "resize"; width: number; height: number; dpr: number }
 export interface CameraPose { position: [number, number, number]; quaternion: [number, number, number, number]; fov: number }
 export interface CameraMessage { type: "camera"; mode?: "follow" | "first" | "free"; next?: number; dx?: number; dy?: number; zoom?: number; move?: [number, number, number]; pose?: CameraPose | null; players?: boolean; weapons?: boolean }
-export type RenderIn = InitMessage | ResizeMessage | CameraMessage;
+/** Harness only: what is drawn right now (model positions per player id, and the view clock). */
+export interface ProbeMessage { type: "probe" }
+export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage;
 export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string }
 
 const DEFAULT_SKIN = "/sites/default/files/skins/default_2.evskin";
@@ -42,7 +46,11 @@ let shadows = true;
 let mapOverride = "";
 
 // world
-let prev: Float32Array | null = null, cur: Float32Array | null = null, curAt = 0;
+// the two states drawn and the time between them, on ev.io's own clock (view-clock.ts)
+const clock = new ViewClock<Float32Array>();
+let prev: Float32Array | null = null, cur: Float32Array | null = null;
+let effects: PlayerEffects | null = null, effectsTick = 0;
+const effectPlayer: EffectPlayer = { x: 0, y: 0, z: 0, scale: 1, health: 0, ticksSinceLastJump: 99999, airJumps: 0, wall: new THREE.Vector3() };
 let roster: RosterEntry[] = [];
 const characters = new Map<number, CharacterInstance>();
 const templates = new Map<string, Promise<CharacterTemplate | null>>();
@@ -158,7 +166,7 @@ function ensureCharacter(slot: number, id: string, zombie: boolean) {
     pending.delete(slot);
     if (!t) return;
     const old = characters.get(slot);
-    if (old) { old.dispose(); held.delete(old); slotOf.delete(old); }
+    if (old) { old.dispose(); held.delete(old); slotOf.delete(old); effects?.dropFeet(old); }
     const c = new CharacterInstance(t, zombie);
     setLayer(c.object, LAYER.PLAYERS);
     characters.set(slot, c);
@@ -176,8 +184,8 @@ function onWorld(m: WorldMessage) {
   else if (m.type === "roster") {
     roster = m.roster;
     const slots = new Set(roster.map((r) => r.slot));
-    for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); held.delete(c); slotOf.delete(c); characters.delete(slot); characterSkin.delete(slot); }
-  } else if (m.type === "tick") { prev = cur; cur = m.buffer; curAt = performance.now(); }
+    for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); held.delete(c); slotOf.delete(c); effects?.dropFeet(c); characters.delete(slot); characterSkin.delete(slot); }
+  } else if (m.type === "tick") clock.push(m.buffer, m.sync);
 }
 
 const frame: PlayerFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, vx: 0, vz: 0, scale: 1, crouching: false, grounded: true, sprinting: false, ticksSinceLastShot: 99, bounceStrength: 0, zombie: false };
@@ -210,9 +218,14 @@ let last = performance.now(), frames = 0, frameMsSum = 0, statsAt = performance.
 function render() {
   const now = performance.now(), dt = Math.min((now - last) / 1000, 0.1);
   last = now;
-  const t = Math.min((now - curAt) / GAME.TICK_LENGTH_MILLIS, 1);
-  const tick = cur ? cur[0] : 0, timeScale = cur ? cur[1] || 1 : 1;
-  const f = tick + t;
+  clock.frame(now);
+  prev = clock.view0; cur = clock.view1;
+  const t = clock.subtick; // not clamped, as ev.io's subtickTime
+  const localNow = clock.ticks + t;
+  const newTick = clock.ticks !== effectsTick;
+  effectsTick = clock.ticks;
+  const timeScale = cur ? cur[1] || 1 : 1;
+  const f = localNow; // ev.io's localTickExact: keeps counting when no packet comes (ViewClock)
   const local = followLocal && localId !== null ? roster.find((r) => r.id === localId) : undefined;
   const followed = local ?? (roster.length ? roster[((followIndex % roster.length) + roster.length) % roster.length] : undefined);
   let eye: PlayerFrame | null = null;
@@ -221,15 +234,31 @@ function render() {
     const p = playerAt(r.slot, t);
     const alive = p && (cur![HEADER + r.slot * PLAYER_STRIDE + P.HEALTH] > 0);
     const c = characters.get(r.slot);
-    if (!p || !alive || !drawPlayers) { if (c) c.object.visible = false; continue; }
+    if (newTick && effects && p && prev && alive) {
+      // ev.io: once per new tick, players in both states, from the newer one
+      const o = HEADER + r.slot * PLAYER_STRIDE;
+      if (o + PLAYER_STRIDE <= prev.length && (prev[o + P.FLAGS] & F.PRESENT)) {
+        const e = effectPlayer;
+        e.x = cur![o + P.X]; e.y = cur![o + P.Y]; e.z = cur![o + P.Z]; e.scale = cur![o + P.SCALE] || 1; e.health = cur![o + P.HEALTH];
+        e.ticksSinceLastJump = cur![o + P.TICKS_SINCE_LAST_JUMP]; e.airJumps = cur![o + P.AIR_JUMPS];
+        e.wall.set(cur![o + P.WALL_X], cur![o + P.WALL_Y], cur![o + P.WALL_Z]);
+        effects.onTick(e, clock.ticks, timeScale);
+      }
+    }
+    if (!p || !alive || !drawPlayers) { if (c) { c.object.visible = false; effects?.feet(c, c.feet, 0, 0, 1, timeScale, false); } continue; }
     if (r === followed) eye = { ...p };
     ensureCharacter(r.slot, r.id, p.zombie);
     if (!c) continue;
     // first person, or ev.io's own camera (a fixed pose): the eye's own body is not drawn
     c.object.visible = !((mode === "first" || (fixedPose && r === local)) && r === followed);
+    const o = HEADER + r.slot * PLAYER_STRIDE;
+    effects?.feet(c, c.feet, cur![o + P.TICKS_SINCE_LAST_JUMP], t % 1, p.scale, timeScale, c.object.visible);
     c.update(p, f, dt, timeScale);
+    if (c.landed) effects?.onLand(cur![o + P.X], cur![o + P.Y], cur![o + P.Z], p.scale, clock.ticks, timeScale);
     if (drawWeapons) updateHeldWeapon(c, r.id, cur![HEADER + r.slot * PLAYER_STRIDE + P.EQUIPPED_WEAPON]);
   }
+
+  if (effects) { effects.group.visible = drawPlayers; effects.render(localNow); }
 
   if (fixedPose) {
     camera.position.set(...fixedPose.position);
@@ -277,6 +306,7 @@ async function init(m: InitMessage) {
   renderer.shadowMap.type = THREE.VSMShadowMap;
   applyLegacyColour(renderer);
   resize(m.width, m.height, m.dpr);
+  effects = new PlayerEffects(scene, fetchBytes);
   m.world.onmessage = (e) => onWorld(e.data as WorldMessage);
   renderer.setAnimationLoop(render);
 }
@@ -292,6 +322,14 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
   const m = e.data;
   if (m.type === "init") init(m).catch((err) => post({ type: "error", message: String(err?.stack ?? err) }));
   else if (m.type === "resize") resize(m.width, m.height, m.dpr);
+  else if (m.type === "probe") {
+    const players: Record<string, { pos: number[]; visible: boolean }> = {};
+    for (const r of roster) {
+      const c = characters.get(r.slot);
+      if (c) players[r.id] = { pos: c.object.position.toArray().map((v) => +v.toFixed(3)), visible: c.object.visible };
+    }
+    post({ type: "probe", players, clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] } } as any);
+  }
   else if (m.type === "camera") {
     if (m.mode) { mode = m.mode; orbitYaw = 0; orbitPitch = mode === "free" ? -0.3 : 0; zoom = 1; }
     if (m.next) { followIndex += m.next; followLocal = false; }

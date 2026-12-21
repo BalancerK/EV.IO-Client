@@ -2,10 +2,12 @@
 // no shared memory). Players sit in stable slots; the roster (slot -> id, name, team) is sent only
 // when it changes.
 
-export const PLAYER_STRIDE = 16;
+export const PLAYER_STRIDE = 20;
 export const P = {
   X: 0, Y: 1, Z: 2, YAW: 3, PITCH: 4, VX: 5, VZ: 6, SCALE: 7, HEALTH: 8, FLAGS: 9,
   TICKS_SINCE_RESPAWN: 10, BOUNCE_STRENGTH: 11, TICKS_SINCE_LAST_SHOT: 12, EQUIPPED_WEAPON: 13,
+  /** jump effects: ticksSinceLastJump, airJumps, lastWallJumpAngle (zero unless a wall jump) */
+  TICKS_SINCE_LAST_JUMP: 14, AIR_JUMPS: 15, WALL_X: 16, WALL_Y: 17, WALL_Z: 18,
 } as const;
 export const F = {
   PRESENT: 1, IN_GAME: 2, CROUCHING: 4, GROUNDED: 8, SPRINTING: 16, JUST_TELEPORTED: 32, IS_BOT: 64, ZOMBIE: 128,
@@ -15,7 +17,8 @@ export const HEADER = 4;
 
 export interface RosterEntry { slot: number; id: string; name: string; team: number; isBot: boolean }
 
-export interface TickMessage { type: "tick"; tick: number; buffer: Float32Array }
+/** One server state. sync: the packet's clock channel ([sync, echoTick, body]); 0 when unknown. */
+export interface TickMessage { type: "tick"; tick: number; buffer: Float32Array; sync: number }
 export interface RosterMessage { type: "roster"; roster: RosterEntry[] }
 export interface MapMessage { type: "map"; url: string; name: string }
 /** The id of the player this client plays (the game socket's "ID" message). */
@@ -54,6 +57,10 @@ export class SnapshotPacker {
       b[o + P.BOUNCE_STRENGTH] = p.lastBounceGroundStrength ?? 0;
       b[o + P.TICKS_SINCE_LAST_SHOT] = p.ticksSinceLastShot ?? 0;
       b[o + P.EQUIPPED_WEAPON] = p.equippedWeaponId ?? -1;
+      b[o + P.TICKS_SINCE_LAST_JUMP] = p.ticksSinceLastJump ?? 99999;
+      b[o + P.AIR_JUMPS] = p.airJumps ?? 0;
+      const wall = p.lastWallJumpAngle ?? { x: 0, y: 0, z: 0 };
+      b[o + P.WALL_X] = wall.x; b[o + P.WALL_Y] = wall.y; b[o + P.WALL_Z] = wall.z;
       b[o + P.FLAGS] = F.PRESENT
         | (p.joinState === 1 || p.joinState === 4 ? F.IN_GAME : 0)
         | (p.crouching ? F.CROUCHING : 0) | (p.grounded ? F.GROUNDED : 0) | (p.sprinting ? F.SPRINTING : 0)

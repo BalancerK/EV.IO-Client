@@ -39,6 +39,7 @@ async function start() {
   if (config.debugBodies) net.postMessage({ type: "debug", bodies: true });
   for (const e of early.splice(0)) forward(e);
   let playersReply: ((list: unknown[]) => void) | null = null;
+  let probeReply: ((v: unknown) => void) | null = null;
   net.onmessage = (ev) => {
     if (ev.data.type === "body") bodies.push(ev.data.body);
     else if (ev.data.type === "players") { playersReply?.(ev.data.list); playersReply = null; }
@@ -72,6 +73,7 @@ async function start() {
   render.onmessage = (ev) => {
     if (ev.data.type === "stats") renderStats = ev.data;
     if (ev.data.type === "error") g.__evioClientError = ev.data.message;
+    if (ev.data.type === "probe") { probeReply?.(ev.data); probeReply = null; return; }
     const s = renderStats, l = liveStats;
     label.textContent = `EV.IO Client · ${s ? `${s.backend} ${s.fps} fps ${s.frameMs} ms · ${s.map || "no map"} · ${s.players} players · ${s.status}` : "starting"}` +
       (l ? `\nlive: ${l.packets} packets · scans stopped ${l.scansStopped} · you ${l.localId ?? "?"}` : "\nlive: waiting for the game socket") + "   [F9]";
@@ -95,6 +97,7 @@ async function start() {
     setMode(m: Mode) { mode = m; layout(); },
     players: () => new Promise((r) => { playersReply = r; net!.postMessage({ type: "players" }); }),
     camera(m: Omit<Extract<RenderIn, { type: "camera" }>, "type">) { send({ type: "camera", ...m }); },
+    probe: () => new Promise((r) => { probeReply = r; send({ type: "probe" }); }),
   };
 }
 

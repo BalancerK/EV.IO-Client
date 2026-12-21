@@ -36,4 +36,8 @@ export const GAME = {
   THIRD_PERSON_CAM_OFFSET_X: 0.7,
   THIRD_PERSON_CAM_OFFSET_Y: 1,
   TICK_LENGTH_MILLIS: 50,
+  PLAYER_RADIUS: 0.897,
+  PLAYER_HEIGHT: 2.86,
+  /** ev.io's public folder for this build (pubDirPrefix): data/*.evobj, img/*.png */
+  PUBLIC_DIR: "/dist/1-7-1/public/",
 } as const;

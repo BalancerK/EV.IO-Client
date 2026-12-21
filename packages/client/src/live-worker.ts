@@ -82,7 +82,7 @@ function onTap(e: TapEvent) {
   if (url && url !== mapUrl) { mapUrl = url; send({ type: "map", url, name: g.roomParams?.mapName ?? "" }); }
   const { buffer, roster } = packer.pack(g);
   if (roster) send({ type: "roster", roster });
-  send({ type: "tick", tick: buffer[0], buffer }, [buffer.buffer]);
+  send({ type: "tick", tick: buffer[0], buffer, sync: typeof packet[0] === "number" ? packet[0] : 0 }, [buffer.buffer]);
   if (stats.packets % 40 === 0) post({ type: "live", ...stats, localId });
 }
 
@@ -95,6 +95,6 @@ self.onmessage = (ev: MessageEvent) => {
   else if (m.type === "players") {
     // harness: where everyone is, as decoded by us
     const players = state.fullGameState.players ?? {};
-    post({ type: "players", list: Object.entries(players).map(([id, p]: [string, any]) => ({ id, name: p?.name, x: p?.position?.x, y: p?.position?.y, z: p?.position?.z, health: p?.health, local: id === localId })) });
+    post({ type: "players", list: Object.entries(players).map(([id, p]: [string, any]) => ({ id, name: p?.name, x: p?.position?.x, y: p?.position?.y, z: p?.position?.z, health: p?.health, grounded: p?.grounded, crouching: p?.crouching, ticksSinceLastJump: p?.ticksSinceLastJump, tick: state.fullGameState.serverTick ?? state.fullGameState.tick, local: id === localId })) });
   }
 };

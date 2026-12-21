@@ -1,7 +1,7 @@
 // Characters: .evskin + .evanim -> a skinned model and its animation clips (ev.io: SkinnedModel,
 // SkinnedModelAnimation.buildAnimationClips), and the per-frame animation weights of ev.io's
 // PlayerAnimationController for walking, looking, crouching and jumping.
-// Weapons in hand: held-weapon.ts. Not yet: ragdolls (dead players are hidden), sword, slide, dance and glide poses,
+// Weapons in hand: held-weapon.ts. Jump smoke and jets: player-effects.ts. Not yet: ragdolls (dead players are hidden), sword, slide, dance and glide poses,
 // foot trails, shields and muzzle flashes.
 import * as THREE from "three/webgpu";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
@@ -9,7 +9,8 @@ import type { AnimationFile, SkinnedModel } from "../../assets/src/evformat.ts";
 import { buildMaterial, buildMaterialEx, type Shading } from "./materials.ts";
 import { decodeTextures } from "./textures.ts";
 
-export interface CharacterTemplate { object: THREE.Object3D; clips: THREE.AnimationClip[] }
+/** feet: the bone names of the two feet (ev.io: the last bone of each ragdoll limb named "foot"). */
+export interface CharacterTemplate { object: THREE.Object3D; clips: THREE.AnimationClip[]; feet: [string, string] | null }
 
 /** shading: the map's shadow context (characters get the shadow strength, not the facing cut). */
 export async function buildCharacterTemplate(skin: SkinnedModel, anim: AnimationFile, shading?: Shading): Promise<CharacterTemplate> {
@@ -81,7 +82,8 @@ export async function buildCharacterTemplate(skin: SkinnedModel, anim: Animation
     for (const t of tracks) duration = Math.max(duration, t.times[t.times.length - 1]);
     return new THREE.AnimationClip(a.name, duration, tracks);
   });
-  return { object: root, clips };
+  const feet = (anim.ragdollLimbs ?? []).map((l) => l[l.length - 1]).filter((n) => n?.toLowerCase().includes("foot"));
+  return { object: root, clips, feet: feet.length >= 2 ? [feet[0], feet[1]] : null };
 }
 
 const STAND = {
@@ -133,9 +135,17 @@ export class CharacterInstance {
   private lastGrounded = false;
   private lastTickLanded = -99999;
   private lastTickJumped = -99999;
+  /** The feet bones (jump jets), or null. */
+  readonly feet: [THREE.Object3D, THREE.Object3D] | null = null;
+  /** Set by update() on the frame the player touches the ground (landing smoke). */
+  landed = false;
 
   constructor(template: CharacterTemplate, zombie: boolean) {
     this.object = cloneSkinned(template.object);
+    if (template.feet) {
+      const a = this.object.getObjectByName(template.feet[0]), b = this.object.getObjectByName(template.feet[1]);
+      if (a && b) this.feet = [a, b];
+    }
     this.mixer = new THREE.AnimationMixer(this.object);
     for (const c of template.clips) this.actions[c.name] = this.mixer.clipAction(c);
     for (const set of [STAND, CROUCH] as Names[]) {
@@ -164,7 +174,8 @@ export class CharacterInstance {
     if (this.lastCrouchState !== p.crouching) this.lastCrouchStateChange = f;
     this.lastCrouchState = p.crouching;
 
-    if (!this.lastGrounded && p.grounded) this.lastTickLanded = f;
+    this.landed = !this.lastGrounded && p.grounded;
+    if (this.landed) this.lastTickLanded = f;
     if (this.lastGrounded && !p.grounded) this.lastTickJumped = f;
     this.lastGrounded = p.grounded;
     let bounce = 0;

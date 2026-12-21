@@ -55,7 +55,7 @@ const overlayCtx = await esbuild.context(overlay);
 await overlayCtx.watch();
 
 const types: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".map": "application/json", ".json": "application/json" };
-const MODEL = /^\/(sites\/default\/files|dist\/[\w.-]+\/public\/data)\/[^?#]+\.(evmap|evskin|evanim|evobj)$/;
+const MODEL = /^\/((sites\/default\/files|dist\/[\w.-]+\/public\/data)\/[^?#]+\.(evmap|evskin|evanim|evobj)|dist\/[\w.-]+\/public\/img\/[\w.-]+\.png)$/;
 const inflight = new Map<string, Promise<Buffer>>();
 
 async function evAsset(p: string): Promise<Buffer> {
