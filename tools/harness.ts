@@ -94,6 +94,25 @@ export async function yawOf(page: import("playwright").Page): Promise<number> {
   });
 }
 /** Turns ev.io's view with mouse moves, measuring the pixels-per-radian as it goes. */
+/**
+ * Aims the camera at a point in one step of relative mouse moves (yaw and pitch), from the current
+ * camera direction. pxPerRad: mouse pixels per radian (measured by turnTo; ev.io's default sensitivity).
+ */
+export async function aimAt(page: import("playwright").Page, x: number, y: number, z: number, pxPerRad = 400) {
+  const d = await page.evaluate(([x, y, z]) => {
+    const c = (globalThis as any).__evioCam, p = c.getWorldPosition(new c.position.constructor());
+    const q = c.getWorldQuaternion(new c.quaternion.constructor());
+    const fx = -2 * (q.x * q.z + q.w * q.y), fy = 2 * (q.w * q.x - q.y * q.z), fz = -(1 - 2 * (q.x * q.x + q.y * q.y));
+    const yaw = Math.atan2(-fx, -fz), pitch = Math.asin(Math.max(-1, Math.min(1, fy)));
+    const ty = Math.atan2(-(x - p.x), -(z - p.z)), tp = Math.atan2(y - p.y, Math.hypot(x - p.x, z - p.z));
+    return { dy: Math.atan2(Math.sin(ty - yaw), Math.cos(ty - yaw)), dp: tp - pitch };
+  }, [x, y, z]);
+  mouseX += Math.max(-300, Math.min(300, -d.dy * pxPerRad));
+  mouseY += Math.max(-300, Math.min(300, -d.dp * pxPerRad));
+  await page.mouse.move(mouseX, mouseY, { steps: 3 });
+}
+let mouseY = 360;
+
 export async function turnTo(page: import("playwright").Page, target: number) {
   let pxPerRad = 400;
   for (let i = 0; i < 25; i++) {

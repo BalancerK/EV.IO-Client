@@ -2,7 +2,8 @@
 // reply to the client's events "2" and "18" ({ rawWeaponsData, minigame }). We keep what drawing needs:
 // each weapon's model files and its invisible/melee flags.
 
-export interface WeaponModels { model: string; lod: string; invisible: boolean; melee: boolean; primary: boolean }
+/** aoe: an area weapon (ev.io: data.aoe defined); shockDeath: kills with the electric death. */
+export interface WeaponModels { model: string; lod: string; invisible: boolean; melee: boolean; primary: boolean; aoe?: boolean; shockDeath?: boolean }
 export type WeaponTable = Record<number, WeaponModels>;
 
 /** ev.io's cmsBaseURL; model paths in the list are relative to it. */
@@ -38,7 +39,7 @@ export function parseWeaponList(doc: any): WeaponTable {
     let data: any = {};
     try { data = JSON.parse(w.attributes.field_weapon_data ?? "{}"); } catch { /* keep defaults */ }
     const flag = (v: unknown) => v === true || v === "true" || v === 1 || v === "1";
-    out[id] = { model: CMS_BASE + model, lod: CMS_BASE + (file(w.relationships?.field_lod) ?? model), invisible: flag(data.invisible), melee: flag(data.melee), primary: flag(data.primaryWeapon) };
+    out[id] = { model: CMS_BASE + model, lod: CMS_BASE + (file(w.relationships?.field_lod) ?? model), invisible: flag(data.invisible), melee: flag(data.melee), primary: flag(data.primaryWeapon), aoe: data.aoe !== undefined, shockDeath: flag(data.shockDeath) };
   }
   return out;
 }

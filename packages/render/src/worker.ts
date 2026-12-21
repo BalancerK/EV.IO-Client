@@ -5,6 +5,9 @@ import { readAnimationFile, readMapFile, readObjectModel, readSkinnedModel } fro
 import { F, HEADER, P, PLAYER_STRIDE, RF, type RosterEntry, type WorldMessage } from "../../world/src/snapshot.ts";
 import { BAR_MIN_DISTANCE, tagHeight, tagLook, tagScale, wantsTag, type TagRoom } from "../../world/src/name-tags.ts";
 import { NameTags } from "./name-tags.ts";
+import { MuzzleFlashes } from "./muzzle-flash.ts";
+import { IMPULSE, Ragdoll, type RagdollImpulse } from "./ragdoll.ts";
+import { CollisionWorld, collisionTriangles } from "../../world/src/collision.ts";
 import { buildCharacterTemplate, CharacterInstance, type CharacterTemplate, type PlayerFrame } from "./character.ts";
 import { applyLegacyColour, GAME, LAYER, setLayer } from "./look.ts";
 import { buildMapScene } from "./map-scene.ts";
@@ -29,10 +32,10 @@ export interface CameraMessage { type: "camera"; mode?: "follow" | "first" | "fr
 /** Harness only: what is drawn right now (model positions per player id, and the view clock). */
 export interface ProbeMessage { type: "probe" }
 /** Perf runs: switch parts of the drawing off to see what each costs. */
-export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean; tags?: boolean }
+export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean; tags?: boolean; ragdolls?: boolean }
 export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
-export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number } }
+export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number }
 
 const DEFAULT_SKIN = "/sites/default/files/skins/default_2.evskin";
 const ZOMBIE_SKIN = "/sites/default/files/skins/zombiebot_0.evskin";
@@ -62,6 +65,65 @@ let pickups: Pickups | null = null;
 let effectsOn = true;
 // name tags (ev.io's player info): ids that have a tag, kept until the player leaves, as in ev.io
 let tags: NameTags | null = null, tagsOn = true;
+let flashes: MuzzleFlashes | null = null;
+// deaths (ev.io's PlayerAnimationController while dead): a ragdoll, or the body hidden until respawn
+let collision: CollisionWorld | null = null;
+const deaths = new Map<CharacterInstance, { ragdoll: Ragdoll | null; hidden: boolean; shock: boolean }>();
+let ragdollsOn = true;
+const GAME_GRAVITY = 0.07; // ev.io's GameConstants.GRAVITY
+function dropDeath(c: CharacterInstance) {
+  const d = deaths.get(c);
+  if (!d) return;
+  d.ragdoll?.dispose();
+  deaths.delete(c);
+}
+/** ev.io's _getRagdollImpulseFor*: the kick at death, from how the player died. E: the drawn position. */
+function ragdollImpulse(o: number, E: { x: number; y: number; z: number }): { impulse: RagdollImpulse; shock: boolean } {
+  const c = cur!, V = (i: number) => new THREE.Vector3(c[i], c[i + 1], c[i + 2]);
+  const w = weapons[c[o + P.HIT_WEAPON]];
+  let k: RagdollImpulse;
+  if (w?.aoe) {
+    const origin = V(o + P.HIT_ORIGIN_X);
+    k = { origin, direction: new THREE.Vector3(E.x, E.y + 2, E.z).sub(origin).normalize(), power: IMPULSE.EXPLOSION_POWER, falloff: IMPULSE.EXPLOSION_FALLOFF, focus: IMPULSE.EXPLOSION_FOCUS, randomize: 0 };
+  } else if (c[o + P.FLAGS] & F.RULES_DAMAGE) {
+    k = { origin: V(o + P.X), direction: new THREE.Vector3(0, 1, 0), power: 0, falloff: 0, focus: 0.1, randomize: 1 };
+  } else {
+    const n = new THREE.Vector3(E.x, E.y, E.z).sub(V(o + P.HIT_MY_X)); n.y += 1;
+    let dir = V(o + P.HIT_VEC_X), dmg = c[o + P.HIT_DAMAGE];
+    if (dir.x === 0 && dir.y === 0 && dir.z === 0) { dir = new THREE.Vector3(3.7, -3, -1); dmg = 0.05; }
+    k = { origin: V(o + P.HIT_ORIGIN_X).add(n), direction: dir, power: IMPULSE.BULLET_BASE_POWER + IMPULSE.BULLET_DAMAGE_POWER * (dmg > 1 ? 1 : 3 * dmg), falloff: IMPULSE.BULLET_FALLOFF, focus: IMPULSE.BULLET_FOCUS, randomize: 0 };
+  }
+  // a shock death (trip mine): barely pushed, and held still for 22 ticks
+  const shock = !!w?.shockDeath;
+  if (shock) k = { falloff: 0.5, power: 0.01, direction: k.direction, focus: 0.01, origin: k.origin, randomize: 0 };
+  return { impulse: k, shock };
+}
+const eyePos = new THREE.Vector3();
+/** A dead player's body this frame. Returns whether it is drawn. */
+function deadBody(r: RosterEntry, c: CharacterInstance, p: PlayerFrame, o: number, dt: number, timeScale: number, followed: RosterEntry | undefined, local: RosterEntry | undefined): boolean {
+  let d = deaths.get(c);
+  if (!d) {
+    const { impulse, shock } = ragdollImpulse(o, p);
+    d = { ragdoll: null, hidden: true, shock };
+    deaths.set(c, d);
+    const cc = cur!;
+    // ev.io: a ragdoll only for a body drawn when it dies, and only if the camera sees it (or it is the
+    // spectated first-person player, or the local player killed it); otherwise it is hidden
+    camera.getWorldPosition(eyePos);
+    const seen = !collision || collision.visible(eyePos, { x: cc[o + P.X], y: cc[o + P.Y] + 1, z: cc[o + P.Z] })
+      || (mode === "first" && r === followed) || (local !== undefined && cc[o + P.DAMAGER_SLOT] === local.slot);
+    if (c.object.visible && seen && ragdollsOn && c.ragdollSpec && !(cc[o + P.FLAGS] & F.BOSS)) {
+      try {
+        c.object.updateMatrixWorld(true);
+        d.ragdoll = new Ragdoll((cc[7] || GAME_GRAVITY) / GAME_GRAVITY, scene, c.ragdollSpec, c.object, collision, impulse, timeScale);
+        d.hidden = false;
+      } catch { d.ragdoll = null; }
+    }
+  }
+  c.object.visible = !d.hidden;
+  if (d.ragdoll && !(d.shock && cur![o + P.TICKS_SINCE_DEATH] < 22)) d.ragdoll.frame(timeScale, dt);
+  return !d.hidden;
+}
 const tagged = new Set<string>();
 const tagRoom: TagRoom = { teams: false, hideHealthBars: false, hideEnemyNonBossHealthBars: false, showEnemyBarsAfter: -1, ticksLeftInRound: 0, ticksPerSec: 20, localTeam: 0, localJoinState: -1 };
 /** this frame's tags: name, model position, player scale, look; placed once the camera is */
@@ -131,6 +193,8 @@ async function loadMap(url: string, name: string) {
   const bytes = await fetchBytes(pathOf(url));
   const t1 = performance.now();
   const map = readMapFile(bytes);
+  for (const c of characters.values()) dropDeath(c);
+  collision = new CollisionWorld(collisionTriangles(map.rootObject, map.meshes));
   const t2 = performance.now();
   const maxTex = (renderer.backend as any).device?.limits?.maxTextureDimension2D ?? 4096;
   const built = await buildMapScene(map, { shadows, maxShadowMapSize: maxTex });
@@ -213,7 +277,7 @@ function ensureCharacter(slot: number, id: string, zombie: boolean) {
     pending.delete(slot);
     if (!t) return;
     const old = characters.get(slot);
-    if (old) { old.dispose(); held.delete(old); slotOf.delete(old); effects?.dropFeet(old); }
+    if (old) { dropDeath(old); old.dispose(); held.delete(old); slotOf.delete(old); effects?.dropFeet(old); }
     const c = new CharacterInstance(t, zombie);
     setLayer(c.object, LAYER.PLAYERS);
     characters.set(slot, c);
@@ -233,7 +297,7 @@ function onWorld(m: WorldMessage) {
     roster = m.roster;
     for (const id of tagged) if (!roster.some((r) => r.id === id)) tagged.delete(id);
     const slots = new Set(roster.map((r) => r.slot));
-    for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); held.delete(c); slotOf.delete(c); effects?.dropFeet(c); characters.delete(slot); characterSkin.delete(slot); }
+    for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); held.delete(c); slotOf.delete(c); effects?.dropFeet(c); flashes?.drop(c); dropDeath(c); characters.delete(slot); characterSkin.delete(slot); }
   } else if (m.type === "tick") clock.push(m.buffer, m.sync);
 }
 
@@ -293,6 +357,7 @@ function render() {
   const followed = local ?? (roster.length ? roster[((followIndex % roster.length) + roster.length) % roster.length] : undefined);
   let eye: PlayerFrame | null = null;
   if (cur) updateTagRoom(localId !== null ? roster.find((r) => r.id === localId) : undefined);
+  flashes?.begin();
 
   for (const r of roster) {
     const p = playerAt(r.slot, t);
@@ -310,8 +375,16 @@ function render() {
       }
     }
     // tags stand on the drawn model (after it moves this frame), or on the player's position without one
+    if (p && !alive && c && drawPlayers) {
+      const o = HEADER + r.slot * PLAYER_STRIDE;
+      deadBody(r, c, p, o, dt, timeScale, followed, local);
+      effects?.feet(c, c.feet, 0, 0, 1, timeScale, false);
+      flashes?.frame(c, cur![o + P.TICKS_SINCE_LAST_SHOT], true, null, p.scale, f, false);
+      continue;
+    }
+    if (c && alive) dropDeath(c);
     if (!p || !alive || !drawPlayers) {
-      if (p) queueTag(r, p.x, p.y, p.z, t); if (c) { c.object.visible = false; effects?.feet(c, c.feet, 0, 0, 1, timeScale, false); } continue; }
+      if (p) queueTag(r, p.x, p.y, p.z, t); if (c) { if (!alive) dropDeath(c); c.object.visible = false; effects?.feet(c, c.feet, 0, 0, 1, timeScale, false); } continue; }
     if (r === followed) eye = { ...p };
     ensureCharacter(r.slot, r.id, p.zombie);
     if (!c) { queueTag(r, p.x, p.y, p.z, t); continue; }
@@ -326,8 +399,13 @@ function render() {
     else if (!(mode === "first" && r === followed)) queueTag(r, p.x, p.y, p.z, t);
     if (c.landed) effects?.onLand(cur![o + P.X], cur![o + P.Y], cur![o + P.Z], p.scale, clock.ticks, timeScale);
     if (drawWeapons) updateHeldWeapon(c, r.id, cur![HEADER + r.slot * PLAYER_STRIDE + P.EQUIPPED_WEAPON]);
+    if (flashes) {
+      const wid = cur![o + P.EQUIPPED_WEAPON];
+      flashes.frame(c, cur![o + P.TICKS_SINCE_LAST_SHOT], !weapons[wid] || weapons[wid].melee, drawWeapons ? held.get(c)?.object ?? null : null, p.scale, f, c.object.visible);
+    }
   }
 
+  flashes?.end();
   if (effects) { effects.group.visible = drawPlayers && effectsOn; effects.render(localNow); }
   if (pickups && cur) pickups.frame(cur[0] + t, timeScale); // ev.io: serverTick + lerpTime
 
@@ -372,6 +450,8 @@ function render() {
       drawCalls: info.drawCalls, triangles: info.triangles, players: characters.size, map: mapName, status, mapStats,
       following: followed?.name, mode, pickups: pickups ? { shown: pickups.shown.length, draws: pickups.draws } : undefined,
       tags: tags ? { shown: tags.shown, draws: tags.draws } : undefined,
+      flashes: flashes ? { shown: flashes.shown, draws: flashes.draws, fired: flashes.fired } : undefined,
+      ragdolls: [...deaths.values()].filter((d) => d.ragdoll).length, dead: deaths.size, collisionTris: collision?.triangleCount,
     };
     post(s);
     frames = 0; frameMsSum = 0; renderMsSum = 0; updateMsSum = 0; CharacterInstance.mixerMs = 0; statsAt = now;
@@ -393,6 +473,7 @@ async function init(m: InitMessage) {
   resize(m.width, m.height, m.dpr);
   effects = new PlayerEffects(scene, fetchBytes);
   tags = new NameTags(scene);
+  flashes = new MuzzleFlashes(scene, Promise.all([loadPublicTexture(fetchBytes, "enemy_muzzle_flash.png"), loadPublicTexture(fetchBytes, "enemy_muzzle_flash_side.png")]).catch(() => null));
   pickups = new Pickups(scene, weaponTemplate, GAME.PUBLIC_DIR, pathOf, loadPublicTexture(fetchBytes, "white_light.png").catch(() => null));
   m.world.onmessage = (e) => onWorld(e.data as WorldMessage);
   renderer.setAnimationLoop(render);
@@ -418,6 +499,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
     if (m.pickups !== undefined && pickups) pickups.group.visible = m.pickups;
     if (m.effects !== undefined) effectsOn = m.effects;
     if (m.tags !== undefined) tagsOn = m.tags;
+    if (m.ragdolls !== undefined) ragdollsOn = m.ragdolls;
     if (m.map !== undefined) for (const o of mapObjects) if (!(o as THREE.Light).isLight) o.visible = m.map;
   }
   else if (m.type === "probe") {
@@ -426,7 +508,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
       const c = characters.get(r.slot);
       if (c) players[r.id] = { pos: c.object.position.toArray().map((v) => +v.toFixed(3)), visible: c.object.visible };
     }
-    post({ type: "probe", players, glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] } } as any);
+    post({ type: "probe", players, ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] } } as any);
   }
   else if (m.type === "camera") {
     if (m.mode) { mode = m.mode; orbitYaw = 0; orbitPitch = mode === "free" ? -0.3 : 0; zoom = 1; }

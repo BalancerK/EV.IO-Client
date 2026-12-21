@@ -15,7 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { changed, compare, load, matchedOverlap, overlap, writeMasks } from "./image-diff.ts";
-import { CAMERA_PATCH, HARMLESS_BOTS, launchWithExtension, makeHarnessExtension, openCustomLobby, root, turnTo } from "./harness.ts";
+import { aimAt, CAMERA_PATCH, HARMLESS_BOTS, launchWithExtension, makeHarnessExtension, openCustomLobby, root, turnTo } from "./harness.ts";
 
 const map = process.env.EVIO_MAP || "Winter-Evasion";
 const bots = Number(process.env.EVIO_BOTS || 8);
@@ -136,6 +136,39 @@ try {
       return bot ? { yaw: Math.atan2(-(bot.x - c.x), -(bot.z - c.z)), name: bot.name, distance: d(bot) } : null;
     }, process.env.EVIO_FACE ?? "bot");
     if (target) await turnTo(page, target.yaw);
+    // EVIO_KILL=1: shoot the target until it dies (our own lobby; the bots cannot hurt us), so the
+    // shots show its ragdoll on both sides
+    let killed: boolean | undefined, ragdolls: unknown, diedAt: number[] | undefined, evioFps: number | undefined;
+    if (process.env.EVIO_KILL && target && target.name !== "pickup") {
+      killed = false;
+      const until = Date.now() + 9000;
+      let at: any = null;
+      while (Date.now() < until) {
+        const t: any = await page.evaluate(async (name) => ((await (globalThis as any).__evioClient.players()) as any[]).find((p) => p.name === name), target.name);
+        if (!t) break;
+        if (t.health <= 0) { killed = true; break; }
+        at = t;
+        await aimAt(page, t.x, t.y + 1.3 * (t.scale ?? 1), t.z);
+        await page.mouse.down();
+        await page.waitForTimeout(120);
+      }
+      await page.mouse.up();
+      if (killed && at) diedAt = [at.x, at.y, at.z].map((v: number) => +v.toFixed(2));
+      evioFps = await page.evaluate(() => new Promise<number>((res) => { let n = 0; const t0 = performance.now(); const f = () => { n++; if (performance.now() - t0 < 500) requestAnimationFrame(f); else res(Math.round(n / ((performance.now() - t0) / 1000))); }; requestAnimationFrame(f); }));
+      // look at where it fell
+      if (killed && at) for (let i = 0; i < 3; i++) { await aimAt(page, at.x, at.y + 0.3, at.z); await page.waitForTimeout(120); }
+      await page.waitForTimeout(killed ? 700 : 100);
+      // ragdolls on each side: ev.io (and our port) move the root bone "Bip001" into the scene
+      ragdolls = await page.evaluate(async () => {
+        const g = globalThis as any, r = g.__evioGame?._renderer, scenes = new Set<any>(), seen = new Set<any>();
+        const look = (o: any, depth: number) => { if (!o || typeof o !== "object" || seen.has(o) || depth > 2) return; seen.add(o); if (o.isScene) { scenes.add(o); return; } for (const k of Object.keys(o)) look(o[k], depth + 1); };
+        look(r, 0);
+        const evio: number[][] = [];
+        for (const sc of scenes) for (const c of sc.children) if (c.name === "Bip001") evio.push([c.position.x, c.position.y, c.position.z].map((v: number) => +v.toFixed(2)));
+        const ours = (await g.__evioClient.probe()).ragdolls ?? [];
+        return { evio, ours: ours.map((p: number[]) => p.map((v) => +v.toFixed(2))) };
+      });
+    }
     await page.evaluate(() => ((globalThis as any).__holdPackets = true));
     const particles = await evioPlayers(false, true);
     // ev.io's lights at this moment (diagnostic): type, intensity, distance; summed per kind
@@ -192,7 +225,7 @@ try {
     await page.evaluate(() => { const c = (globalThis as any).__evioClient; c.setMode("full"); c.camera({ players: false, tags: true }); });
     await page.waitForTimeout(250); await shot("ours-tags");
     await page.evaluate(() => { const c = (globalThis as any).__evioClient; c.camera({ players: true }); c.setMode("off"); });
-    await evioPlayers(true, true);
+    await evioPlayers(true); await evioPlayers(true, true);
     await page.evaluate(() => ((globalThis as any).__holdPackets = false));
 
     const img = (name: string) => load(path.join(outDir, `live-${n}-${name}.png`));
@@ -201,7 +234,7 @@ try {
     writeMasks(path.join(outDir, `live-${n}-players.png`), ma, mb, a.width, a.height);
     const ta = changed(img("evio-tags"), img("evio-empty"), skip), tb = changed(img("ours-tags"), img("ours-empty"), skip);
     writeMasks(path.join(outDir, `live-${n}-tags.png`), ta, tb, a.width, a.height);
-    results.push({ sample: n, target, evioTags: evioTagCount, tags: matchedOverlap(ta, tb, a.width), evioMeshesHidden: hidden, evioParticlesHidden: particles, evioLights, diag, players: overlap(ma, mb, a.width), matched: matchedOverlap(ma, mb, a.width), scene: compare(img("evio-empty"), img("ours-empty"), skip).meanAbsDiff });
+    results.push({ sample: n, target, killed, ragdolls, diedAt, evioFps, evioTags: evioTagCount, tags: matchedOverlap(ta, tb, a.width), evioMeshesHidden: hidden, evioParticlesHidden: particles, evioLights, diag, players: overlap(ma, mb, a.width), matched: matchedOverlap(ma, mb, a.width), scene: compare(img("evio-empty"), img("ours-empty"), skip).meanAbsDiff });
   }
   if (process.env.EVIO_PICKUP_SHOTS) {
     // ours only: the camera 4 m from the nearest pickups we draw, looking at them (ev.io's camera is

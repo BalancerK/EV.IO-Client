@@ -11,7 +11,8 @@ import { buildMaterial, buildMaterialEx, type Shading } from "./materials.ts";
 import { decodeTextures } from "./textures.ts";
 
 /** feet: the bone names of the two feet (ev.io: the last bone of each ragdoll limb named "foot"). */
-export interface CharacterTemplate { object: THREE.Object3D; clips: THREE.AnimationClip[]; feet: [string, string] | null }
+/** ragdoll: the animation file's ragdoll root bone and limbs (bone names, shoulder or hip first). */
+export interface CharacterTemplate { object: THREE.Object3D; clips: THREE.AnimationClip[]; feet: [string, string] | null; ragdoll: { root: string; limbs: string[][] } | null }
 
 const PROPS = ["position[x]", "position[y]", "position[z]", "quaternion[x]", "quaternion[y]", "quaternion[z]", "quaternion[w]", "scale[x]", "scale[y]", "scale[z]"];
 
@@ -162,7 +163,8 @@ export async function buildCharacterTemplate(skin: SkinnedModel, anim: Animation
 
   const clips = buildClips(anim);
   const feet = (anim.ragdollLimbs ?? []).map((l) => l[l.length - 1]).filter((n) => n?.toLowerCase().includes("foot"));
-  return { object: root, clips, feet: feet.length >= 2 ? [feet[0], feet[1]] : null };
+  const ragdoll = anim.ragdollRootName && anim.ragdollLimbs?.length === 4 ? { root: anim.ragdollRootName, limbs: anim.ragdollLimbs } : null;
+  return { object: root, clips, feet: feet.length >= 2 ? [feet[0], feet[1]] : null, ragdoll };
 }
 
 const STAND = {
@@ -216,11 +218,13 @@ export class CharacterInstance {
   private lastTickJumped = -99999;
   /** The feet bones (jump jets), or null. */
   readonly feet: [THREE.Object3D, THREE.Object3D] | null = null;
+  readonly ragdollSpec: CharacterTemplate["ragdoll"];
   /** Set by update() on the frame the player touches the ground (landing smoke). */
   landed = false;
 
   constructor(template: CharacterTemplate, zombie: boolean) {
     this.object = cloneSkinned(template.object);
+    this.ragdollSpec = template.ragdoll;
     if (template.feet) {
       const a = this.object.getObjectByName(template.feet[0]), b = this.object.getObjectByName(template.feet[1]);
       if (a && b) this.feet = [a, b];

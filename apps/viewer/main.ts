@@ -26,8 +26,10 @@ const show = () => {
     : "starting…";
   (window as any).__viewerStats = s;
 };
+const probes: ((d: unknown) => void)[] = [];
 render.onmessage = (e) => {
   if (e.data.type === "stats") { last = e.data; show(); }
+  if (e.data.type === "probe") { for (const f of probes) f(e.data); probes.length = 0; }
   if (e.data.type === "error") { overlay.textContent = "render worker: " + e.data.message; (window as any).__viewerError = e.data.message; }
 };
 net.onmessage = (e) => {
@@ -53,4 +55,6 @@ canvas.addEventListener("wheel", (e) => { e.preventDefault(); sendRender({ type:
 (window as any).__viewer = {
   camera: (m: Omit<Extract<RenderIn, { type: "camera" }>, "type">) => sendRender({ type: "camera", ...m }),
   perf: (m: Omit<Extract<RenderIn, { type: "perf" }>, "type">) => sendRender({ type: "perf", ...m }),
+  /** what is drawn right now (checks) */
+  probe: () => new Promise((resolve) => { probes.push(resolve); sendRender({ type: "probe" }); }),
 };

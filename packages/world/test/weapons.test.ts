@@ -23,7 +23,7 @@ test("weapon list: found in event replies, models and flags parsed as ev.io does
   assert.equal(weaponListOf(1), null);
   assert.equal(weaponListOf({ data: [{ type: "node--map" }] }), null);
   const t = parseWeaponList(doc);
-  assert.deepEqual(t[4], { model: "https://ev.io/sites/default/files/ar.evobj", lod: "https://ev.io/sites/default/files/ar_lod.evobj", invisible: false, melee: false, primary: true });
+  assert.deepEqual(t[4], { model: "https://ev.io/sites/default/files/ar.evobj", lod: "https://ev.io/sites/default/files/ar_lod.evobj", invisible: false, melee: false, primary: true, aoe: false, shockDeath: false });
   assert.equal(t[7].lod, t[7].model, "no LOD: the model");
   assert.equal(t[7].invisible, true);
   assert.equal(heldWeaponModel(4, t, undefined), t[4].lod);
