@@ -255,8 +255,65 @@ async function loadMap(url: string, name: string) {
   if (s) freePos.set(-s.x, s.y + 10, s.z);
   mapStats = { ...built.stats, mb: +(bytes.length / 1048576).toFixed(1), fetchMs, parseMs, waitMs: Math.round(t2 - asked), buildMs: Math.round(t3 - t2) };
   pickups?.setMap((map.weaponSpawnsEx?.map((w) => w.position) ?? map.weaponSpawns ?? []).map((p) => new THREE.Vector3(-p.x, p.y, p.z)));
+  await warmCharacters();
   status = "map ready";
   mark("mapReady");
+}
+
+// Shader warm-up. A frame that first draws a kind of object stops to build its pipelines (map,
+// characters, effects: two frames of 60-90 ms right after the map showed). three's compileAsync
+// was tried: in a worker it waits for frames between steps (no scheduler.yield there), several
+// seconds per object, so a joining player would stay hidden that long. Instead the stall is moved
+// into loading: before the map is called ready, the characters the game needs (the roster's skins
+// and the default) are drawn with it for a few frames, behind the camera, where they are clipped
+// away, and so are the empty effect batches. Later clones reuse those pipelines.
+const warmed = new WeakSet<CharacterTemplate>();
+let warmGroup: THREE.Group | null = null, warmDrawn: (() => void) | null = null, warmFrames = 0;
+// frames the warm-up is drawn for: the map's first frame draws its shadow map, and the frame after
+// it rebuilds the shadow receivers' pipelines once more
+const WARM_FRAMES = 3;
+// During the warm frames, batches with nothing to draw yet (muzzle flashes, smoke, pickups, glows)
+// draw one instance at zero size, so their pipelines are built too. Returns them, to empty again.
+const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+function forceBatches(): [THREE.InstancedMesh | THREE.Sprite, boolean][] {
+  camera.updateMatrixWorld();
+  warmGroup!.position.copy(camera.localToWorld(new THREE.Vector3(0, 0, 50))); // behind the camera
+  const out: [THREE.InstancedMesh | THREE.Sprite, boolean][] = [];
+  scene.traverse((o) => {
+    const b = o as THREE.InstancedMesh | THREE.Sprite;
+    if (b.count !== 0 || !((b as THREE.InstancedMesh).isInstancedMesh || (b as THREE.Sprite).isSprite)) return;
+    if ((b as THREE.InstancedMesh).isInstancedMesh) { (b as THREE.InstancedMesh).setMatrixAt(0, zero); (b as THREE.InstancedMesh).instanceMatrix.needsUpdate = true; }
+    // a sprite batch's first slot: zero size, or a sprite left over from an earlier frame (loading only)
+    out.push([b, b.visible]); b.count = 1; b.visible = true;
+  });
+  return out;
+}
+
+async function warmCharacters() {
+  const keys = new Set<string>([DEFAULT_SKIN]);
+  for (const r of roster) keys.add(withShader(skinOf(r.id, false), shaderOf(r.id, "skin")));
+  // the skins, and the pickup models the spawns asked for; never holding a map up long
+  const all = Promise.all([Promise.all([...keys].map((k) => template(k))), pickups?.loaded()]).then(([ts]) => ts);
+  const ts = await Promise.race([all, new Promise<null[]>((r) => setTimeout(() => r([]), 3000))]);
+  const group = new THREE.Group(), made: CharacterInstance[] = [];
+  for (const t of ts) {
+    if (!t || warmed.has(t)) continue;
+    warmed.add(t);
+    const c = new CharacterInstance(t, false);
+    setLayer(c.object, LAYER.PLAYERS);
+    c.object.traverse((o) => { o.frustumCulled = false; });
+    group.add(c.object);
+    made.push(c);
+  }
+  if (!made.length) return;
+  const t0 = performance.now();
+  warmDrawn?.(); warmGroup?.removeFromParent(); // a warm-up for an earlier map, still waiting
+  warmGroup = group; warmFrames = 0;
+  scene.add(group);
+  await new Promise<void>((r) => { warmDrawn = r; });
+  group.removeFromParent();
+  for (const c of made) c.dispose();
+  timeline.warm = [made.length, Math.round(performance.now() - t0)];
 }
 
 // ev.io's colour shaders (world/color-shaders.ts), from ev.io's skin list; loaded when first needed.
@@ -497,8 +554,12 @@ function render() {
   if (sky) sky.position.copy(camera.position);
   drawTags();
 
+  const forced = warmGroup ? forceBatches() : null;
+  // (forced: the batches drawn at zero size for the warm-up, and whether each was visible)
   const r0 = performance.now();
   renderer.render(scene, camera);
+  if (forced) for (const [o, visible] of forced) { o.count = 0; o.visible = visible; }
+  if (warmGroup && ++warmFrames >= WARM_FRAMES) { warmGroup = null; warmDrawn?.(); warmDrawn = null; }
   const r1 = performance.now();
   if (r1 - now > 50 && r1 < 20000) (timeline.long ??= []).push([Math.round(now), Math.round(r1 - now)]);
   if (status === "map ready") mark("firstMapFrame");
@@ -532,7 +593,7 @@ function render() {
 
 // Load timeline (ms since the worker started): where the time to the first drawn game goes.
 // long: frames over 50 ms in the first 20 s (pipeline compiles, uploads), as [at, ms].
-const timeline: Record<string, number> & { long?: number[][] } = {};
+const timeline: Record<string, number> & { long?: number[][]; warm?: number[] } = {};
 const mark = (name: string) => { timeline[name] ??= Math.round(performance.now()); };
 
 async function init(m: InitMessage) {

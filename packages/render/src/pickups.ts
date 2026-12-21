@@ -47,6 +47,10 @@ export class Pickups {
     glowTexture.then((t) => { this.whiteLight = t; this.buildGlow(); });
   }
 
+  private readonly loads = new Set<Promise<unknown>>();
+  /** Resolves when the models asked for so far have loaded (for the shader warm-up). */
+  loaded(): Promise<unknown> { return Promise.allSettled([...this.loads]); }
+
   /** The map's spawn spots, already mirrored on X like the map. */
   setMap(spots: THREE.Vector3[]): void {
     for (const m of this.models.values()) if (typeof m === "object") for (const p of m.parts) p.mesh.removeFromParent();
@@ -95,7 +99,9 @@ export class Pickups {
     if (m === "loading" || m === "failed") return null;
     if (m) return m;
     this.models.set(path, "loading");
-    this.loadModel(path).then((t) => {
+    const load = this.loadModel(path);
+    this.loads.add(load); load.finally(() => this.loads.delete(load)).catch(() => {});
+    load.then((t) => {
       if (!t) { this.models.set(path, "failed"); return; }
       const root = t.object;
       root.updateMatrixWorld(true);
