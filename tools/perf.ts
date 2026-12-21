@@ -18,7 +18,8 @@ const THROTTLES = (process.env.PERF_THROTTLES ?? "1,4").split(",").map(Number);
 const CONFIGS: { name: string; camera?: object; perf?: object }[] = [
   { name: "all" },
   { name: "no shadows", perf: { shadows: false } },
-  { name: "no players", camera: { players: false } },
+  { name: "no players", camera: { players: false, tags: false } },
+  { name: "no tags", camera: { tags: false } },
   { name: "no guns", camera: { weapons: false } },
   { name: "no pickups", perf: { pickups: false } },
   { name: "no effects", perf: { effects: false } },
@@ -27,7 +28,7 @@ const CONFIGS: { name: string; camera?: object; perf?: object }[] = [
 // PERF_CONFIGS="all,no players", PERF_VIEWS="overview": focused runs
 const only = process.env.PERF_CONFIGS?.split(","), CONFIG_RUN = only ? CONFIGS.filter((c) => only.includes(c.name)) : CONFIGS;
 const VIEWS = (process.env.PERF_VIEWS ?? "overview,follow").split(",") as ("overview" | "follow")[];
-const UNDO = { camera: { players: true, weapons: true }, perf: { shadows: true, pickups: true, effects: true, map: true } };
+const UNDO = { camera: { players: true, weapons: true, tags: true }, perf: { shadows: true, pickups: true, effects: true, map: true } };
 
 const server = spawn(process.execPath, [path.join(root, "tools/viewer.ts")], { cwd: root, stdio: ["ignore", "pipe", "inherit"] });
 await new Promise<void>((resolve, reject) => {

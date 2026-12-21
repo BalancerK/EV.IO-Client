@@ -2,18 +2,24 @@
 // no shared memory). Players sit in stable slots; the roster (slot -> id, name, team) is sent only
 // when it changes.
 
-export const PLAYER_STRIDE = 20;
+export const PLAYER_STRIDE = 22;
 export const P = {
   X: 0, Y: 1, Z: 2, YAW: 3, PITCH: 4, VX: 5, VZ: 6, SCALE: 7, HEALTH: 8, FLAGS: 9,
   TICKS_SINCE_RESPAWN: 10, BOUNCE_STRENGTH: 11, TICKS_SINCE_LAST_SHOT: 12, EQUIPPED_WEAPON: 13,
   /** jump effects: ticksSinceLastJump, airJumps, lastWallJumpAngle (zero unless a wall jump) */
   TICKS_SINCE_LAST_JUMP: 14, AIR_JUMPS: 15, WALL_X: 16, WALL_Y: 17, WALL_Z: 18,
+  /** name tag and health bar: armor, attributes.maxHealth, joinState */
+  ARMOR: 19, MAX_HEALTH: 20, JOIN_STATE: 21,
 } as const;
 export const F = {
-  PRESENT: 1, IN_GAME: 2, CROUCHING: 4, GROUNDED: 8, SPRINTING: 16, JUST_TELEPORTED: 32, IS_BOT: 64, ZOMBIE: 128,
+  PRESENT: 1, IN_GAME: 2, CROUCHING: 4, GROUNDED: 8, SPRINTING: 16, JUST_TELEPORTED: 32, IS_BOT: 64, ZOMBIE: 128, BOSS: 256,
 } as const;
-/** Header: [tick, timeScale, playerCount(slots used)]. */
-export const HEADER = 4;
+/**
+ * Header: [tick, timeScale, playerCount (slots used), room flags (RF), ticksLeftInRound, ticksPerSec,
+ * showEnemyBarsAfter (seconds; -1 = off), unused]. The flags and bar settings are roomParams.
+ */
+export const HEADER = 8;
+export const RF = { TEAMS: 1, HIDE_HEALTH_BARS: 2, HIDE_ENEMY_NON_BOSS_BARS: 4 } as const;
 
 export interface RosterEntry { slot: number; id: string; name: string; team: number; isBot: boolean }
 
@@ -60,6 +66,10 @@ export class SnapshotPacker {
     const used = Math.max(0, ...[...this.slots.values()].map((s) => s + 1));
     const b = new Float32Array(HEADER + used * PLAYER_STRIDE);
     b[0] = state.tick ?? 0; b[1] = state.roomParams?.timeScale ?? 1; b[2] = used;
+    const rp = state.roomParams ?? {};
+    b[3] = (rp.teams ? RF.TEAMS : 0) | (rp.hideHealthBars ? RF.HIDE_HEALTH_BARS : 0) | (rp.hideEnemyNonBossHealthBars ? RF.HIDE_ENEMY_NON_BOSS_BARS : 0);
+    b[4] = state.ticksLeftInRound ?? 0; b[5] = rp.ticksPerSec ?? 20;
+    b[6] = typeof rp.showEnemyBarsAfter === "number" ? rp.showEnemyBarsAfter : -1;
     const roster: RosterEntry[] = [];
     for (const [id, slot] of this.slots) {
       const p = players[id], o = HEADER + slot * PLAYER_STRIDE;
@@ -75,11 +85,12 @@ export class SnapshotPacker {
       b[o + P.TICKS_SINCE_LAST_JUMP] = p.ticksSinceLastJump ?? 99999;
       b[o + P.AIR_JUMPS] = p.airJumps ?? 0;
       const wall = p.lastWallJumpAngle ?? { x: 0, y: 0, z: 0 };
+      b[o + P.ARMOR] = p.armor ?? 0; b[o + P.MAX_HEALTH] = p.attributes?.maxHealth ?? 1; b[o + P.JOIN_STATE] = p.joinState ?? 0;
       b[o + P.WALL_X] = wall.x; b[o + P.WALL_Y] = wall.y; b[o + P.WALL_Z] = wall.z;
       b[o + P.FLAGS] = F.PRESENT
         | (p.joinState === 1 || p.joinState === 4 ? F.IN_GAME : 0)
         | (p.crouching ? F.CROUCHING : 0) | (p.grounded ? F.GROUNDED : 0) | (p.sprinting ? F.SPRINTING : 0)
-        | (p.justTeleported ? F.JUST_TELEPORTED : 0) | (p.isBot ? F.IS_BOT : 0) | (p.isZombie ? F.ZOMBIE : 0);
+        | (p.justTeleported ? F.JUST_TELEPORTED : 0) | (p.isBot ? F.IS_BOT : 0) | (p.isZombie ? F.ZOMBIE : 0) | (p.isBoss ? F.BOSS : 0);
       roster.push({ slot, id, name: String(p.displayName ?? p.name ?? id), team: Number(p.team ?? 0), isBot: !!p.isBot });
     }
     roster.sort((a, b) => a.slot - b.slot);

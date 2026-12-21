@@ -100,6 +100,25 @@ try {
     return n;
   }, [visible, particles] as const);
 
+  // ev.io's name tags and health bars: sprites drawing a canvas of class "canvas_healthbar". They are
+  // left out of the player shots (on both sides) and compared on their own.
+  const evioTags = (visible: boolean) => page.evaluate((v) => {
+    const g = (globalThis as any).__evioGame, scenes = new Set<any>(), seen = new Set<any>();
+    const look = (o: any, depth: number) => {
+      if (!o || typeof o !== "object" || seen.has(o) || depth > 2) return;
+      seen.add(o);
+      if (o.isScene) { scenes.add(o); return; }
+      for (const k of Object.keys(o)) look(o[k], depth + 1);
+    };
+    look(g?._renderer, 0);
+    let n = 0;
+    for (const sc of scenes) sc.traverse((o: any) => {
+      if (!o.isSprite || o.material?.map?.image?.className !== "canvas_healthbar") return;
+      if (!v) { o.userData.__tagLayers ??= o.layers.mask; o.layers.mask = 0; n++; }
+      else if (o.userData.__tagLayers !== undefined) { o.layers.mask = o.userData.__tagLayers; delete o.userData.__tagLayers; n++; }
+    });
+    return n;
+  }, visible);
   const results = [];
   for (let n = 0; n < samples; n++) {
     await page.waitForTimeout(1500);
@@ -158,12 +177,20 @@ try {
       };
     }, target.name) : undefined;
     const shot = (name: string) => page.screenshot({ path: path.join(outDir, `live-${n}-${name}.png`) });
+    const evioTagCount = await evioTags(false);
+    await page.evaluate(() => (globalThis as any).__evioClient.camera({ tags: false }));
+    await page.waitForTimeout(120);
     await shot("evio");
     const hidden = await evioPlayers(false); await page.waitForTimeout(120); await shot("evio-empty"); await evioPlayers(true);
     await page.evaluate(() => (globalThis as any).__evioClient.setMode("full"));
     await page.waitForTimeout(250); await shot("ours");
     await page.evaluate(() => (globalThis as any).__evioClient.camera({ players: false }));
     await page.waitForTimeout(250); await shot("ours-empty");
+    // tags alone: players hidden, tags shown (ev.io's, then ours)
+    await page.evaluate(() => (globalThis as any).__evioClient.setMode("off"));
+    await evioPlayers(false); await evioTags(true); await page.waitForTimeout(120); await shot("evio-tags");
+    await page.evaluate(() => { const c = (globalThis as any).__evioClient; c.setMode("full"); c.camera({ players: false, tags: true }); });
+    await page.waitForTimeout(250); await shot("ours-tags");
     await page.evaluate(() => { const c = (globalThis as any).__evioClient; c.camera({ players: true }); c.setMode("off"); });
     await evioPlayers(true, true);
     await page.evaluate(() => ((globalThis as any).__holdPackets = false));
@@ -172,7 +199,9 @@ try {
     const a = img("evio"), b = img("ours");
     const ma = changed(a, img("evio-empty"), skip), mb = changed(b, img("ours-empty"), skip);
     writeMasks(path.join(outDir, `live-${n}-players.png`), ma, mb, a.width, a.height);
-    results.push({ sample: n, target, evioMeshesHidden: hidden, evioParticlesHidden: particles, evioLights, diag, players: overlap(ma, mb, a.width), matched: matchedOverlap(ma, mb, a.width), scene: compare(img("evio-empty"), img("ours-empty"), skip).meanAbsDiff });
+    const ta = changed(img("evio-tags"), img("evio-empty"), skip), tb = changed(img("ours-tags"), img("ours-empty"), skip);
+    writeMasks(path.join(outDir, `live-${n}-tags.png`), ta, tb, a.width, a.height);
+    results.push({ sample: n, target, evioTags: evioTagCount, tags: matchedOverlap(ta, tb, a.width), evioMeshesHidden: hidden, evioParticlesHidden: particles, evioLights, diag, players: overlap(ma, mb, a.width), matched: matchedOverlap(ma, mb, a.width), scene: compare(img("evio-empty"), img("ours-empty"), skip).meanAbsDiff });
   }
   if (process.env.EVIO_PICKUP_SHOTS) {
     // ours only: the camera 4 m from the nearest pickups we draw, looking at them (ev.io's camera is
@@ -199,6 +228,7 @@ try {
     samplesWithPlayers: seen.length, of: results.length, medianIoU: seen.length ? seen[seen.length >> 1] : null, minIoU: seen[0] ?? null,
     // pixels on one side with nothing on the other: snow on ev.io's side, or a player one side does not draw
     unmatchedA: results.reduce((t, r) => t + r.matched.unmatchedA, 0), unmatchedB: results.reduce((t, r) => t + r.matched.unmatchedB, 0),
+    tagsIoU: (() => { const t = results.filter((r) => r.tags.pixelsA > 100 && r.tags.pixelsB > 100).map((r) => r.tags.iou).sort((x, y) => x - y); return t.length ? { samples: t.length, median: t[t.length >> 1], min: t[0] } : null; })(),
   };
   console.log(JSON.stringify({ map, bots, summary, results, live: stats.live, render: { ...stats.render, mapStats: undefined } }, null, 1));
 } finally {

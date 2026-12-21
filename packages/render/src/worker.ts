@@ -2,7 +2,9 @@
 // the net worker sends through a MessagePort. Main thread only forwards input and size.
 import * as THREE from "three/webgpu";
 import { readAnimationFile, readMapFile, readObjectModel, readSkinnedModel } from "../../assets/src/evformat.ts";
-import { F, HEADER, P, PLAYER_STRIDE, type RosterEntry, type WorldMessage } from "../../world/src/snapshot.ts";
+import { F, HEADER, P, PLAYER_STRIDE, RF, type RosterEntry, type WorldMessage } from "../../world/src/snapshot.ts";
+import { BAR_MIN_DISTANCE, tagHeight, tagLook, tagScale, wantsTag, type TagRoom } from "../../world/src/name-tags.ts";
+import { NameTags } from "./name-tags.ts";
 import { buildCharacterTemplate, CharacterInstance, type CharacterTemplate, type PlayerFrame } from "./character.ts";
 import { applyLegacyColour, GAME, LAYER, setLayer } from "./look.ts";
 import { buildMapScene } from "./map-scene.ts";
@@ -23,14 +25,14 @@ export interface InitMessage {
 }
 export interface ResizeMessage { type: "resize"; width: number; height: number; dpr: number }
 export interface CameraPose { position: [number, number, number]; quaternion: [number, number, number, number]; fov: number }
-export interface CameraMessage { type: "camera"; mode?: "follow" | "first" | "free"; next?: number; dx?: number; dy?: number; zoom?: number; move?: [number, number, number]; pose?: CameraPose | null; players?: boolean; weapons?: boolean }
+export interface CameraMessage { type: "camera"; mode?: "follow" | "first" | "free"; next?: number; dx?: number; dy?: number; zoom?: number; move?: [number, number, number]; pose?: CameraPose | null; players?: boolean; weapons?: boolean; tags?: boolean }
 /** Harness only: what is drawn right now (model positions per player id, and the view clock). */
 export interface ProbeMessage { type: "probe" }
 /** Perf runs: switch parts of the drawing off to see what each costs. */
-export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean }
+export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean; tags?: boolean }
 export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
-export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string }
+export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number } }
 
 const DEFAULT_SKIN = "/sites/default/files/skins/default_2.evskin";
 const ZOMBIE_SKIN = "/sites/default/files/skins/zombiebot_0.evskin";
@@ -58,6 +60,42 @@ let prev: Float32Array | null = null, cur: Float32Array | null = null;
 let effects: PlayerEffects | null = null, effectsTick = 0;
 let pickups: Pickups | null = null;
 let effectsOn = true;
+// name tags (ev.io's player info): ids that have a tag, kept until the player leaves, as in ev.io
+let tags: NameTags | null = null, tagsOn = true;
+const tagged = new Set<string>();
+const tagRoom: TagRoom = { teams: false, hideHealthBars: false, hideEnemyNonBossHealthBars: false, showEnemyBarsAfter: -1, ticksLeftInRound: 0, ticksPerSec: 20, localTeam: 0, localJoinState: -1 };
+/** this frame's tags: name, model position, player scale, look; placed once the camera is */
+const tagQueue: { name: string; x: number; y: number; z: number; scale: number; health: number; armor: number; friend: boolean; throughWalls: boolean }[] = [];
+function updateTagRoom(local: RosterEntry | undefined) {
+  const c = cur!, flags = c[3];
+  tagRoom.teams = !!(flags & RF.TEAMS); tagRoom.hideHealthBars = !!(flags & RF.HIDE_HEALTH_BARS);
+  tagRoom.hideEnemyNonBossHealthBars = !!(flags & RF.HIDE_ENEMY_NON_BOSS_BARS);
+  tagRoom.ticksLeftInRound = c[4]; tagRoom.ticksPerSec = c[5] || 20; tagRoom.showEnemyBarsAfter = c[6];
+  const o = local ? HEADER + local.slot * PLAYER_STRIDE : -1;
+  tagRoom.localTeam = local ? local.team : 0;
+  tagRoom.localJoinState = o >= 0 && o + PLAYER_STRIDE <= c.length ? c[o + P.JOIN_STATE] : -1;
+}
+function queueTag(r: RosterEntry, x: number, y: number, z: number, t: number) {
+  const o = HEADER + r.slot * PLAYER_STRIDE, c = cur!;
+  const q = prev && o + PLAYER_STRIDE <= prev.length && (prev[o + P.FLAGS] & F.PRESENT) ? prev : c;
+  if (!tagged.has(r.id)) {
+    if (!wantsTag({ team: r.team, boss: !!(c[o + P.FLAGS] & F.BOSS), joinState: c[o + P.JOIN_STATE] }, tagRoom, r.id === localId)) return;
+    tagged.add(r.id);
+  }
+  const look = tagLook({ health0: q[o + P.HEALTH], health1: c[o + P.HEALTH], armor0: q[o + P.ARMOR], armor1: c[o + P.ARMOR], maxHealth: c[o + P.MAX_HEALTH], team: r.team, boss: !!(c[o + P.FLAGS] & F.BOSS) }, tagRoom, t);
+  if (look) tagQueue.push({ name: r.name, x, y, z, scale: c[o + P.SCALE] || 1, ...look });
+}
+function drawTags() {
+  if (!tags) return;
+  tags.begin();
+  if (tagsOn) for (const q of tagQueue) {
+    const d = camera.position.distanceTo(tmpTag.set(q.x, q.y, q.z));
+    tags.add(q.name, q.x, q.y + tagHeight(q.scale, GAME.PLAYER_HEIGHT), q.z, tagScale(camera.fov, d), q.health, q.armor, d >= BAR_MIN_DISTANCE, q.friend, q.throughWalls);
+  }
+  tags.end();
+  tagQueue.length = 0;
+}
+const tmpTag = new THREE.Vector3();
 const effectPlayer: EffectPlayer = { x: 0, y: 0, z: 0, scale: 1, health: 0, ticksSinceLastJump: 99999, airJumps: 0, wall: new THREE.Vector3() };
 let roster: RosterEntry[] = [];
 const characters = new Map<number, CharacterInstance>();
@@ -193,6 +231,7 @@ function onWorld(m: WorldMessage) {
   else if (m.type === "map") loadMap(mapOverride || m.url, mapOverride ? pathOf(mapOverride) : m.name).catch((e) => { status = "map failed: " + e; });
   else if (m.type === "roster") {
     roster = m.roster;
+    for (const id of tagged) if (!roster.some((r) => r.id === id)) tagged.delete(id);
     const slots = new Set(roster.map((r) => r.slot));
     for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); held.delete(c); slotOf.delete(c); effects?.dropFeet(c); characters.delete(slot); characterSkin.delete(slot); }
   } else if (m.type === "tick") clock.push(m.buffer, m.sync);
@@ -253,6 +292,7 @@ function render() {
   const local = followLocal && localId !== null ? roster.find((r) => r.id === localId) : undefined;
   const followed = local ?? (roster.length ? roster[((followIndex % roster.length) + roster.length) % roster.length] : undefined);
   let eye: PlayerFrame | null = null;
+  if (cur) updateTagRoom(localId !== null ? roster.find((r) => r.id === localId) : undefined);
 
   for (const r of roster) {
     const p = playerAt(r.slot, t);
@@ -269,10 +309,12 @@ function render() {
         effects.onTick(e, clock.ticks, timeScale);
       }
     }
-    if (!p || !alive || !drawPlayers) { if (c) { c.object.visible = false; effects?.feet(c, c.feet, 0, 0, 1, timeScale, false); } continue; }
+    // tags stand on the drawn model (after it moves this frame), or on the player's position without one
+    if (!p || !alive || !drawPlayers) {
+      if (p) queueTag(r, p.x, p.y, p.z, t); if (c) { c.object.visible = false; effects?.feet(c, c.feet, 0, 0, 1, timeScale, false); } continue; }
     if (r === followed) eye = { ...p };
     ensureCharacter(r.slot, r.id, p.zombie);
-    if (!c) continue;
+    if (!c) { queueTag(r, p.x, p.y, p.z, t); continue; }
     // first person, or ev.io's own camera (a fixed pose): the eye's own body is not drawn
     c.object.visible = !((mode === "first" || (fixedPose && r === local)) && r === followed);
     const o = HEADER + r.slot * PLAYER_STRIDE;
@@ -280,6 +322,8 @@ function render() {
     const u0 = performance.now();
     c.update(p, f, dt, timeScale, poseInterval(c, p.scale));
     updateMsSum += performance.now() - u0;
+    if (c.object.visible) queueTag(r, c.object.position.x, c.object.position.y, c.object.position.z, t);
+    else if (!(mode === "first" && r === followed)) queueTag(r, p.x, p.y, p.z, t);
     if (c.landed) effects?.onLand(cur![o + P.X], cur![o + P.Y], cur![o + P.Z], p.scale, clock.ticks, timeScale);
     if (drawWeapons) updateHeldWeapon(c, r.id, cur![HEADER + r.slot * PLAYER_STRIDE + P.EQUIPPED_WEAPON]);
   }
@@ -305,6 +349,7 @@ function render() {
     camera.position.set(eye.x, eye.y + GAME.PLAYER_HEIGHT_CAMERA + GAME.THIRD_PERSON_CAM_OFFSET_Y, eye.z).add(back);
   }
   if (sky) sky.position.copy(camera.position);
+  drawTags();
 
   const r0 = performance.now();
   renderer.render(scene, camera);
@@ -326,6 +371,7 @@ function render() {
       gpuTimer: gpuTiming ? ((renderer.backend as any).device?.features?.has("timestamp-query") ? "timestamp-query" : "unavailable") : undefined,
       drawCalls: info.drawCalls, triangles: info.triangles, players: characters.size, map: mapName, status, mapStats,
       following: followed?.name, mode, pickups: pickups ? { shown: pickups.shown.length, draws: pickups.draws } : undefined,
+      tags: tags ? { shown: tags.shown, draws: tags.draws } : undefined,
     };
     post(s);
     frames = 0; frameMsSum = 0; renderMsSum = 0; updateMsSum = 0; CharacterInstance.mixerMs = 0; statsAt = now;
@@ -346,6 +392,7 @@ async function init(m: InitMessage) {
   applyLegacyColour(renderer);
   resize(m.width, m.height, m.dpr);
   effects = new PlayerEffects(scene, fetchBytes);
+  tags = new NameTags(scene);
   pickups = new Pickups(scene, weaponTemplate, GAME.PUBLIC_DIR, pathOf, loadPublicTexture(fetchBytes, "white_light.png").catch(() => null));
   m.world.onmessage = (e) => onWorld(e.data as WorldMessage);
   renderer.setAnimationLoop(render);
@@ -370,6 +417,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
     }
     if (m.pickups !== undefined && pickups) pickups.group.visible = m.pickups;
     if (m.effects !== undefined) effectsOn = m.effects;
+    if (m.tags !== undefined) tagsOn = m.tags;
     if (m.map !== undefined) for (const o of mapObjects) if (!(o as THREE.Light).isLight) o.visible = m.map;
   }
   else if (m.type === "probe") {
@@ -385,6 +433,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
     if (m.next) { followIndex += m.next; followLocal = false; }
     if (m.pose !== undefined) { fixedPose = m.pose; if (!m.pose) { camera.fov = GAME.DEFAULT_FOV; camera.updateProjectionMatrix(); } }
     if (m.players !== undefined) drawPlayers = m.players;
+    if (m.tags !== undefined) tagsOn = m.tags;
     if (m.weapons !== undefined) { drawWeapons = m.weapons; for (const h of held.values()) if (h.object) h.object.visible = drawWeapons; }
     if (m.dx || m.dy) { orbitYaw -= (m.dx ?? 0) * 0.004; orbitPitch = Math.max(-1.5, Math.min(1.5, orbitPitch - (m.dy ?? 0) * 0.004)); }
     if (m.zoom) zoom = Math.max(0.3, Math.min(4, zoom * (m.zoom > 0 ? 1.1 : 1 / 1.1)));
