@@ -90,3 +90,20 @@ test("schema/1-7-1.json is what tools/extract-decoder.ts derives from the 1-7-1 
   execFileSync(process.execPath, [path.resolve(import.meta.dirname, "../../../tools/extract-decoder.ts"), pinnedBundle, out + ".raw", out]);
   assert.deepEqual(JSON.parse(fs.readFileSync(out, "utf8")), schema171);
 });
+
+// A real match recorded by tools/record-match.ts (UI Enhancer custom lobby, ev.io's own client).
+// When it was recorded, ev.io's decoder produced exactly the states this decoder does for every
+// packet (work/compare-report.json). Here: the whole chain decodes to the end, deterministically.
+test("recorded custom-lobby match: every packet decodes to the end", async () => {
+  const zlib = await import("node:zlib");
+  const fx = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.resolve(import.meta.dirname, "fixtures/custom-lobby-1-7-1.json.gz"))).toString("utf8"));
+  const d = new StateDecoder(schema171 as Schema);
+  let s = fx.initial, players = 0;
+  for (const [n, body] of fx.bodies.entries()) {
+    const r = d.decode(s, body);
+    assert.equal(r.consumed, body.length, `packet ${n}: scan stopped at ${r.consumed} of ${body.length}`);
+    s = r.state; players = Math.max(players, Object.keys(s.fullGameState.players ?? {}).length);
+  }
+  assert.ok(fx.bodies.length > 500 && players >= 5, `${fx.bodies.length} packets, ${players} players`);
+  assert.ok(d.seenOps.size >= 60, `opcodes exercised: ${d.seenOps.size}`);
+});

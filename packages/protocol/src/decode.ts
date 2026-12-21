@@ -49,6 +49,8 @@ export class StateDecoder {
   private readonly compiled = new WeakMap<SchemaEntry[], Compiled>();
 
   readonly schema: Schema;
+  /** Opcodes this decoder has consumed so far (coverage of recordings). */
+  readonly seenOps = new Set<number>();
 
   constructor(schema: Schema) {
     this.schema = schema;
@@ -84,11 +86,11 @@ export class StateDecoder {
           break;
         }
         case "set":
-          if (a[cur.i] === e.op) { parentOf(base, segments)[segments.at(-1)!] = a[cur.i + 1]; cur.i += 2; }
+          if (a[cur.i] === e.op) { parentOf(base, segments)[segments.at(-1)!] = a[cur.i + 1]; cur.i += 2; this.seenOps.add(e.op); }
           break;
         case "absent++": case "absent--": {
           const parent = parentOf(base, segments), key = segments.at(-1)!;
-          if (a[cur.i] === e.op) { parent[key] = a[cur.i + 1]; cur.i += 2; }
+          if (a[cur.i] === e.op) { parent[key] = a[cur.i + 1]; cur.i += 2; this.seenOps.add(e.op); }
           else parent[key] = (parent[key] as number) + (e.kind === "absent++" ? 1 : -1);
           break;
         }
@@ -96,7 +98,7 @@ export class StateDecoder {
           if (a[cur.i] !== e.op) break;
           const parent = parentOf(base, segments), key = segments.at(-1)!;
           const v: Vec3 = (parent[key] ??= { x: 0, y: 0, z: 0 });
-          const mode = a[cur.i + 1] as number; cur.i += 2;
+          const mode = a[cur.i + 1] as number; cur.i += 2; this.seenOps.add(e.op);
           for (const c of this.modes.get(mode) ?? []) v[c] = a[cur.i++] as number;
           break;
         }
@@ -105,7 +107,7 @@ export class StateDecoder {
           const map: Obj = (parent[key] ??= {});
           const inner = this.compile(e.entries!);
           while (a[cur.i] === e.op) {
-            const k = a[cur.i + 1] as number | string; cur.i += 2;
+            const k = a[cur.i + 1] as number | string; cur.i += 2; this.seenOps.add(e.op!);
             if (typeof k === "number" && k < 0) { delete map[a[cur.i] as string]; cur.i++; continue; }
             const item: Obj = (map[k as string] ??= {});
             this.scan(inner, a, cur, view, item);
