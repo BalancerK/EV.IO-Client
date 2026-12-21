@@ -4,9 +4,11 @@
 import schema from "../../protocol/schema/1-7-1.json" with { type: "json" };
 import { StateDecoder, type Schema, type StateView } from "../../protocol/src/decode.ts";
 import { SnapshotPacker, type WorldMessage } from "../../world/src/snapshot.ts";
+import { parseWeaponList, weaponListOf } from "../../world/src/weapons.ts";
 
 interface Fixture { build: string; map: string; initial: StateView; bodies: unknown[][] }
-interface Start { type: "start"; fixtureUrl: string; port: MessagePort; speed?: number }
+/** weaponsUrl: the weapon list the match was played with (a recording has none), as the game server sends it. */
+interface Start { type: "start"; fixtureUrl: string; weaponsUrl?: string; port: MessagePort; speed?: number }
 
 let port: MessagePort;
 const send = (m: WorldMessage, transfer: Transferable[] = []) => port.postMessage(m, transfer);
@@ -14,6 +16,10 @@ const send = (m: WorldMessage, transfer: Transferable[] = []) => port.postMessag
 async function start(m: Start) {
   port = m.port;
   const fixture = (await (await fetch(m.fixtureUrl)).json()) as Fixture;
+  if (m.weaponsUrl) {
+    const list = await fetch(m.weaponsUrl).then((r) => (r.ok ? r.json() : null)).then(weaponListOf).catch(() => null);
+    if (list) send({ type: "weapons", weapons: parseWeaponList(list) });
+  }
   const decoder = new StateDecoder(schema as unknown as Schema);
   const speed = m.speed ?? 1;
   let packer = new SnapshotPacker();

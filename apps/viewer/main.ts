@@ -14,7 +14,7 @@ const size = () => ({ width: canvas.clientWidth, height: canvas.clientHeight, dp
 
 const offscreen = canvas.transferControlToOffscreen();
 sendRender({ type: "init", canvas: offscreen, ...size(), assetBase: "/ev", world: channel.port1, forceWebGL: params.has("webgl"), shadows: !params.has("noshadows"), mapOverride: params.get("map") ?? undefined, gpuTiming: params.has("perf") }, [offscreen, channel.port1]);
-net.postMessage({ type: "start", fixtureUrl: "/fixture.json", port: channel.port2, speed: Number(params.get("speed") ?? 1) }, [channel.port2]);
+net.postMessage({ type: "start", fixtureUrl: "/fixture.json", weaponsUrl: "/weapons.json", port: channel.port2, speed: Number(params.get("speed") ?? 1) }, [channel.port2]);
 
 let last: RenderStats | null = null, replay = "";
 const show = () => {

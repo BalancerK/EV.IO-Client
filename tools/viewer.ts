@@ -4,6 +4,8 @@
 //   node tools/viewer.ts --build    build once (dist/viewer)
 //
 // /fixture.json   the recorded match (packages/protocol/test/fixtures)
+// /weapons.json   the weapon list the recording was played with (the UI Enhancer sim's own copy of
+//                 ev.io's list; read from EVIO_UI_ENHANCER, kept in work/weapons.json, never committed)
 // /ev/<path>      ev.io model and map files, fetched once from ev.io into work/assets (local cache,
 //                 gitignored, never committed or shipped). Only ev.io's model formats are passed.
 import fs from "node:fs";
@@ -16,6 +18,17 @@ const root = path.resolve(import.meta.dirname, "..");
 const out = path.join(root, "dist/viewer");
 const cacheDir = path.join(root, "work/assets");
 const fixture = path.join(root, "packages/protocol/test/fixtures/custom-lobby-1-7-1.json.gz");
+const weaponsCache = path.join(root, "work/weapons.json");
+const uiEnhancer = process.env.EVIO_UI_ENHANCER ?? path.join(root, "../research-notes/EV.IO UI Enhancer");
+function weaponList(): Buffer | null {
+  if (!fs.existsSync(weaponsCache)) {
+    const src = path.join(uiEnhancer, "sim/weapons.json");
+    if (!fs.existsSync(src)) return null;
+    fs.mkdirSync(path.dirname(weaponsCache), { recursive: true });
+    fs.copyFileSync(src, weaponsCache);
+  }
+  return fs.readFileSync(weaponsCache);
+}
 const port = Number(process.env.VIEWER_PORT ?? 5178);
 
 // three/addons import "three"; point it at the WebGPU build so there is one copy of three.
@@ -88,6 +101,11 @@ http.createServer(async (req, res) => {
     if (url.pathname === "/fixture.json") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(zlib.gunzipSync(fs.readFileSync(fixture)));
+    } else if (url.pathname === "/weapons.json") {
+      const b = weaponList();
+      if (!b) { res.writeHead(404); res.end("no weapon list (set EVIO_UI_ENHANCER)"); return; }
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(b);
     } else if (url.pathname.startsWith("/ev/")) {
       const p = url.pathname.slice(3);
       if (!MODEL.test(p)) { res.writeHead(403); res.end("only ev.io model files"); return; }
