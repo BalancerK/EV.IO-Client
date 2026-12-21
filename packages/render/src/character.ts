@@ -5,12 +5,90 @@
 // foot trails, shields and muzzle flashes.
 import * as THREE from "three/webgpu";
 import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
-import type { AnimationFile, SkinnedModel } from "../../assets/src/evformat.ts";
+import { attribute } from "three/tsl";
+import type { AnimationFile, Material, SkinnedModel } from "../../assets/src/evformat.ts";
 import { buildMaterial, buildMaterialEx, type Shading } from "./materials.ts";
 import { decodeTextures } from "./textures.ts";
 
 /** feet: the bone names of the two feet (ev.io: the last bone of each ragdoll limb named "foot"). */
 export interface CharacterTemplate { object: THREE.Object3D; clips: THREE.AnimationClip[]; feet: [string, string] | null }
+
+const PROPS = ["position[x]", "position[y]", "position[z]", "quaternion[x]", "quaternion[y]", "quaternion[z]", "quaternion[w]", "scale[x]", "scale[y]", "scale[z]"];
+
+/**
+ * The animation clips. ev.io's tracks each move one number (a quaternion component, ...). Repeated keys
+ * are removed (optimize(): only keys equal to both neighbours go, exact for linear interpolation; 7 %
+ * fewer keys, 20 % less mixer time). Dropping the tracks that only hold the rest pose would halve the
+ * mixer time, but it is not exact: when the blend weights add up past 1 three averages the tracks, and
+ * the rest pose is part of that average (work/bench-clips.ts: pose error up to 0.37).
+ */
+export function buildClips(anim: AnimationFile): THREE.AnimationClip[] {
+  return anim.animations.map((a) => {
+    let duration = -Infinity;
+    const tracks = a.tracks.map((t) => {
+      const path = anim.targetTransformPaths[t.targetTransformIndex];
+      const times = t.keys.map((k) => k.time);
+      duration = Math.max(duration, times[times.length - 1]);
+      return new THREE.NumberKeyframeTrack(path.slice(path.lastIndexOf("/") + 1) + "." + PROPS[t.kind], times, t.keys.map((k) => k.value));
+    });
+    return new THREE.AnimationClip(a.name, duration, tracks).optimize();
+  });
+}
+
+/** One skinned mesh, one material: colour and emission per vertex (see buildCharacterTemplate). */
+function vertexColouredMesh(mesh: SkinnedModel["meshes"][number], plain: (i: number) => Material | null, groups: THREE.Object3D[], shading?: Shading): THREE.SkinnedMesh {
+  const n = mesh.vertexBuffer.length / 3;
+  const pos: number[] = Array.from(mesh.vertexBuffer), nor: number[] = Array.from(mesh.normalBuffer);
+  const si: number[] = [], sw: number[] = [];
+  mesh.boneWeights.forEach((w) => { si.push(w.boneIndex0, w.boneIndex1, w.boneIndex2, w.boneIndex3); sw.push(w.weight0, w.weight1, w.weight2, w.weight3); });
+  const owner = new Int32Array(n).fill(-1), col = new Array(n * 3).fill(0), emi = new Array(n * 3).fill(0);
+  const index: number[] = [];
+  const copies = new Map<string, number>();
+  const paint = (v: number, m: Material) => {
+    const c = m.color ?? { r: 1, g: 1, b: 1 }, e = m.features & 4 ? m.emissionColor! : { r: 0, g: 0, b: 0 }, k = m.features & 16 ? m.emissionIntensity! : 1;
+    col[3 * v] = c.r; col[3 * v + 1] = c.g; col[3 * v + 2] = c.b;
+    emi[3 * v] = e.r * k; emi[3 * v + 1] = e.g * k; emi[3 * v + 2] = e.b * k;
+  };
+  for (const sub of mesh.submeshes) {
+    const m = plain(sub.materialIndex)!;
+    for (const v of sub.indexBuffer) {
+      if (owner[v] === -1 || owner[v] === sub.materialIndex) {
+        if (owner[v] === -1) { owner[v] = sub.materialIndex; paint(v, m); }
+        index.push(v);
+        continue;
+      }
+      // a vertex two materials share: a copy for this one
+      const key = v + ":" + sub.materialIndex;
+      let c = copies.get(key);
+      if (c === undefined) {
+        c = pos.length / 3;
+        pos.push(pos[3 * v], pos[3 * v + 1], pos[3 * v + 2]); nor.push(nor[3 * v], nor[3 * v + 1], nor[3 * v + 2]);
+        si.push(si[4 * v], si[4 * v + 1], si[4 * v + 2], si[4 * v + 3]); sw.push(sw[4 * v], sw[4 * v + 1], sw[4 * v + 2], sw[4 * v + 3]);
+        col.push(0, 0, 0); emi.push(0, 0, 0);
+        paint(c, m);
+        copies.set(key, c);
+      }
+      index.push(c);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(si, 4));
+  g.setAttribute("skinWeight", new THREE.Float32BufferAttribute(sw, 4));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  g.setAttribute("evEmissive", new THREE.Float32BufferAttribute(emi, 3));
+  g.setIndex(index);
+  const mat = buildMaterial({ features: 1, color: { r: 1, g: 1, b: 1 }, colorAlpha: 1 }, [], null, shading, true) as THREE.MeshToonNodeMaterial;
+  mat.vertexColors = true;
+  mat.emissiveNode = attribute("evEmissive", "vec3");
+  const sm = new THREE.SkinnedMesh(g, mat);
+  sm.castShadow = false;
+  sm.receiveShadow = true;
+  const bones = Array.from(mesh.bones, (b) => groups[b] as THREE.Bone);
+  sm.bind(new THREE.Skeleton(bones, mesh.bindposes.map((e) => new THREE.Matrix4().fromArray(e))), new THREE.Matrix4());
+  return sm;
+}
 
 /** shading: the map's shadow context (characters get the shadow strength, not the facing cut). */
 export async function buildCharacterTemplate(skin: SkinnedModel, anim: AnimationFile, shading?: Shading): Promise<CharacterTemplate> {
@@ -41,7 +119,17 @@ export async function buildCharacterTemplate(skin: SkinnedModel, anim: Animation
     }
     return m;
   };
+  // perf: a mesh whose materials are plain colours (no textures, opaque) is drawn with one material, the
+  // colours and emission per vertex (one draw instead of one per material). The toon shading uses only
+  // colour and emission, and a triangle's corners all come from one submesh, so the result is the same.
+  const plain = (i: number): Material | null => {
+    const m = skin.materialsEx ? (skin.materialsEx[i]?.shader === 0 ? skin.materialsEx[i].material as Material : null) : skin.materials![i];
+    if (!m || (m.colorAlpha ?? 1) < 0.99 || m.features & (2 | 8)) return null;
+    if (m.features & 128 && (m.features2 ?? 0) & (4 | 16)) return null;
+    return m;
+  };
   const meshes = skin.meshes.map((mesh) => {
+    if (mesh.submeshes.every((sub) => plain(sub.materialIndex))) return vertexColouredMesh(mesh, plain, groups, charShading);
     const g = new THREE.BufferGeometry();
     g.setAttribute("normal", new THREE.BufferAttribute(mesh.normalBuffer, 3));
     g.setAttribute("position", new THREE.BufferAttribute(mesh.vertexBuffer, 3));
@@ -72,16 +160,7 @@ export async function buildCharacterTemplate(skin: SkinnedModel, anim: Animation
   skin.transforms.forEach((t, i) => { if (t.meshIndex >= 0) groups[i].add(meshes[t.meshIndex]); });
   root.scale.x = -1;
 
-  const clips = anim.animations.map((a) => {
-    const tracks = a.tracks.map((t) => {
-      const path = anim.targetTransformPaths[t.targetTransformIndex];
-      const prop = ["position[x]", "position[y]", "position[z]", "quaternion[x]", "quaternion[y]", "quaternion[z]", "quaternion[w]", "scale[x]", "scale[y]", "scale[z]"][t.kind];
-      return new THREE.NumberKeyframeTrack(path.slice(path.lastIndexOf("/") + 1) + "." + prop, t.keys.map((k) => k.time), t.keys.map((k) => k.value));
-    });
-    let duration = -Infinity;
-    for (const t of tracks) duration = Math.max(duration, t.times[t.times.length - 1]);
-    return new THREE.AnimationClip(a.name, duration, tracks);
-  });
+  const clips = buildClips(anim);
   const feet = (anim.ragdollLimbs ?? []).map((l) => l[l.length - 1]).filter((n) => n?.toLowerCase().includes("foot"));
   return { object: root, clips, feet: feet.length >= 2 ? [feet[0], feet[1]] : null };
 }
@@ -166,8 +245,13 @@ export class CharacterInstance {
   private ts(name: string, v: number) { this.actions[name]?.setEffectiveTimeScale(v); }
   private nullWeights() { for (const set of [STAND, CROUCH] as Names[]) for (const n of Object.values(set)) this.w(n, 0); }
 
-  /** f: local tick + lerp (ticks); dt: seconds since the last frame; timeScale: room time scale. */
-  update(p: PlayerFrame, f: number, dt: number, timeScale: number): void {
+  private pendingDt = 0;
+  /**
+   * f: local tick + lerp (ticks); dt: seconds since the last frame; timeScale: room time scale.
+   * pose: seconds between poses (perf): 0 = every frame; Infinity = no pose (unseen). The state
+   * (landing, jump, low-pass filter) is kept every frame; skipped time is caught up at the next pose.
+   */
+  update(p: PlayerFrame, f: number, dt: number, timeScale: number, pose = 0): void {
     const o = this.object, s = p.yaw, l = p.pitch;
     o.position.set(p.x, p.y, p.z);
     o.scale.set(-p.scale, p.scale, p.scale);
@@ -211,8 +295,15 @@ export class CharacterInstance {
     if (this.gw(STAND.STRAFE_RIGHT) + this.gw(STAND.RUN_BACKWARD) > 1) this.w(STAND.STRAFE_RIGHT, 1 - this.gw(STAND.RUN_BACKWARD));
 
     this.jump(p, l, f, timeScale);
-    this.mixer.update(dt);
+    this.pendingDt += dt;
+    if (this.pendingDt < pose) return;
+    const m0 = performance.now();
+    this.mixer.update(this.pendingDt);
+    this.pendingDt = 0;
+    CharacterInstance.mixerMs += performance.now() - m0;
   }
+  /** perf: time spent in AnimationMixer.update, all characters (reset by the reader) */
+  static mixerMs = 0;
 
   private walk(speed: number, angle: number, pitch: number, W: number, H: number, sword: boolean, sprint: boolean, scale: number) {
     const c = Math.cos(angle), d = Math.sin(angle);

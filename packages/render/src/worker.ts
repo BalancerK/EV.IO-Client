@@ -16,6 +16,8 @@ import { Pickups } from "./pickups.ts";
 export interface InitMessage {
   type: "init"; canvas: OffscreenCanvas; width: number; height: number; dpr: number;
   assetBase: string; world: MessagePort; forceWebGL: boolean; shadows: boolean;
+  /** Measure GPU time per frame (WebGPU timestamp queries; perf runs). */
+  gpuTiming?: boolean;
   /** Draw this map instead of the one the world names (look checks). */
   mapOverride?: string;
 }
@@ -24,8 +26,11 @@ export interface CameraPose { position: [number, number, number]; quaternion: [n
 export interface CameraMessage { type: "camera"; mode?: "follow" | "first" | "free"; next?: number; dx?: number; dy?: number; zoom?: number; move?: [number, number, number]; pose?: CameraPose | null; players?: boolean; weapons?: boolean }
 /** Harness only: what is drawn right now (model positions per player id, and the view clock). */
 export interface ProbeMessage { type: "probe" }
-export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage;
-export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string }
+/** Perf runs: switch parts of the drawing off to see what each costs. */
+export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean }
+export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage;
+/** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
+export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string }
 
 const DEFAULT_SKIN = "/sites/default/files/skins/default_2.evskin";
 const ZOMBIE_SKIN = "/sites/default/files/skins/zombiebot_0.evskin";
@@ -52,6 +57,7 @@ const clock = new ViewClock<Float32Array>();
 let prev: Float32Array | null = null, cur: Float32Array | null = null;
 let effects: PlayerEffects | null = null, effectsTick = 0;
 let pickups: Pickups | null = null;
+let effectsOn = true;
 const effectPlayer: EffectPlayer = { x: 0, y: 0, z: 0, scale: 1, health: 0, ticksSinceLastJump: 99999, airJumps: 0, wall: new THREE.Vector3() };
 let roster: RosterEntry[] = [];
 const characters = new Map<number, CharacterInstance>();
@@ -218,7 +224,21 @@ function playerAt(slot: number, t: number): PlayerFrame | null {
   return frame;
 }
 
-let last = performance.now(), frames = 0, frameMsSum = 0, statsAt = performance.now();
+let last = performance.now(), frames = 0, frameMsSum = 0, renderMsSum = 0, gpuFrames = 0, statsAt = performance.now();
+let updateMsSum = 0;
+// perf: how often each character is posed. Players are not in the shadow map, so one off screen (or
+// hidden) needs no pose until it is seen again; on screen, far ones are posed less often.
+const viewFrustum = new THREE.Frustum(), viewMatrix = new THREE.Matrix4(), bodySphere = new THREE.Sphere();
+const POSE_NEAR = 20, POSE_MID = 50; // metres: every frame / at most 60 Hz / at most 30 Hz beyond
+function poseInterval(c: CharacterInstance, scale: number): number {
+  if (!c.object.visible) return Infinity;
+  bodySphere.center.copy(c.object.position); bodySphere.center.y += 1.4 * scale;
+  bodySphere.radius = 2.5 * scale;
+  if (!viewFrustum.intersectsSphere(bodySphere)) return Infinity;
+  const d = bodySphere.center.distanceTo(camera.position);
+  return d < POSE_NEAR ? 0 : d < POSE_MID ? 1 / 60 : 1 / 30;
+}
+let gpuTiming = false, gpuMs: number | undefined, gpuSum = 0, gpuN = 0, resolving = false;
 function render() {
   const now = performance.now(), dt = Math.min((now - last) / 1000, 0.1);
   last = now;
@@ -257,12 +277,14 @@ function render() {
     c.object.visible = !((mode === "first" || (fixedPose && r === local)) && r === followed);
     const o = HEADER + r.slot * PLAYER_STRIDE;
     effects?.feet(c, c.feet, cur![o + P.TICKS_SINCE_LAST_JUMP], t % 1, p.scale, timeScale, c.object.visible);
-    c.update(p, f, dt, timeScale);
+    const u0 = performance.now();
+    c.update(p, f, dt, timeScale, poseInterval(c, p.scale));
+    updateMsSum += performance.now() - u0;
     if (c.landed) effects?.onLand(cur![o + P.X], cur![o + P.Y], cur![o + P.Z], p.scale, clock.ticks, timeScale);
     if (drawWeapons) updateHeldWeapon(c, r.id, cur![HEADER + r.slot * PLAYER_STRIDE + P.EQUIPPED_WEAPON]);
   }
 
-  if (effects) { effects.group.visible = drawPlayers; effects.render(localNow); }
+  if (effects) { effects.group.visible = drawPlayers && effectsOn; effects.render(localNow); }
   if (pickups && cur) pickups.frame(cur[0] + t, timeScale); // ev.io: serverTick + lerpTime
 
   if (fixedPose) {
@@ -286,23 +308,35 @@ function render() {
 
   const r0 = performance.now();
   renderer.render(scene, camera);
-  frameMsSum += performance.now() - r0;
-  frames++;
+  const r1 = performance.now();
+  viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  viewFrustum.setFromProjectionMatrix(viewMatrix, renderer.coordinateSystem);
+  renderMsSum += r1 - r0; frameMsSum += r1 - now;
+  frames++; gpuFrames++;
+  if (gpuTiming && !resolving && gpuFrames >= 10) {
+    // r184 gives the GPU time of the last frame resolved (all its passes); sampled every 10 frames
+    gpuFrames = 0; resolving = true;
+    renderer.resolveTimestampsAsync(THREE.TimestampQuery.RENDER).then((ms) => { if (typeof ms === "number" && ms > 0) { gpuSum += ms; gpuN++; } }).finally(() => { resolving = false; });
+  }
   if (now - statsAt >= 1000) {
     const info = renderer.info.render;
     const s: RenderStats = {
       type: "stats", backend, fps: Math.round((frames * 1000) / (now - statsAt)), frameMs: +(frameMsSum / frames).toFixed(2),
+      renderMs: +(renderMsSum / frames).toFixed(2), updateMs: +(updateMsSum / frames).toFixed(2), mixerMs: +(CharacterInstance.mixerMs / frames).toFixed(2), gpuMs: gpuMs === undefined ? undefined : +gpuMs.toFixed(2),
+      gpuTimer: gpuTiming ? ((renderer.backend as any).device?.features?.has("timestamp-query") ? "timestamp-query" : "unavailable") : undefined,
       drawCalls: info.drawCalls, triangles: info.triangles, players: characters.size, map: mapName, status, mapStats,
       following: followed?.name, mode, pickups: pickups ? { shown: pickups.shown.length, draws: pickups.draws } : undefined,
     };
     post(s);
-    frames = 0; frameMsSum = 0; statsAt = now;
+    frames = 0; frameMsSum = 0; renderMsSum = 0; updateMsSum = 0; CharacterInstance.mixerMs = 0; statsAt = now;
+    if (gpuN) { gpuMs = gpuSum / gpuN; gpuSum = 0; gpuN = 0; }
   }
 }
 
 async function init(m: InitMessage) {
   assetBase = m.assetBase;
-  renderer = new THREE.WebGPURenderer({ canvas: m.canvas as unknown as HTMLCanvasElement, antialias: true, forceWebGL: m.forceWebGL });
+  renderer = new THREE.WebGPURenderer({ canvas: m.canvas as unknown as HTMLCanvasElement, antialias: true, forceWebGL: m.forceWebGL, trackTimestamp: !!m.gpuTiming });
+  gpuTiming = !!m.gpuTiming;
   await renderer.init();
   backend = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? "WebGPU" : "WebGL 2";
   shadows = m.shadows;
@@ -328,6 +362,16 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
   const m = e.data;
   if (m.type === "init") init(m).catch((err) => post({ type: "error", message: String(err?.stack ?? err) }));
   else if (m.type === "resize") resize(m.width, m.height, m.dpr);
+  else if (m.type === "perf") {
+    if (m.shadows !== undefined) for (const o of mapObjects) if ((o as THREE.DirectionalLight).isDirectionalLight && (o as any).userData.castsShadow !== false) {
+      const l = o as THREE.DirectionalLight;
+      l.userData.castsShadow ??= l.castShadow;
+      if (l.userData.castsShadow) { l.castShadow = m.shadows; l.shadow.needsUpdate = true; }
+    }
+    if (m.pickups !== undefined && pickups) pickups.group.visible = m.pickups;
+    if (m.effects !== undefined) effectsOn = m.effects;
+    if (m.map !== undefined) for (const o of mapObjects) if (!(o as THREE.Light).isLight) o.visible = m.map;
+  }
   else if (m.type === "probe") {
     const players: Record<string, { pos: number[]; visible: boolean }> = {};
     for (const r of roster) {

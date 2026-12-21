@@ -1,0 +1,69 @@
+// Many camera-facing sprites sharing one texture, drawn in one draw call (perf): one instanced
+// THREE.Sprite whose instances carry position, size, rotation, opacity and tint. Refilled every frame:
+// begin(), add() per sprite, end().
+// r184 notes: the sprite's own transform also applies to the instanced positions, so it stays at the
+// origin with scale 1 and the size goes in scaleNode; per-instance data read in the fragment stage goes
+// through a varying. Instances are not sorted back to front (ev.io sorted each sprite): for soft, faint
+// sprites like smoke the difference is small.
+import * as THREE from "three/webgpu";
+import { instancedDynamicBufferAttribute, texture, varying, vec2, vec4 } from "three/tsl";
+import { LAYER } from "./look.ts";
+
+export class SpriteBatch {
+  readonly sprite: THREE.Sprite;
+  private capacity: number;
+  private pos!: THREE.InstancedBufferAttribute;
+  /** size, rotation, opacity */
+  private sro!: THREE.InstancedBufferAttribute;
+  private tint!: THREE.InstancedBufferAttribute;
+  private n = 0;
+
+  constructor(private readonly map: THREE.Texture, capacity = 64, name = "sprites") {
+    this.capacity = capacity;
+    this.sprite = new THREE.Sprite(this.material());
+    this.sprite.name = name;
+    this.sprite.frustumCulled = false;
+    this.sprite.count = 0;
+    this.sprite.visible = false;
+    this.sprite.layers.set(LAYER.PLAYERS);
+  }
+
+  private material(): THREE.SpriteNodeMaterial {
+    this.pos = new THREE.InstancedBufferAttribute(new Float32Array(this.capacity * 3), 3);
+    this.sro = new THREE.InstancedBufferAttribute(new Float32Array(this.capacity * 3), 3);
+    this.tint = new THREE.InstancedBufferAttribute(new Float32Array(this.capacity * 3).fill(1), 3);
+    const sro = instancedDynamicBufferAttribute(this.sro);
+    const m = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false });
+    m.positionNode = instancedDynamicBufferAttribute(this.pos);
+    m.scaleNode = vec2(sro.x, sro.x);
+    m.rotationNode = sro.y;
+    m.colorNode = texture(this.map).mul(vec4(varying(instancedDynamicBufferAttribute(this.tint)), varying(sro.z)));
+    return m;
+  }
+
+  begin(): void { this.n = 0; }
+
+  add(x: number, y: number, z: number, size: number, rotation: number, opacity: number, r = 1, g = 1, b = 1): void {
+    if (this.n === this.capacity) this.grow();
+    const i = this.n++;
+    this.pos.setXYZ(i, x, y, z);
+    this.sro.setXYZ(i, size, rotation, opacity);
+    this.tint.setXYZ(i, r, g, b);
+  }
+
+  end(): void {
+    this.sprite.count = this.n;
+    this.sprite.visible = this.n > 0;
+    this.pos.needsUpdate = this.sro.needsUpdate = this.tint.needsUpdate = true;
+  }
+
+  get size(): number { return this.n; }
+
+  private grow() {
+    const old = [this.pos, this.sro, this.tint];
+    (this.sprite.material as THREE.Material).dispose();
+    this.capacity *= 2;
+    this.sprite.material = this.material();
+    [this.pos, this.sro, this.tint].forEach((a, k) => (a.array as Float32Array).set(old[k].array as Float32Array));
+  }
+}

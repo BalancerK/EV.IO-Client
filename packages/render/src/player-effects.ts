@@ -9,6 +9,7 @@
 // seconds is timeScale * ticks / 20.
 import * as THREE from "three/webgpu";
 import { GAME, LAYER } from "./look.ts";
+import { SpriteBatch } from "./sprite-batch.ts";
 
 /** A texture from ev.io's public img folder, as its TextureLoader made it (flipped, clamped, mipmapped). */
 export async function loadPublicTexture(fetchBytes: (path: string) => Promise<Uint8Array>, file: string, repeat = false): Promise<THREE.Texture> {
@@ -26,12 +27,14 @@ const rand = (a: number, b: number) => a + Math.random() * (b - a);
 const ringMove = (n: number) => 1.5 * (-1 / (8 * n + 1) + 1);
 const ringAlpha = (n: number) => Math.min(Math.max(0.3 - 0.6 * n, 0), 5 * n);
 
+// Drawing (perf): every smoke puff is one instance of one batch, every jet one instance of another, so
+// all puffs take one draw call and all jets another (ev.io: a sprite each). Wall-jump circles are rare
+// and stay meshes.
 interface Puff {
-  sprite: THREE.Sprite; origin: THREE.Vector3; velocity: THREE.Vector3; born: number; timeScale: number; ttl: number;
-  move: (n: number) => number; alpha: (n: number) => number; ownsMaterial: boolean;
+  origin: THREE.Vector3; velocity: THREE.Vector3; born: number; timeScale: number; ttl: number; size: number; rotation: number;
+  move: (n: number) => number; alpha: (n: number) => number;
 }
 interface Circle { mesh: THREE.Mesh; born: number }
-interface Jets { sprites: [THREE.Sprite, THREE.Sprite] }
 
 /** One player's state for spawning effects, read from a snapshot. */
 export interface EffectPlayer {
@@ -39,12 +42,17 @@ export interface EffectPlayer {
   ticksSinceLastJump: number; airJumps: number; wall: THREE.Vector3;
 }
 
+const v3 = new THREE.Vector3();
+
 export class PlayerEffects {
   readonly group = new THREE.Group();
   private readonly tex: Partial<Record<Img, THREE.Texture>> = {};
+  private smoke: SpriteBatch | null = null;
+  private jetBatch: SpriteBatch | null = null;
   private readonly puffs: Puff[] = [];
   private readonly circles: Circle[] = [];
-  private readonly jets = new Map<object, Jets>();
+  /** jets to draw this frame: x, y, z, size, opacity (filled by feet(), drawn by render()) */
+  private jets: number[] = [];
   private readonly planeGeometry = new THREE.PlaneGeometry(1, 1);
 
   constructor(scene: THREE.Scene, fetchBytes: (path: string) => Promise<Uint8Array>) {
@@ -52,33 +60,25 @@ export class PlayerEffects {
     scene.add(this.group);
     for (const k of Object.keys(FILES) as Img[]) {
       loadPublicTexture(fetchBytes, FILES[k], k === "feet").then((t) => {
-        if (k === "feet") t.repeat.set(1 / 3, 1 / 3);
+        if (k === "feet") { t.repeat.set(1 / 3, 1 / 3); this.jetBatch = new SpriteBatch(t, 32, "jump jets"); this.group.add(this.jetBatch.sprite); }
+        if (k === "smoke") { this.smoke = new SpriteBatch(t, 128, "smoke"); this.group.add(this.smoke.sprite); }
         this.tex[k] = t;
       }).catch(() => { /* no texture, no effect (ev.io would show nothing either) */ });
     }
   }
 
-  private material(img: Img): THREE.SpriteMaterial | null {
-    const map = this.tex[img];
-    return map ? new THREE.SpriteMaterial({ map, transparent: true, depthWrite: false }) : null;
+  private puff(pos: THREE.Vector3, velocity: THREE.Vector3, size: number, rotation: number, now: number, timeScale: number, move: Puff["move"], alpha: Puff["alpha"]) {
+    if (!this.smoke) return;
+    this.puffs.push({ origin: pos.clone(), velocity, born: now, timeScale, ttl: 1.2, size, rotation, move, alpha });
   }
 
-  private puff(material: THREE.SpriteMaterial, ownsMaterial: boolean, pos: THREE.Vector3, velocity: THREE.Vector3, scale: number, now: number, timeScale: number, move: Puff["move"], alpha: Puff["alpha"]) {
-    const sprite = new THREE.Sprite(material);
-    sprite.layers.set(LAYER.PLAYERS);
-    sprite.scale.setScalar(scale);
-    material.rotation = rand(0, 2 * Math.PI); // ev.io sets it per sprite, on a material the ring shares: the last one wins
-    this.group.add(sprite);
-    const p: Puff = { sprite, origin: pos.clone(), velocity, born: now, timeScale, ttl: 1.2, move, alpha, ownsMaterial };
-    this.puffs.push(p);
-    this.renderPuff(p, now);
-  }
-
+  /** ev.io sets each puff's rotation on a material the ring shares, so the whole ring has the last one. */
   private ring(pos: THREE.Vector3, scale: number, step: number, now: number, timeScale: number) {
-    const m = this.material("smoke");
-    if (!m) return;
-    for (let r = 0; r < 2 * Math.PI; r += step)
-      this.puff(m, r === 0, pos, new THREE.Vector3(Math.cos(r) * scale, rand(-0.1, 0.1), Math.sin(r) * scale), rand(0.8, 1) * scale, now, timeScale, ringMove, ringAlpha);
+    let n = 0;
+    for (let r = 0; r < 2 * Math.PI; r += step) n++;
+    const rotation = rand(0, 2 * Math.PI);
+    for (let k = 0, r = 0; k < n; k++, r += step)
+      this.puff(pos, new THREE.Vector3(Math.cos(r) * scale, rand(-0.1, 0.1), Math.sin(r) * scale), rand(0.8, 1) * scale, rotation, now, timeScale, ringMove, ringAlpha);
   }
 
   /** Once per local tick (ev.io: isNewTick), for each player in both drawn states. now: the local tick. */
@@ -86,11 +86,9 @@ export class PlayerEffects {
     const pos = new THREE.Vector3(p.x, p.y, p.z);
     if (p.wall.lengthSq() > 0) this.wallJump(p, pos, now, timeScale);
     if (p.ticksSinceLastJump > 2 || p.health <= 0 || p.wall.lengthSq() !== 0) return;
-    if (p.ticksSinceLastJump === 2) {
-      const m = this.material("smoke");
-      if (m) this.puff(m, true, pos.clone().setY(p.y - 0.3), new THREE.Vector3(rand(-0.2, 0.2), rand(-1.3, -1.6), rand(-0.2, 0.2)), rand(0.55, 0.65) * p.scale, now, timeScale,
+    if (p.ticksSinceLastJump === 2)
+      this.puff(pos.clone().setY(p.y - 0.3), new THREE.Vector3(rand(-0.2, 0.2), rand(-1.3, -1.6), rand(-0.2, 0.2)), rand(0.55, 0.65) * p.scale, rand(0, 2 * Math.PI), now, timeScale,
         (n) => 1.2 * n, (n) => Math.min(Math.max(0.4 - 0.9 * n, 0), 5 * n));
-    }
     if (p.ticksSinceLastJump === 0 && p.airJumps < 2) this.ring(pos, p.scale, 0.5, now, timeScale);
   }
 
@@ -103,15 +101,13 @@ export class PlayerEffects {
     const normal = p.wall.clone();
     const u = normal.clone().setLength(-(p.scale * GAME.PLAYER_RADIUS - 0.2)).add(pos);
     u.y += GAME.PLAYER_HEIGHT * p.scale * 0.5;
-    const m = this.material("smoke");
-    if (m) {
-      const axis = normal.clone().normalize();
-      const side = new THREE.Vector3(1, 0, 0);
-      if (normal.equals(side)) side.set(0, 1, 0);
-      for (let d = 0; d < 2 * Math.PI; d += 0.5) {
-        const v = new THREE.Vector3().crossVectors(normal, side).normalize().applyAxisAngle(axis, d).setLength(rand(0.9, 1.33));
-        this.puff(m, d === 0, u, v, rand(0.8, 1) * p.scale, now, timeScale, ringMove, ringAlpha);
-      }
+    const axis = normal.clone().normalize();
+    const side = new THREE.Vector3(1, 0, 0);
+    if (normal.equals(side)) side.set(0, 1, 0);
+    const rotation = rand(0, 2 * Math.PI);
+    for (let d = 0; d < 2 * Math.PI; d += 0.5) {
+      const v = new THREE.Vector3().crossVectors(normal, side).normalize().applyAxisAngle(axis, d).setLength(rand(0.9, 1.33));
+      this.puff(u, v, rand(0.8, 1) * p.scale, rotation, now, timeScale, ringMove, ringAlpha);
     }
     const map = this.tex.fullCircleThick;
     if (!map) return;
@@ -125,56 +121,43 @@ export class PlayerEffects {
     this.circles.push({ mesh, born: now });
   }
 
-  private renderPuff(p: Puff, now: number): boolean {
-    const n = (p.timeScale * (now - p.born)) / 20;
-    const k = p.move(n);
-    p.sprite.position.set(p.origin.x + k * p.velocity.x, p.origin.y + k * p.velocity.y, p.origin.z + k * p.velocity.z);
-    p.sprite.material.opacity = p.alpha(n);
-    if (n < p.ttl) return true;
-    if (p.ownsMaterial) p.sprite.material.dispose();
-    p.sprite.removeFromParent();
-    return false;
-  }
-
   /**
    * The jump jets of one character, before it is animated this frame (ev.io reads the feet where the
    * last frame left them). k: the fraction of the tick (ev.io: localTickExact % 1).
    */
-  feet(owner: object, feet: [THREE.Object3D, THREE.Object3D] | null, ticksSinceLastJump: number, k: number, scale: number, timeScale: number, shown: boolean): void {
-    let j = this.jets.get(owner);
-    if (!feet) return;
-    if (!j) {
-      const a = this.material("feet"), b = this.material("feet");
-      if (!a || !b) return;
-      const sprites = [new THREE.Sprite(a), new THREE.Sprite(b)] as [THREE.Sprite, THREE.Sprite];
-      for (const s of sprites) { s.layers.set(LAYER.PLAYERS); s.visible = false; this.group.add(s); }
-      this.jets.set(owner, (j = { sprites }));
-    }
-    if (!shown || ticksSinceLastJump > 8 / timeScale) { j.sprites[0].visible = j.sprites[1].visible = false; return; }
+  feet(_owner: object, feet: [THREE.Object3D, THREE.Object3D] | null, ticksSinceLastJump: number, k: number, scale: number, timeScale: number, shown: boolean): void {
+    if (!feet || !shown || !this.jetBatch || ticksSinceLastJump > 8 / timeScale) return;
     const i = ticksSinceLastJump + k, size = Math.min(1, 4 - 0.5 * i) * scale, alpha = Math.min(1, 4 - 0.5 * i);
     const frame = Math.floor(i / 0.1) % 7;
-    const map = this.tex.feet!;
-    map.offset.set((frame % 3) / 3, (-1 - Math.floor(frame / 3)) / 3); // one texture for every jet, as in ev.io
+    this.tex.feet!.offset.set((frame % 3) / 3, (-1 - Math.floor(frame / 3)) / 3); // one texture for every jet, as in ev.io
     for (let s = 0; s < 2; s++) {
-      const sp = j.sprites[s];
-      feet[s].getWorldPosition(sp.position);
-      sp.position.y -= 0.5;
-      sp.scale.setScalar(size);
-      sp.material.opacity = alpha;
-      sp.visible = true;
+      feet[s].getWorldPosition(v3);
+      this.jets.push(v3.x, v3.y - 0.5, v3.z, size, alpha);
     }
   }
 
-  dropFeet(owner: object): void {
-    const j = this.jets.get(owner);
-    if (!j) return;
-    for (const s of j.sprites) { s.material.dispose(); s.removeFromParent(); }
-    this.jets.delete(owner);
-  }
+  /** Kept for callers; jets hold nothing per character any more. */
+  dropFeet(_owner: object): void {}
 
-  /** Every frame. now: local tick + subtick. */
+  /** Every frame, after feet(). now: local tick + subtick. */
   render(now: number): void {
-    for (let i = 0; i < this.puffs.length; i++) if (!this.renderPuff(this.puffs[i], now)) this.puffs.splice(i--, 1);
+    if (this.smoke) {
+      this.smoke.begin();
+      for (let i = 0; i < this.puffs.length; i++) {
+        const p = this.puffs[i], n = (p.timeScale * (now - p.born)) / 20;
+        if (n >= p.ttl) { this.puffs.splice(i--, 1); continue; }
+        const k = p.move(n);
+        this.smoke.add(p.origin.x + k * p.velocity.x, p.origin.y + k * p.velocity.y, p.origin.z + k * p.velocity.z, p.size, p.rotation, p.alpha(n));
+      }
+      this.smoke.end();
+    }
+    if (this.jetBatch) {
+      this.jetBatch.begin();
+      const j = this.jets;
+      for (let i = 0; i < j.length; i += 5) this.jetBatch.add(j[i], j[i + 1], j[i + 2], j[i + 3], 0, j[i + 4]);
+      this.jetBatch.end();
+    }
+    this.jets = [];
     for (let i = this.circles.length - 1; i >= 0; i--) {
       const c = this.circles[i], d = now - c.born;
       if (d > 9) { (c.mesh.material as THREE.Material).dispose(); c.mesh.removeFromParent(); this.circles.splice(i, 1); }

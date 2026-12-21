@@ -13,7 +13,7 @@ const sendRender = (m: RenderIn, transfer: Transferable[] = []) => render.postMe
 const size = () => ({ width: canvas.clientWidth, height: canvas.clientHeight, dpr: Math.min(devicePixelRatio, 2) });
 
 const offscreen = canvas.transferControlToOffscreen();
-sendRender({ type: "init", canvas: offscreen, ...size(), assetBase: "/ev", world: channel.port1, forceWebGL: params.has("webgl"), shadows: !params.has("noshadows"), mapOverride: params.get("map") ?? undefined }, [offscreen, channel.port1]);
+sendRender({ type: "init", canvas: offscreen, ...size(), assetBase: "/ev", world: channel.port1, forceWebGL: params.has("webgl"), shadows: !params.has("noshadows"), mapOverride: params.get("map") ?? undefined, gpuTiming: params.has("perf") }, [offscreen, channel.port1]);
 net.postMessage({ type: "start", fixtureUrl: "/fixture.json", port: channel.port2, speed: Number(params.get("speed") ?? 1) }, [channel.port2]);
 
 let last: RenderStats | null = null, replay = "";
@@ -50,4 +50,7 @@ canvas.addEventListener("pointerdown", () => (drag = true));
 addEventListener("pointerup", () => (drag = false));
 addEventListener("pointermove", (e) => { if (drag) sendRender({ type: "camera", dx: e.movementX, dy: e.movementY }); });
 canvas.addEventListener("wheel", (e) => { e.preventDefault(); sendRender({ type: "camera", zoom: e.deltaY }); }, { passive: false });
-(window as any).__viewer = { camera: (m: Omit<Extract<RenderIn, { type: "camera" }>, "type">) => sendRender({ type: "camera", ...m }) };
+(window as any).__viewer = {
+  camera: (m: Omit<Extract<RenderIn, { type: "camera" }>, "type">) => sendRender({ type: "camera", ...m }),
+  perf: (m: Omit<Extract<RenderIn, { type: "perf" }>, "type">) => sendRender({ type: "perf", ...m }),
+};
