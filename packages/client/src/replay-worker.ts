@@ -30,6 +30,8 @@ async function start(m: Start) {
     if (url && url !== mapUrl) { mapUrl = url; send({ type: "map", url, name: g.roomParams?.mapName ?? fixture.map }); }
     const { buffer, roster } = packer.pack(g);
     if (roster) send({ type: "roster", roster });
+    const spawns = packer.spawns(g);
+    if (spawns) send(spawns);
     send({ type: "tick", tick: buffer[0], buffer, sync: 0 }, [buffer.buffer]);
     if (i % 100 === 0) (self as unknown as Worker).postMessage({ type: "replay", packet: i, of: fixture.bodies.length, scansStopped: stopped });
   };

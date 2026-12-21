@@ -10,7 +10,8 @@ import type { Shading } from "./materials.ts";
 import { attachWeapon, buildWeaponTemplate, type WeaponTemplate } from "./held-weapon.ts";
 import { heldWeaponModel, type WeaponTable } from "../../world/src/weapons.ts";
 import { ViewClock } from "../../world/src/view-clock.ts";
-import { PlayerEffects, type EffectPlayer } from "./player-effects.ts";
+import { PlayerEffects, loadPublicTexture, type EffectPlayer } from "./player-effects.ts";
+import { Pickups } from "./pickups.ts";
 
 export interface InitMessage {
   type: "init"; canvas: OffscreenCanvas; width: number; height: number; dpr: number;
@@ -50,6 +51,7 @@ let mapOverride = "";
 const clock = new ViewClock<Float32Array>();
 let prev: Float32Array | null = null, cur: Float32Array | null = null;
 let effects: PlayerEffects | null = null, effectsTick = 0;
+let pickups: Pickups | null = null;
 const effectPlayer: EffectPlayer = { x: 0, y: 0, z: 0, scale: 1, health: 0, ticksSinceLastJump: 99999, airJumps: 0, wall: new THREE.Vector3() };
 let roster: RosterEntry[] = [];
 const characters = new Map<number, CharacterInstance>();
@@ -103,6 +105,7 @@ async function loadMap(url: string, name: string) {
   const s = map.playerSpawns[0]?.position;
   if (s) freePos.set(-s.x, s.y + 10, s.z);
   mapStats = { ...built.stats, mb: +(bytes.length / 1048576).toFixed(1), fetchMs: Math.round(t1 - t0), parseMs: Math.round(t2 - t1), buildMs: Math.round(t3 - t2) };
+  pickups?.setMap((map.weaponSpawnsEx?.map((w) => w.position) ?? map.weaponSpawns ?? []).map((p) => new THREE.Vector3(-p.x, p.y, p.z)));
   status = "map ready";
 }
 
@@ -179,7 +182,8 @@ function ensureCharacter(slot: number, id: string, zombie: boolean) {
 function onWorld(m: WorldMessage) {
   if (m.type === "local") localId = m.id;
   else if (m.type === "profiles") profiles = m.profiles;
-  else if (m.type === "weapons") weapons = m.weapons;
+  else if (m.type === "weapons") { weapons = m.weapons; pickups?.refresh(weapons); }
+  else if (m.type === "spawns") pickups?.setSpawns(m.spawns, m.gameModeId, weapons);
   else if (m.type === "map") loadMap(mapOverride || m.url, mapOverride ? pathOf(mapOverride) : m.name).catch((e) => { status = "map failed: " + e; });
   else if (m.type === "roster") {
     roster = m.roster;
@@ -259,6 +263,7 @@ function render() {
   }
 
   if (effects) { effects.group.visible = drawPlayers; effects.render(localNow); }
+  if (pickups && cur) pickups.frame(cur[0] + t, timeScale); // ev.io: serverTick + lerpTime
 
   if (fixedPose) {
     camera.position.set(...fixedPose.position);
@@ -288,7 +293,7 @@ function render() {
     const s: RenderStats = {
       type: "stats", backend, fps: Math.round((frames * 1000) / (now - statsAt)), frameMs: +(frameMsSum / frames).toFixed(2),
       drawCalls: info.drawCalls, triangles: info.triangles, players: characters.size, map: mapName, status, mapStats,
-      following: followed?.name, mode,
+      following: followed?.name, mode, pickups: pickups ? { shown: pickups.shown.length, draws: pickups.draws } : undefined,
     };
     post(s);
     frames = 0; frameMsSum = 0; statsAt = now;
@@ -307,6 +312,7 @@ async function init(m: InitMessage) {
   applyLegacyColour(renderer);
   resize(m.width, m.height, m.dpr);
   effects = new PlayerEffects(scene, fetchBytes);
+  pickups = new Pickups(scene, weaponTemplate, GAME.PUBLIC_DIR, pathOf, loadPublicTexture(fetchBytes, "white_light.png").catch(() => null));
   m.world.onmessage = (e) => onWorld(e.data as WorldMessage);
   renderer.setAnimationLoop(render);
 }
@@ -328,7 +334,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
       const c = characters.get(r.slot);
       if (c) players[r.id] = { pos: c.object.position.toArray().map((v) => +v.toFixed(3)), visible: c.object.visible };
     }
-    post({ type: "probe", players, clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] } } as any);
+    post({ type: "probe", players, glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] } } as any);
   }
   else if (m.type === "camera") {
     if (m.mode) { mode = m.mode; orbitYaw = 0; orbitPitch = mode === "free" ? -0.3 : 0; zoom = 1; }

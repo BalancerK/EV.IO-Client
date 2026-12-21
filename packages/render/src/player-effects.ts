@@ -10,6 +10,16 @@
 import * as THREE from "three/webgpu";
 import { GAME, LAYER } from "./look.ts";
 
+/** A texture from ev.io's public img folder, as its TextureLoader made it (flipped, clamped, mipmapped). */
+export async function loadPublicTexture(fetchBytes: (path: string) => Promise<Uint8Array>, file: string, repeat = false): Promise<THREE.Texture> {
+  const b = await fetchBytes(GAME.PUBLIC_DIR + "img/" + file);
+  const bitmap = await createImageBitmap(new Blob([b as BlobPart], { type: "image/png" }), { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" });
+  const t = new THREE.Texture(bitmap);
+  t.flipY = false; t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true;
+  if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+
 type Img = "smoke" | "feet" | "fullCircleThick";
 const FILES: Record<Img, string> = { smoke: "smoke.png", feet: "feet_propulsor.png", fullCircleThick: "fullCircleThick.png" };
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
@@ -41,12 +51,8 @@ export class PlayerEffects {
     this.group.name = "player effects";
     scene.add(this.group);
     for (const k of Object.keys(FILES) as Img[]) {
-      fetchBytes(GAME.PUBLIC_DIR + "img/" + FILES[k]).then(async (b) => {
-        // ev.io: TextureLoader (an <img>, flipped on upload, clamped, mipmapped)
-        const bitmap = await createImageBitmap(new Blob([b as BlobPart], { type: "image/png" }), { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" });
-        const t = new THREE.Texture(bitmap);
-        t.flipY = false; t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true;
-        if (k === "feet") { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(1 / 3, 1 / 3); }
+      loadPublicTexture(fetchBytes, FILES[k], k === "feet").then((t) => {
+        if (k === "feet") t.repeat.set(1 / 3, 1 / 3);
         this.tex[k] = t;
       }).catch(() => { /* no texture, no effect (ev.io would show nothing either) */ });
     }

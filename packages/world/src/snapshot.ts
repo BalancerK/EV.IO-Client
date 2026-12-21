@@ -30,13 +30,28 @@ export interface LocalMessage { type: "local"; id: string | null }
 export interface ProfilesMessage { type: "profiles"; profiles: Record<string, Record<string, string>> }
 /** ev.io's weapon list, reduced to what drawing needs (see weapons.ts). */
 export interface WeaponsMessage { type: "weapons"; weapons: import("./weapons.ts").WeaponTable }
-export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | WeaponsMessage;
+/** The weapon spawns' state, by map spawn index, and the game mode; sent when it changes. */
+export interface SpawnsMessage { type: "spawns"; spawns: Record<number, import("./weapons.ts").SpawnState>; gameModeId: string }
+export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | WeaponsMessage | SpawnsMessage;
 
 /** Packs ev.io's fullGameState.players into a snapshot. Slots are kept per id across calls. */
 export class SnapshotPacker {
   private readonly slots = new Map<string, number>();
   private free: number[] = [];
   private rosterKey = "";
+  private spawnsKey = "";
+
+  /** The spawns message when the weapon spawns (or the mode) changed since the last call, else null. */
+  spawns(state: Record<string, any>): SpawnsMessage | null {
+    const spawns: SpawnsMessage["spawns"] = {};
+    for (const [k, v] of Object.entries<any>(state.weaponSpawns ?? {}))
+      spawns[+k] = { weaponId: v?.weaponId ?? -1, itemId: v?.itemId ?? -1, spawnTick: v?.spawnTick ?? 0, tier: v?.tier ?? 0, nftNid: v?.nftNid ?? null, nftModelPath: v?.nftModelPath, nftTier: v?.nftTier };
+    const gameModeId = String(state.roomParams?.gameModeId ?? "");
+    const key = gameModeId + JSON.stringify(spawns);
+    if (key === this.spawnsKey) return null;
+    this.spawnsKey = key;
+    return { type: "spawns", spawns, gameModeId };
+  }
 
   pack(state: Record<string, any>): { buffer: Float32Array; roster: RosterEntry[] | null } {
     const players: Record<string, any> = state.players ?? {};

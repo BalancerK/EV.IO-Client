@@ -104,12 +104,18 @@ try {
   for (let n = 0; n < samples; n++) {
     await page.waitForTimeout(1500);
     // face the nearest living bot
-    const target = await page.evaluate(async () => {
+    const target = await page.evaluate(async (face) => {
       const g = globalThis as any, list = await g.__evioClient.players(), c = g.__evioCam.getWorldPosition(new g.__evioCam.position.constructor());
       const d = (p: any) => Math.hypot(p.x - c.x, p.z - c.z);
+      if (face === "pickup") {
+        // EVIO_FACE=pickup: the nearest pickup we draw (checks pickups instead of players)
+        const spots = ((await g.__evioClient.probe()).pickups as number[][]).map(([x, y, z]) => ({ x, y, z })).filter((p) => d(p) > 2).sort((a, b) => d(a) - d(b));
+        const p = spots[0];
+        return p ? { yaw: Math.atan2(-(p.x - c.x), -(p.z - c.z)), name: "pickup", distance: d(p) } : null;
+      }
       const bot = list.filter((p: any) => !p.local && p.health > 0 && d(p) > 3).sort((a: any, b: any) => d(a) - d(b))[0];
       return bot ? { yaw: Math.atan2(-(bot.x - c.x), -(bot.z - c.z)), name: bot.name, distance: d(bot) } : null;
-    });
+    }, process.env.EVIO_FACE ?? "bot");
     if (target) await turnTo(page, target.yaw);
     await page.evaluate(() => ((globalThis as any).__holdPackets = true));
     const particles = await evioPlayers(false, true);
@@ -167,6 +173,24 @@ try {
     const ma = changed(a, img("evio-empty"), skip), mb = changed(b, img("ours-empty"), skip);
     writeMasks(path.join(outDir, `live-${n}-players.png`), ma, mb, a.width, a.height);
     results.push({ sample: n, target, evioMeshesHidden: hidden, evioParticlesHidden: particles, evioLights, diag, players: overlap(ma, mb, a.width), matched: matchedOverlap(ma, mb, a.width), scene: compare(img("evio-empty"), img("ours-empty"), skip).meanAbsDiff });
+  }
+  if (process.env.EVIO_PICKUP_SHOTS) {
+    // ours only: the camera 4 m from the nearest pickups we draw, looking at them (ev.io's camera is
+    // the player's and cannot be placed). Images: work/shots/pickup-<n>.png
+    await page.evaluate(() => { const g = globalThis as any; g.__evioNoMirror = true; g.__evioClient.setMode("full"); });
+    const probe: any = await page.evaluate(async () => (globalThis as any).__evioClient.probe());
+    console.error("pickup glow:", JSON.stringify(probe.glow));
+    const spots: number[][] = probe.pickups;
+    for (let i = 0; i < Math.min(3, spots.length); i++) {
+      const [x, y, z] = spots[i], eye = [x + 2.5, y + 1.4, z + 2.5];
+      const dx = x - eye[0], dy = y + 0.3 - eye[1], dz = z - eye[2];
+      const yaw = Math.atan2(-dx, -dz), pitch = Math.atan2(dy, Math.hypot(dx, dz));
+      const cy = Math.cos(yaw / 2), sy = Math.sin(yaw / 2), cp = Math.cos(pitch / 2), sp = Math.sin(pitch / 2);
+      await page.evaluate((pose) => (globalThis as any).__evioClient.camera({ pose }), { position: eye, quaternion: [cy * sp, sy * cp, -sy * sp, cy * cp], fov: 70 });
+      await page.waitForTimeout(800);
+      await page.screenshot({ path: path.join(outDir, `pickup-${i}.png`) });
+    }
+    await page.evaluate(() => { const g = globalThis as any; g.__evioNoMirror = false; g.__evioClient.setMode("off"); });
   }
   const stats = await page.evaluate(() => (globalThis as any).__evioClient.stats);
   // samples with a player in view on both sides (a few hundred pixels at least)

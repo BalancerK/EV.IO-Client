@@ -82,6 +82,8 @@ function onTap(e: TapEvent) {
   if (url && url !== mapUrl) { mapUrl = url; send({ type: "map", url, name: g.roomParams?.mapName ?? "" }); }
   const { buffer, roster } = packer.pack(g);
   if (roster) send({ type: "roster", roster });
+  const spawns = packer.spawns(g);
+  if (spawns) send(spawns);
   send({ type: "tick", tick: buffer[0], buffer, sync: typeof packet[0] === "number" ? packet[0] : 0 }, [buffer.buffer]);
   if (stats.packets % 40 === 0) post({ type: "live", ...stats, localId });
 }

@@ -83,7 +83,7 @@ async function start() {
     // harness only: draw from ev.io's own camera, so both drawings can be compared
     const tick = () => {
       const c = g.__evioCam;
-      if (c) {
+      if (c && !g.__evioNoMirror) { // harness: __evioNoMirror lets it place our camera itself
         c.updateMatrixWorld(true);
         const p = c.getWorldPosition(new c.position.constructor()), q = c.getWorldQuaternion(new c.quaternion.constructor());
         send({ type: "camera", pose: { position: [p.x, p.y, p.z], quaternion: [q.x, q.y, q.z, q.w], fov: c.fov } });
