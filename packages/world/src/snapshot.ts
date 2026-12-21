@@ -18,7 +18,11 @@ export interface RosterEntry { slot: number; id: string; name: string; team: num
 export interface TickMessage { type: "tick"; tick: number; buffer: Float32Array }
 export interface RosterMessage { type: "roster"; roster: RosterEntry[] }
 export interface MapMessage { type: "map"; url: string; name: string }
-export type WorldMessage = TickMessage | RosterMessage | MapMessage;
+/** The id of the player this client plays (the game socket's "ID" message). */
+export interface LocalMessage { type: "local"; id: string | null }
+/** Character skins by player id (ev.io's per-user info, from the "~2"/"~3" notifications). */
+export interface SkinsMessage { type: "skins"; skins: Record<string, string> }
+export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | SkinsMessage;
 
 /** Packs ev.io's fullGameState.players into a snapshot. Slots are kept per id across calls. */
 export class SnapshotPacker {

@@ -11,7 +11,27 @@ export const enhancer = path.resolve(process.env.EVIO_UI_ENHANCER || path.join(r
 
 export interface BundlePatch { name: string; from: string; to: string }
 
-export function makeHarnessExtension(dir: string, patches: BundlePatch[]): string {
+/** Harness only: exposes ev.io's game camera and game object (one unique anchor in build 1-7-1). */
+export const CAMERA_PATCH: BundlePatch = {
+  name: "EV.IO-Client harness: expose the game camera",
+  from: "this._camera=i,this._audioPlayer=new Mb.AudioPlayer(i,this._clientId)",
+  to: "this._camera=i,globalThis.__evioCam=i,globalThis.__evioGame=this,this._audioPlayer=new Mb.AudioPlayer(i,this._clientId)",
+};
+
+/** A text replacement in one of the copied extension's own files (harness copy only). */
+export interface FilePatch { file: string; from: string; to: string }
+
+/**
+ * Harness only: the lobby's bots aim and move but never fire (official lobbies' bots do not attack
+ * unless shot at; the sim has no such setting). Keeps ev.io's camera free of hit shake and effects.
+ */
+export const HARMLESS_BOTS: FilePatch = {
+  file: "sim/bundle.js",
+  from: "const fire = bearingErr <= Math.max(coneRad * 1.5, 3 * DEG2RAD);",
+  to: "const fire = false; // EV.IO-Client harness: bots never fire",
+};
+
+export function makeHarnessExtension(dir: string, patches: BundlePatch[], filePatches: FilePatch[] = []): string {
   const ext = path.join(root, "work", dir);
   fs.rmSync(ext, { recursive: true, force: true });
   for (const f of execFileSync("git", ["ls-files", "-z"], { cwd: enhancer, encoding: "utf8" }).split("\0").filter(Boolean)) {
@@ -24,6 +44,11 @@ export function makeHarnessExtension(dir: string, patches: BundlePatch[]): strin
   if (hook.split(anchor).length !== 2) throw new Error("UI Enhancer patch list not found");
   hook = hook.replace(anchor, anchor + patches.map((p) => `        ${JSON.stringify(p)},\n`).join(""));
   fs.writeFileSync(hookFile, hook);
+  for (const p of filePatches) {
+    const f = path.join(ext, p.file), text = fs.readFileSync(f, "utf8");
+    if (text.split(p.from).length !== 2) throw new Error(`harness file patch: anchor not found once in ${p.file}`);
+    fs.writeFileSync(f, text.replace(p.from, p.to));
+  }
   return ext;
 }
 
@@ -38,7 +63,7 @@ export async function launchWithExtension(ext: string, headless: boolean): Promi
 }
 
 /** Hosts a private lobby on the extension's sim and opens ev.io's own client on it. */
-export async function openCustomLobby(ctx: BrowserContext, code: string, map: string, initScript?: () => void): Promise<{ page: Page; worker: Worker }> {
+export async function openCustomLobby(ctx: BrowserContext, code: string, map: string, initScript?: (() => void) | string): Promise<{ page: Page; worker: Worker }> {
   const worker = ctx.serviceWorkers().find((w) => w.url().startsWith("chrome-extension:")) || (await ctx.waitForEvent("serviceworker"));
   for (let i = 0; i < 50 && !(await worker.evaluate("typeof sim !== 'undefined'")); i++) await new Promise((r) => setTimeout(r, 200));
   // sim, hostLobbyCode and ensureGameServerStarted are top-level bindings of the extension's
@@ -50,8 +75,39 @@ export async function openCustomLobby(ctx: BrowserContext, code: string, map: st
   })()`);
   const page = await ctx.newPage();
   await page.routeWebSocket(/.*/, (s) => s.close());
-  if (initScript) await page.addInitScript(initScript);
+  if (typeof initScript === "string") await page.addInitScript({ content: initScript });
+  else if (initScript) await page.addInitScript(initScript);
   await page.goto(`https://ev.io/?evioCustom=${encodeURIComponent(code)}`, { waitUntil: "domcontentloaded", timeout: 60000 });
   await page.getByText("CLICK TO PLAY", { exact: true }).waitFor({ timeout: 90000 });
   return { page, worker };
+}
+
+// ev.io's view, turned by real mouse movement under pointer lock (needs CAMERA_PATCH).
+let mouseX = 640;
+export async function yawOf(page: import("playwright").Page): Promise<number> {
+  return page.evaluate(() => {
+    const c = (globalThis as any).__evioCam;
+    const q = c.getWorldQuaternion(new c.quaternion.constructor());
+    // yaw of the camera's forward (-Z) in the XZ plane, as three's YXZ euler
+    const fx = -2 * (q.x * q.z + q.w * q.y), fz = -(1 - 2 * (q.x * q.x + q.y * q.y));
+    return Math.atan2(-fx, -fz);
+  });
+}
+/** Turns ev.io's view with mouse moves, measuring the pixels-per-radian as it goes. */
+export async function turnTo(page: import("playwright").Page, target: number) {
+  let pxPerRad = 400;
+  for (let i = 0; i < 25; i++) {
+    const yaw = await yawOf(page);
+    let d = target - yaw;
+    d = Math.atan2(Math.sin(d), Math.cos(d));
+    if (Math.abs(d) < 0.01) return;
+    const dx = Math.max(-300, Math.min(300, -d * pxPerRad));
+    // pointer lock: only relative movement counts, so the cursor position just keeps going
+    mouseX += dx;
+    await page.mouse.move(mouseX, 360, { steps: 4 });
+    await page.waitForTimeout(150);
+    const moved = Math.atan2(Math.sin((await yawOf(page)) - yaw), Math.cos((await yawOf(page)) - yaw));
+    if (Math.abs(moved) > 0.005 && Math.abs(dx) > 2) pxPerRad = Math.min(5000, Math.max(20, Math.abs(dx / moved)));
+  }
+  console.error("turn did not converge to", target);
 }

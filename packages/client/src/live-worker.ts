@@ -1,0 +1,85 @@
+// Net worker for live games: decodes the game socket's packets (copied by socket-tap.ts in the
+// page) with our own msgpack decoding and state decoder, and sends snapshots to the render worker.
+// Passive for now: it reads what the server sends ev.io's client; it sends nothing.
+//
+// Messages in:  { type: "start", port }            port to the render worker
+//               { type: "tap", event }              a TapEvent (binary data transferred)
+//               { type: "debug", bodies: boolean }  also post every decoded body to the page
+import { decode as msgpack } from "@msgpack/msgpack";
+import schema from "../../protocol/schema/1-7-1.json" with { type: "json" };
+import { StateDecoder, type Schema, type StateView } from "../../protocol/src/decode.ts";
+import { SnapshotPacker, type WorldMessage } from "../../world/src/snapshot.ts";
+import type { TapEvent } from "./socket-tap.ts";
+
+const decoder = new StateDecoder(schema as unknown as Schema);
+let port: MessagePort | null = null;
+let state: StateView = { fullGameState: {} };
+let packer = new SnapshotPacker();
+let mapUrl = "";
+let localId: string | null = null;
+let postBodies = false;
+const stats = { connections: 0, packets: 0, scansStopped: 0, notState: 0, decodeErrors: 0 };
+const pending: WorldMessage[] = [];
+
+const send = (m: WorldMessage, transfer: Transferable[] = []) => { if (port) port.postMessage(m, transfer); else pending.push(m); };
+const post = (m: unknown) => (self as unknown as Worker).postMessage(m);
+
+// ev.io's per-user info ("additional user info"): "~3`[{user, field, value}...]" replaces all of it,
+// "~2`{user, field, value}" sets one field. We keep the character skin.
+let skins: Record<string, string> = {};
+function onUserInfo(code: string, json: string) {
+  let data: unknown;
+  try { data = JSON.parse(json); } catch { return; }
+  const entries = (code === "3" ? data : [data]) as { user?: unknown; field?: unknown; value?: unknown }[];
+  if (!Array.isArray(entries)) return;
+  const next = code === "3" ? {} as Record<string, string> : { ...skins };
+  for (const e of entries) if (e && e.field === "skinUrl" && typeof e.value === "string" && e.user != null) next[String(e.user)] = e.value;
+  if (JSON.stringify(next) !== JSON.stringify(skins)) { skins = next; send({ type: "skins", skins }); }
+}
+
+function reset() {
+  state = { fullGameState: {} };
+  packer = new SnapshotPacker();
+  mapUrl = "";
+  send({ type: "roster", roster: [] });
+}
+
+function onTap(e: TapEvent) {
+  if (e.kind === "open") { stats.connections++; reset(); return; }
+  if (e.kind === "close") return;
+  if (e.kind === "text") {
+    if (e.data.startsWith("ID")) { localId = e.data.slice(2); send({ type: "local", id: localId }); }
+    else if (e.data.startsWith("~2`") || e.data.startsWith("~3`")) onUserInfo(e.data[1], e.data.slice(3));
+    return;
+  }
+  let packet: unknown;
+  try { packet = msgpack(new Uint8Array(e.data)); } catch { stats.decodeErrors++; return; }
+  // state packet: [sync, echoTick, body]
+  if (!Array.isArray(packet) || packet.length !== 3 || !Array.isArray(packet[2])) { stats.notState++; return; }
+  const body = packet[2] as unknown[];
+  const r = decoder.decode(state, body);
+  stats.packets++;
+  if (r.consumed < body.length) stats.scansStopped++;
+  state = r.state;
+  if (postBodies) post({ type: "body", body });
+  const g = state.fullGameState;
+  const url = g.roomParams?.mapUrl;
+  if (url && url !== mapUrl) { mapUrl = url; send({ type: "map", url, name: g.roomParams?.mapName ?? "" }); }
+  const { buffer, roster } = packer.pack(g);
+  if (roster) send({ type: "roster", roster });
+  send({ type: "tick", tick: buffer[0], buffer }, [buffer.buffer]);
+  if (stats.packets % 40 === 0) post({ type: "live", ...stats, localId });
+}
+
+self.onmessage = (ev: MessageEvent) => {
+  const m = ev.data;
+  if (m.type === "start") { port = m.port; for (const p of pending.splice(0)) port!.postMessage(p); }
+  else if (m.type === "tap") onTap(m.event as TapEvent);
+  else if (m.type === "debug") postBodies = !!m.bodies;
+  else if (m.type === "stats") post({ type: "live", ...stats, localId });
+  else if (m.type === "players") {
+    // harness: where everyone is, as decoded by us
+    const players = state.fullGameState.players ?? {};
+    post({ type: "players", list: Object.entries(players).map(([id, p]: [string, any]) => ({ id, name: p?.name, x: p?.position?.x, y: p?.position?.y, z: p?.position?.z, health: p?.health, local: id === localId })) });
+  }
+};

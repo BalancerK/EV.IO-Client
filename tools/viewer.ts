@@ -30,20 +30,29 @@ const options: esbuild.BuildOptions = {
     "main": path.join(root, "apps/viewer/main.ts"),
     "render-worker": path.join(root, "packages/render/src/worker.ts"),
     "replay-worker": path.join(root, "packages/client/src/replay-worker.ts"),
+    "live-worker": path.join(root, "packages/client/src/live-worker.ts"),
   },
   outdir: out, bundle: true, format: "esm", target: "es2022", sourcemap: true, minify: false,
   plugins: [threeWebGPU], logLevel: "info",
+};
+
+// The in-page client (apps/overlay): one classic script, injected into ev.io's page before ev.io runs.
+const overlay: esbuild.BuildOptions = {
+  entryPoints: { "overlay": path.join(root, "apps/overlay/main.ts") },
+  outdir: out, bundle: true, format: "iife", target: "es2022", sourcemap: false, minify: false, logLevel: "info",
 };
 
 fs.mkdirSync(out, { recursive: true });
 fs.copyFileSync(path.join(root, "apps/viewer/index.html"), path.join(out, "index.html"));
 
 if (process.argv.includes("--build")) {
-  await esbuild.build(options);
+  await Promise.all([esbuild.build(options), esbuild.build(overlay)]);
   process.exit(0);
 }
 const ctx = await esbuild.context(options);
 await ctx.watch();
+const overlayCtx = await esbuild.context(overlay);
+await overlayCtx.watch();
 
 const types: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".map": "application/json", ".json": "application/json" };
 const MODEL = /^\/(sites\/default\/files|dist\/[\w.-]+\/public\/data)\/[^?#]+\.(evmap|evskin|evanim|evobj)$/;
@@ -69,6 +78,12 @@ async function evAsset(p: string): Promise<Buffer> {
 
 http.createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://x");
+  // ev.io's page loads the overlay's workers from here (dev only)
+  if (req.headers.origin === "https://ev.io") {
+    res.setHeader("access-control-allow-origin", "https://ev.io");
+    res.setHeader("access-control-allow-private-network", "true");
+  }
+  if (req.method === "OPTIONS") { res.writeHead(204); res.end(); return; }
   try {
     if (url.pathname === "/fixture.json") {
       res.writeHead(200, { "content-type": "application/json" });

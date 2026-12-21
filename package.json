@@ -13,7 +13,8 @@
     "viewer:build": "node tools/viewer.ts --build",
     "compare:readers": "node tools/compare-readers.ts",
     "parity": "node tools/parity-shot.ts",
-    "record": "node tools/record-match.ts"
+    "record": "node tools/record-match.ts",
+    "live": "node tools/viewer.ts --build && node tools/live-check.ts"
   },
   "devDependencies": {
     "@msgpack/msgpack": "^3.1.3",

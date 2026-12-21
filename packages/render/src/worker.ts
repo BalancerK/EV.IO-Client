@@ -44,6 +44,9 @@ let roster: RosterEntry[] = [];
 const characters = new Map<number, CharacterInstance>();
 const templates = new Map<string, Promise<CharacterTemplate | null>>();
 let loadedMap = "";
+let mapObjects: THREE.Object3D[] = [];
+let localId: string | null = null;
+let followLocal = true;
 
 // camera
 let mode: "follow" | "first" | "free" = "follow";
@@ -75,11 +78,15 @@ async function loadMap(url: string, name: string) {
   const built = await buildMapScene(map, { shadows, maxShadowMapSize: maxTex });
   shading = built.shading;
   const t3 = performance.now();
+  // the previous map, if any (map change in a running game)
+  for (const o of mapObjects) o.removeFromParent();
+  mapObjects = [built.model, ...built.lights];
+  sky = null;
   scene.add(built.model);
-  for (const l of built.lights) { scene.add(l); if ((l as THREE.DirectionalLight).target) scene.add((l as THREE.DirectionalLight).target); }
+  for (const l of built.lights) { scene.add(l); const t = (l as THREE.DirectionalLight).target; if (t) { scene.add(t); mapObjects.push(t); } }
   scene.fogNode = built.fogNode;
   scene.background = built.background;
-  if (built.sky) { sky = built.sky; scene.add(sky); }
+  if (built.sky) { sky = built.sky; scene.add(sky); mapObjects.push(sky); }
   camera.far = built.far; camera.near = built.near; camera.updateProjectionMatrix();
   const s = map.playerSpawns[0]?.position;
   if (s) freePos.set(-s.x, s.y + 10, s.z);
@@ -97,25 +104,35 @@ function template(skinPath: string): Promise<CharacterTemplate | null> {
   }
   return t;
 }
-const pending = new Set<number>();
-function ensureCharacter(slot: number, zombie: boolean) {
-  if (characters.has(slot) || pending.has(slot)) return;
-  pending.add(slot);
-  template(zombie ? ZOMBIE_SKIN : DEFAULT_SKIN).then((t) => {
+// ev.io: zombies wear the zombie skin; everyone else the skin from their user info, default_2 if none.
+let skins: Record<string, string> = {};
+const skinOf = (id: string, zombie: boolean) => (zombie ? ZOMBIE_SKIN : skins[id] ? pathOf(skins[id]) : DEFAULT_SKIN);
+const characterSkin = new Map<number, string>();
+const pending = new Map<number, string>();
+function ensureCharacter(slot: number, id: string, zombie: boolean) {
+  const skin = skinOf(id, zombie);
+  if (characterSkin.get(slot) === skin || pending.get(slot) === skin) return;
+  pending.set(slot, skin);
+  template(skin).then((t) => t ?? template(DEFAULT_SKIN)).then((t) => {
+    if (pending.get(slot) !== skin) return; // asked for another skin meanwhile
     pending.delete(slot);
-    if (!t || characters.has(slot)) return;
+    if (!t) return;
+    characters.get(slot)?.dispose();
     const c = new CharacterInstance(t, zombie);
     characters.set(slot, c);
+    characterSkin.set(slot, skin);
     scene.add(c.object);
   });
 }
 
 function onWorld(m: WorldMessage) {
-  if (m.type === "map") loadMap(mapOverride || m.url, mapOverride ? pathOf(mapOverride) : m.name).catch((e) => { status = "map failed: " + e; });
+  if (m.type === "local") localId = m.id;
+  else if (m.type === "skins") skins = m.skins;
+  else if (m.type === "map") loadMap(mapOverride || m.url, mapOverride ? pathOf(mapOverride) : m.name).catch((e) => { status = "map failed: " + e; });
   else if (m.type === "roster") {
     roster = m.roster;
     const slots = new Set(roster.map((r) => r.slot));
-    for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); characters.delete(slot); }
+    for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); characters.delete(slot); characterSkin.delete(slot); }
   } else if (m.type === "tick") { prev = cur; cur = m.buffer; curAt = performance.now(); }
 }
 
@@ -152,7 +169,8 @@ function render() {
   const t = Math.min((now - curAt) / GAME.TICK_LENGTH_MILLIS, 1);
   const tick = cur ? cur[0] : 0, timeScale = cur ? cur[1] || 1 : 1;
   const f = tick + t;
-  const followed = roster.length ? roster[((followIndex % roster.length) + roster.length) % roster.length] : undefined;
+  const local = followLocal && localId !== null ? roster.find((r) => r.id === localId) : undefined;
+  const followed = local ?? (roster.length ? roster[((followIndex % roster.length) + roster.length) % roster.length] : undefined);
   let eye: PlayerFrame | null = null;
 
   for (const r of roster) {
@@ -161,9 +179,10 @@ function render() {
     const c = characters.get(r.slot);
     if (!p || !alive || !drawPlayers) { if (c) c.object.visible = false; continue; }
     if (r === followed) eye = { ...p };
-    ensureCharacter(r.slot, p.zombie);
+    ensureCharacter(r.slot, r.id, p.zombie);
     if (!c) continue;
-    c.object.visible = !(mode === "first" && r === followed);
+    // first person, or ev.io's own camera (a fixed pose): the eye's own body is not drawn
+    c.object.visible = !((mode === "first" || (fixedPose && r === local)) && r === followed);
     c.update(p, f, dt, timeScale);
   }
 
@@ -230,7 +249,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
   else if (m.type === "resize") resize(m.width, m.height, m.dpr);
   else if (m.type === "camera") {
     if (m.mode) { mode = m.mode; orbitYaw = 0; orbitPitch = mode === "free" ? -0.3 : 0; zoom = 1; }
-    if (m.next) followIndex += m.next;
+    if (m.next) { followIndex += m.next; followLocal = false; }
     if (m.pose !== undefined) { fixedPose = m.pose; if (!m.pose) { camera.fov = GAME.DEFAULT_FOV; camera.updateProjectionMatrix(); } }
     if (m.players !== undefined) drawPlayers = m.players;
     if (m.dx || m.dy) { orbitYaw -= (m.dx ?? 0) * 0.004; orbitPitch = Math.max(-1.5, Math.min(1.5, orbitPitch - (m.dy ?? 0) * 0.004)); }

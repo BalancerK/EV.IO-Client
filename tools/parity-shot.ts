@@ -10,19 +10,14 @@
 import fs from "node:fs";
 import { compare, load } from "./image-diff.ts";
 import path from "node:path";
-import { enhancer, launchWithExtension, makeHarnessExtension, openCustomLobby, root } from "./harness.ts";
+import { CAMERA_PATCH, enhancer, launchWithExtension, makeHarnessExtension, openCustomLobby, root, turnTo, yawOf } from "./harness.ts";
 
 const map = process.env.EVIO_MAP || "Winter-Evasion";
 const turns = Number(process.env.EVIO_TURNS || 4);
-let mouseX = 640;
 const outDir = path.join(root, "work/shots");
 fs.mkdirSync(outDir, { recursive: true });
 
-const ext = makeHarnessExtension("harness-ext-parity", [{
-  name: "EV.IO-Client harness: expose the game camera",
-  from: "this._camera=i,this._audioPlayer=new Mb.AudioPlayer(i,this._clientId)",
-  to: "this._camera=i,globalThis.__evioCam=i,globalThis.__evioGame=this,this._audioPlayer=new Mb.AudioPlayer(i,this._clientId)",
-}]);
+const ext = makeHarnessExtension("harness-ext-parity", [CAMERA_PATCH]);
 const { ctx, profile } = await launchWithExtension(ext, false);
 const poses: any[] = [];
 try {
@@ -73,32 +68,4 @@ function mapPath(title: string): string {
   const file = (list.included ?? []).find((i: any) => ids.has(i.id) && /\.evmap$/.test(i.attributes?.uri?.url ?? ""));
   if (!file) throw new Error("map not found in the map list: " + title);
   return file.attributes.uri.url;
-}
-
-async function yawOf(page: import("playwright").Page): Promise<number> {
-  return page.evaluate(() => {
-    const c = (globalThis as any).__evioCam;
-    const q = c.getWorldQuaternion(new c.quaternion.constructor());
-    // yaw of the camera's forward (-Z) in the XZ plane, as three's YXZ euler
-    const fx = -2 * (q.x * q.z + q.w * q.y), fz = -(1 - 2 * (q.x * q.x + q.y * q.y));
-    return Math.atan2(-fx, -fz);
-  });
-}
-/** Turns ev.io's view with mouse moves, measuring the pixels-per-radian as it goes. */
-async function turnTo(page: import("playwright").Page, target: number) {
-  let pxPerRad = 400;
-  for (let i = 0; i < 25; i++) {
-    const yaw = await yawOf(page);
-    let d = target - yaw;
-    d = Math.atan2(Math.sin(d), Math.cos(d));
-    if (Math.abs(d) < 0.01) return;
-    const dx = Math.max(-300, Math.min(300, -d * pxPerRad));
-    // pointer lock: only relative movement counts, so the cursor position just keeps going
-    mouseX += dx;
-    await page.mouse.move(mouseX, 360, { steps: 4 });
-    await page.waitForTimeout(150);
-    const moved = Math.atan2(Math.sin((await yawOf(page)) - yaw), Math.cos((await yawOf(page)) - yaw));
-    if (Math.abs(moved) > 0.005 && Math.abs(dx) > 2) pxPerRad = Math.min(5000, Math.max(20, Math.abs(dx / moved)));
-  }
-  console.error("turn did not converge to", target);
 }
