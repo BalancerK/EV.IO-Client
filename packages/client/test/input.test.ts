@@ -1,0 +1,49 @@
+// Keyboard and mouse -> ev.io's input actions, as ev.io's InputReader samples them.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DEFAULT_KEYS, InputReader, readInputConfig } from "../src/input.ts";
+
+test("ev.io's stored settings are read with its shortened names; lost actions keep their default key", () => {
+  assert.deepEqual(readInputConfig(null).keyCodeToActionMap, DEFAULT_KEYS);
+  // W rebound to I (73); action 1 (S, 83) missing from the stored map
+  const map: Record<string, string> = {};
+  for (const [k, a] of Object.entries(DEFAULT_KEYS)) if (a !== 1) map[k === "87" ? "73" : k] = String(a);
+  const stored = JSON.stringify({ inputs: { Q103: map, QNR: { x: 0.3, y: 0.2 }, QUZ: { x: 0.04, y: 0.04 }, Q13Q: true, sensitivityByWpnId: {} } });
+  const c = readInputConfig(stored);
+  assert.equal(c.keyCodeToActionMap["73"], 0);
+  assert.equal(c.keyCodeToActionMap["87"], undefined);
+  assert.equal(c.keyCodeToActionMap["83"], 1);
+  assert.deepEqual(c.sensitivity, { x: 0.3, y: 0.2 });
+  assert.equal(c.invertY, true);
+  assert.deepEqual(readInputConfig("{not json").sensitivity, { x: 0.1, y: 0.1 });
+});
+
+test("a sample: held, presses and releases since the last one, look = -movement / 60 * sensitivity", () => {
+  const r = new InputReader(readInputConfig(null));
+  assert.equal(r.down(87), true);
+  assert.equal(r.down(-1), true); // left mouse: fire (5)
+  assert.equal(r.down(999), false);
+  r.move(60, -30);
+  let s = r.sample();
+  assert.deepEqual(s.held.sort(), [0, 5]);
+  assert.deepEqual(s.pressed.sort(), [0, 5]);
+  assert.ok(Math.abs(s.look[0] - -0.1) < 1e-12 && Math.abs(s.look[1] - 0.05) < 1e-12);
+  r.down(87); // key repeat: no second press
+  r.up(-1);
+  s = r.sample();
+  assert.deepEqual(s.pressed, []);
+  assert.deepEqual(s.released, [5]);
+  assert.deepEqual(s.look, [0, 0]);
+});
+
+test("ADS sensitivity while aiming; a jump over 100 px against the last direction is dropped", () => {
+  const r = new InputReader(readInputConfig(null));
+  r.down(-3); // right mouse: aim (6)
+  r.move(60, 0);
+  assert.ok(Math.abs(r.sample().look[0] - -0.05) < 1e-12);
+  r.move(-150, 0); // the opposite way, too far: ev.io drops it
+  assert.deepEqual(r.sample().look, [0, 0]);
+  r.wheel(-1);
+  const s = r.sample();
+  assert.deepEqual([s.pressed, s.released], [[10], [10]]);
+});

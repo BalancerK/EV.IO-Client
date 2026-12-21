@@ -46,7 +46,12 @@ export interface ProfilesMessage { type: "profiles"; profiles: Record<string, Re
 export interface WeaponsMessage { type: "weapons"; weapons: import("./weapons.ts").WeaponTable }
 /** The weapon spawns' state, by map spawn index, and the game mode; sent when it changes. */
 export interface SpawnsMessage { type: "spawns"; spawns: Record<number, import("./weapons.ts").SpawnState>; gameModeId: string }
-export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | WeaponsMessage | SpawnsMessage;
+/**
+ * The predicted local player during a takeover (M3), for the first-person camera: drawn at
+ * lerp(prev, cur, (now - at) / period), times in ms since the epoch (performance.timeOrigin + now).
+ */
+export interface PoseMessage { type: "pose"; prev: [number, number, number]; cur: [number, number, number]; at: number; period: number; yaw: number; pitch: number; crouching: boolean }
+export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | WeaponsMessage | SpawnsMessage | PoseMessage;
 
 /** Packs ev.io's fullGameState.players into a snapshot. Slots are kept per id across calls. */
 export class SnapshotPacker {

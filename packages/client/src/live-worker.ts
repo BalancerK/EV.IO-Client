@@ -1,16 +1,25 @@
 // Net worker for live games: decodes the game socket's packets (copied by socket-tap.ts in the
 // page) with our own msgpack decoding and state decoder, and sends snapshots to the render worker.
-// Passive for now: it reads what the server sends ev.io's client; it sends nothing.
+// During a takeover (M3) it also plays: see takeover.ts.
 //
 // Messages in:  { type: "start", port }            port to the render worker
 //               { type: "tap", event }              a TapEvent (binary data transferred)
 //               { type: "debug", bodies: boolean }  also post every decoded body to the page
+//               { type: "physics", sources }        the movement code's source files (takeover)
+//               { type: "takeover", on }            start / stop playing instead of ev.io
+//               { type: "input", sample }           one drawn frame's input (InputSample)
+// Messages out: { type: "out", packet }            an input packet to send on the game socket
+//               { type: "takeover", started, stats }
 import { decode as msgpack } from "@msgpack/msgpack";
 import schema from "../../protocol/schema/1-7-1.json" with { type: "json" };
 import { StateDecoder, type Schema, type StateView } from "../../protocol/src/decode.ts";
 import { SnapshotPacker, type WorldMessage } from "../../world/src/snapshot.ts";
 import { parseWeaponList, weaponListOf } from "../../world/src/weapons.ts";
 import type { TapEvent } from "./socket-tap.ts";
+import names from "../../physics/names/1-7-1.json" with { type: "json" };
+import { Takeover } from "./takeover.ts";
+
+const takeover = new Takeover(names.names);
 
 const decoder = new StateDecoder(schema as unknown as Schema);
 let port: MessagePort | null = null;
@@ -49,7 +58,7 @@ function onEventReply(json: string) {
   let reply: unknown;
   try { reply = JSON.parse(json); } catch { return; }
   const list = weaponListOf(reply);
-  if (list) send({ type: "weapons", weapons: parseWeaponList(list) });
+  if (list) { send({ type: "weapons", weapons: parseWeaponList(list) }); takeover.setWeapons(list); }
 }
 
 function reset() {
@@ -61,7 +70,8 @@ function reset() {
 
 function onTap(e: TapEvent) {
   if (e.kind === "open") { stats.connections++; reset(); return; }
-  if (e.kind === "close") return;
+  if (e.kind === "close") { if (takeover.active) { takeover.stop(); post({ type: "takeover", started: false, stats: takeover.stats }); } return; }
+  if (e.kind === "sent") { takeover.onEvioSent(e.data); return; }
   if (e.kind === "text") {
     if (e.data.startsWith("ID")) { localId = e.data.slice(2); send({ type: "local", id: localId }); }
     else if (e.data.startsWith("~2`") || e.data.startsWith("~3`")) onUserInfo(e.data[1], e.data.slice(3));
@@ -80,13 +90,14 @@ function onTap(e: TapEvent) {
   if (postBodies) post({ type: "body", body });
   const g = state.fullGameState;
   const url = g.roomParams?.mapUrl;
-  if (url && url !== mapUrl) { mapUrl = url; send({ type: "map", url, name: g.roomParams?.mapName ?? "" }); }
+  if (url && url !== mapUrl) { mapUrl = url; send({ type: "map", url, name: g.roomParams?.mapName ?? "" }); takeover.setMap(new URL(url, self.location.origin).href).catch((err) => post({ type: "error", message: "collision world: " + err })); }
+  takeover.onState(state, typeof packet[1] === "number" ? packet[1] : -1, typeof packet[0] === "number" ? packet[0] : 0, localId);
   const { buffer, roster } = packer.pack(g);
   if (roster) send({ type: "roster", roster });
   const spawns = packer.spawns(g);
   if (spawns) send(spawns);
   send({ type: "tick", tick: buffer[0], buffer, sync: typeof packet[0] === "number" ? packet[0] : 0 }, [buffer.buffer]);
-  if (stats.packets % 40 === 0) post({ type: "live", ...stats, localId });
+  if (stats.packets % 40 === 0) post({ type: "live", ...stats, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState });
 }
 
 self.onmessage = (ev: MessageEvent) => {
@@ -94,6 +105,18 @@ self.onmessage = (ev: MessageEvent) => {
   if (m.type === "start") { port = m.port; for (const p of pending.splice(0)) port!.postMessage(p); }
   else if (m.type === "tap") onTap(m.event as TapEvent);
   else if (m.type === "debug") postBodies = !!m.bodies;
+  else if (m.type === "physics") takeover.setPhysics(m.sources).then(() => post({ type: "takeover", started: takeover.active, stats: takeover.stats }), (err) => post({ type: "error", message: "movement code: " + err }));
+  else if (m.type === "takeover") {
+    if (m.on) takeover.start(state, localId); else takeover.stop();
+    post({ type: "takeover", started: takeover.active, stats: takeover.stats });
+  } else if (m.type === "input") {
+    const r = takeover.frame(m.sample);
+    if (r) {
+      for (const packet of r.packets) post({ type: "out", packet });
+      if (r.pose) send(r.pose);
+      if (r.packets.length && takeover.stats.packetsSent % 10 === 0) post({ type: "takeover", started: true, stats: takeover.stats });
+    }
+  }
   else if (m.type === "stats") post({ type: "live", ...stats, localId });
   else if (m.type === "players") {
     // harness: where everyone is, as decoded by us

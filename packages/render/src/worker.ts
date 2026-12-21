@@ -2,7 +2,7 @@
 // the net worker sends through a MessagePort. Main thread only forwards input and size.
 import * as THREE from "three/webgpu";
 import { readAnimationFile, readMapFile, readObjectModel, readSkinnedModel, type MapFile } from "../../assets/src/evformat.ts";
-import { F, HEADER, P, PLAYER_STRIDE, RF, type RosterEntry, type WorldMessage } from "../../world/src/snapshot.ts";
+import { F, HEADER, P, PLAYER_STRIDE, RF, type PoseMessage, type RosterEntry, type WorldMessage } from "../../world/src/snapshot.ts";
 import { BAR_MIN_DISTANCE, tagHeight, tagLook, tagScale, wantsTag, type TagRoom } from "../../world/src/name-tags.ts";
 import { NameTags } from "./name-tags.ts";
 import { RawCache } from "../../assets/src/raw-cache.ts";
@@ -176,6 +176,8 @@ let followLocal = true;
 // camera
 let mode: "follow" | "first" | "free" = "follow";
 let fixedPose: CameraPose | null = null;
+// takeover (M3): the predicted local player, from the net worker; used while it keeps coming
+let livePose: PoseMessage | null = null, livePoseAt = 0;
 let drawPlayers = true;
 let drawWeapons = true;
 let followIndex = 0;
@@ -412,6 +414,7 @@ function ensureCharacter(slot: number, id: string, zombie: boolean) {
 
 function onWorld(m: WorldMessage) {
   if (m.type === "local") localId = m.id;
+  if (m.type === "pose") { livePose = m; livePoseAt = performance.timeOrigin + performance.now(); return; }
   else if (m.type === "profiles") profiles = m.profiles;
   else if (m.type === "weapons") { weapons = m.weapons; pickups?.refresh(weapons); }
   else if (m.type === "spawns") pickups?.setSpawns(m.spawns, m.gameModeId, weapons);
@@ -538,6 +541,11 @@ function render() {
     camera.position.set(...fixedPose.position);
     camera.quaternion.set(...fixedPose.quaternion);
     if (camera.fov !== fixedPose.fov) { camera.fov = fixedPose.fov; camera.updateProjectionMatrix(); }
+  } else if (mode === "first" && livePose && followed === local && performance.timeOrigin + performance.now() - livePoseAt < 250) {
+    // our own prediction, drawn one tick behind as ev.io draws it: lerp(previous tick, last tick)
+    const lp = livePose, k = Math.min(1, Math.max(0, (performance.timeOrigin + performance.now() - lp.at) / lp.period));
+    camera.position.set(lp.prev[0] + (lp.cur[0] - lp.prev[0]) * k, lp.prev[1] + (lp.cur[1] - lp.prev[1]) * k + (lp.crouching ? GAME.PLAYER_HEIGHT_DUCKED_CAMERA : GAME.PLAYER_HEIGHT_CAMERA), lp.prev[2] + (lp.cur[2] - lp.prev[2]) * k);
+    camera.rotation.set(lp.pitch, lp.yaw, 0);
   } else if (mode === "free" || !eye) {
     camera.position.copy(freePos);
     camera.rotation.set(orbitPitch, orbitYaw, 0);
@@ -660,7 +668,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
       const c = characters.get(r.slot);
       if (c) players[r.id] = { pos: c.object.position.toArray().map((v) => +v.toFixed(3)), visible: c.object.visible };
     }
-    post({ type: "probe", players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] } } as any);
+    post({ type: "probe", players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] }, camera: { position: camera.position.toArray().map((v) => +v.toFixed(3)), rotation: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)], mode, live: !!livePose } } as any);
   }
   else if (m.type === "camera") {
     if (m.mode) { mode = m.mode; orbitYaw = 0; orbitPitch = mode === "free" ? -0.3 : 0; zoom = 1; }

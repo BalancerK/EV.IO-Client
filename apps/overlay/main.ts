@@ -1,6 +1,8 @@
 // In-page client (ev.io's page, main world). Runs before ev.io's code: installs the socket tap at
 // once, then starts the net and render workers and shows our drawing of the live game beside ev.io's.
 //   F9: picture-in-picture -> full (over ev.io's canvas, input still goes to ev.io) -> hidden
+//   F8: takeover (M3): our client plays (full screen, first person, our input and prediction) while
+//       ev.io's game sleeps; F8 or F9 again, or any error, gives the game back to ev.io
 //
 // Configuration (set before this script): globalThis.__EVIO_CLIENT__ = {
 //   workers:      { "live-worker.js": source, "render-worker.js": source }: the workers' code itself
@@ -9,21 +11,28 @@
 //                 permission to reach the local network)
 //   mirrorCamera: draw from ev.io's camera (needs a harness that exposes it as __evioCam)
 //   debugBodies:  keep every decoded state body in __evioClientBodies (decoder checks)
-//   mode:         "pip" | "full" | "off" }
+//   mode:         "pip" | "full" | "off"
+//   physicsBase:  where the movement code is (the UI Enhancer's sim/: physics_extracted.js and the
+//                 three.js build it imports); without it there is no takeover
+//   takeover:     take over as soon as it can (harness) }
 // Later the UI Enhancer 4.0 loads this from its own files instead of codeBase.
 import { installSocketTap, type TapEvent } from "../../packages/client/src/socket-tap.ts";
+import { InputReader, readInputConfig } from "../../packages/client/src/input.ts";
+import { installFrameThrottle } from "../../packages/client/src/frame-throttle.ts";
 import type { RenderIn, RenderStats } from "../../packages/render/src/worker.ts";
 
 type Mode = "pip" | "full" | "off";
 const g = globalThis as any;
-const config = { codeBase: "http://127.0.0.1:5178/", mirrorCamera: false, debugBodies: false, mode: "pip" as Mode, ...(g.__EVIO_CLIENT__ ?? {}) };
+const config = { codeBase: "http://127.0.0.1:5178/", mirrorCamera: false, debugBodies: false, mode: "pip" as Mode, physicsBase: "", takeover: false, ...(g.__EVIO_CLIENT__ ?? {}) };
 
 let net: Worker | null = null;
 // the UI Enhancer's asset cache setting (its Lobbies panel toggle)
 const rawCacheOn = () => { try { return localStorage.getItem("evioAssetCache") !== "0"; } catch { return true; } };
 const early: TapEvent[] = [];
-const forward = (e: TapEvent) => net!.postMessage({ type: "tap", event: e }, e.kind === "binary" ? [e.data] : []);
-installSocketTap((e) => (net ? forward(e) : early.push(e)));
+const forward = (e: TapEvent) => net!.postMessage({ type: "tap", event: e }, e.kind === "binary" || e.kind === "sent" ? [e.data] : []);
+const gate = installSocketTap((e) => (net ? forward(e) : early.push(e)));
+const frames = installFrameThrottle();
+const raf = frames.native;
 
 const bodies: unknown[] = (g.__evioClientBodies = []);
 let renderStats: RenderStats | null = null, liveStats: any = null;
@@ -45,7 +54,10 @@ async function start() {
   net.onmessage = (ev) => {
     if (ev.data.type === "body") bodies.push(ev.data.body);
     else if (ev.data.type === "players") { playersReply?.(ev.data.list); playersReply = null; }
-    else if (ev.data.type === "live") liveStats = ev.data;
+      else if (ev.data.type === "live") liveStats = ev.data;
+    else if (ev.data.type === "out") { if (gate.on && !gate.sendOwn(ev.data.packet)) giveBack("the game socket is closed"); }
+    else if (ev.data.type === "takeover") onTakeover(ev.data);
+    else if (ev.data.type === "error") { g.__evioClientError = ev.data.message; if (gate.on) giveBack(ev.data.message); }
   };
 
   const canvas = document.createElement("canvas");
@@ -67,7 +79,73 @@ async function start() {
     Object.assign(label.style, { display: mode === "off" ? "none" : "block", right: full ? "auto" : "12px", left: full ? "8px" : "auto", top: full ? "8px" : "auto", bottom: full ? "auto" : `calc(36vw * 9 / 16 + 16px)` });
   };
   layout();
-  addEventListener("keydown", (e) => { if (e.code === "F9") { mode = mode === "pip" ? "full" : mode === "full" ? "off" : "pip"; layout(); } }, true);
+  addEventListener("keydown", (e) => {
+    if (e.code === "F9") { if (gate.on) giveBack("F9"); else { mode = mode === "pip" ? "full" : mode === "full" ? "off" : "pip"; layout(); } }
+    if (e.code === "F8" && !e.repeat) { if (gate.on) giveBack("F8"); else askTakeover(); }
+  }, true);
+
+  // ---- takeover (M3) ----
+  let takeoverStats: any = null, takeoverNote = "", wantTakeover = false, modeBefore: Mode = mode;
+  const reader = new InputReader(readInputConfig(null));
+  const physics = config.physicsBase
+    ? Promise.all(["three.core.min.js", "three.module.min.js", "physics_extracted.js"].map(async (f) => [f, await (await fetch(config.physicsBase + f)).text()] as const))
+      .then((files) => net!.postMessage({ type: "physics", sources: Object.fromEntries(files) }))
+      .catch((err) => { takeoverNote = "no movement code: " + err; })
+    : null;
+  if (!physics) takeoverNote = "no movement code (physicsBase)";
+  function askTakeover() {
+    if (!physics) return;
+    wantTakeover = true;
+    try { reader.config = readInputConfig(localStorage.getItem("ev_settings_k")); } catch { /* storage blocked: defaults */ }
+    net!.postMessage({ type: "takeover", on: true });
+  }
+  function onTakeover(m: { started: boolean; stats: any }) {
+    takeoverStats = m.stats;
+    if (m.started && !gate.on) {
+      // asleep from here: ev.io's input is not sent, and it draws a few frames a second
+      gate.on = true; frames.asleep = true; wantTakeover = false; takeoverNote = "";
+      modeBefore = mode; mode = "full"; layout();
+      canvas.style.pointerEvents = "auto";
+      send({ type: "camera", mode: "first", pose: null });
+      if (document.pointerLockElement) document.exitPointerLock();
+      canvas.requestPointerLock?.()?.catch?.(() => {});
+      raf(sample);
+    } else if (!m.started && gate.on) giveBack("the game socket closed");
+    else if (!m.started && wantTakeover && m.stats?.ready !== "ready") takeoverNote = "takeover waits: " + m.stats?.ready;
+  }
+  function giveBack(why: string) {
+    if (!gate.on) return;
+    gate.on = false; frames.asleep = false;
+    net!.postMessage({ type: "takeover", on: false });
+    reader.releaseAll();
+    takeoverNote = "given back to ev.io (" + why + ")";
+    canvas.style.pointerEvents = "none";
+    if (document.pointerLockElement === canvas) document.exitPointerLock();
+    mode = modeBefore; layout();
+    send({ type: "camera", mode: "follow" });
+  }
+  // one input sample per drawn frame, as ev.io samples
+  const sample = () => {
+    if (!gate.on) return;
+    net!.postMessage({ type: "input", sample: reader.sample() });
+    raf(sample);
+  };
+  // our input: ev.io hears none of it while it sleeps (these run first: installed before ev.io's)
+  const own = (e: Event) => { if (gate.on && e.isTrusted) e.stopImmediatePropagation(); return gate.on; };
+  addEventListener("keydown", (e) => { if (e.code === "F8" || e.code === "F9" || !own(e)) return; if (e.keyCode !== 27 && reader.down(e.keyCode)) e.preventDefault(); }, true);
+  addEventListener("keyup", (e) => { if (own(e)) reader.up(e.keyCode); }, true);
+  addEventListener("mousedown", (e) => {
+    if (!own(e)) return;
+    if (document.pointerLockElement !== canvas) { canvas.requestPointerLock?.()?.catch?.(() => {}); return; }
+    reader.down(-1 - e.button);
+  }, true);
+  addEventListener("mouseup", (e) => { if (own(e)) reader.up(-1 - e.button); }, true);
+  addEventListener("mousemove", (e) => { if (own(e) && document.pointerLockElement === canvas) reader.move(e.movementX, e.movementY); }, true);
+  addEventListener("wheel", (e) => { if (own(e)) reader.wheel(e.deltaY); }, { capture: true, passive: true });
+  addEventListener("blur", () => reader.releaseAll());
+  if (config.takeover) {
+    const auto = setInterval(() => { if (gate.on) clearInterval(auto); else if (liveStats?.localId) askTakeover(); }, 1000);
+  }
 
   const send = (m: RenderIn, t: Transferable[] = []) => render.postMessage(m, t);
   const size = () => ({ width: Math.max(1, canvas.clientWidth), height: Math.max(1, canvas.clientHeight), dpr: Math.min(devicePixelRatio, 2) });
@@ -76,11 +154,12 @@ async function start() {
   new ResizeObserver(() => send({ type: "resize", ...size() })).observe(canvas);
   render.onmessage = (ev) => {
     if (ev.data.type === "stats") renderStats = ev.data;
-    if (ev.data.type === "error") g.__evioClientError = ev.data.message;
+    if (ev.data.type === "error") { g.__evioClientError = ev.data.message; if (gate.on) giveBack(ev.data.message); }
     if (ev.data.type === "probe") { probeReply?.(ev.data); probeReply = null; return; }
     const s = renderStats, l = liveStats;
     label.textContent = `EV.IO Client · ${s ? `${s.backend} ${s.fps} fps ${s.frameMs} ms · ${s.map || "no map"} · ${s.players} players · ${s.status}` : "starting"}` +
-      (l ? `\nlive: ${l.packets} packets · scans stopped ${l.scansStopped} · you ${l.localId ?? "?"}` : "\nlive: waiting for the game socket") + "   [F9]";
+      (l ? `\nlive: ${l.packets} packets · scans stopped ${l.scansStopped} · you ${l.localId ?? "?"}` : "\nlive: waiting for the game socket") + "   [F9]" +
+      (gate.on && takeoverStats ? `\nplaying: tick ${takeoverStats.localTick} · ${takeoverStats.predicted} predicted · ${takeoverStats.corrections}/${takeoverStats.checked} corrected · max ${takeoverStats.maxError} m   [F8 give back]` : `\n${takeoverNote || "F8: play with this client"}`);
   };
 
   if (config.mirrorCamera) {
@@ -92,9 +171,9 @@ async function start() {
         const p = c.getWorldPosition(new c.position.constructor()), q = c.getWorldQuaternion(new c.quaternion.constructor());
         send({ type: "camera", pose: { position: [p.x, p.y, p.z], quaternion: [q.x, q.y, q.z, q.w], fov: c.fov } });
       }
-      requestAnimationFrame(tick);
+      raf(tick);
     };
-    requestAnimationFrame(tick);
+    raf(tick);
   }
   g.__evioClient = {
     get stats() { return { render: renderStats, live: liveStats }; },
@@ -102,6 +181,8 @@ async function start() {
     players: () => new Promise((r) => { playersReply = r; net!.postMessage({ type: "players" }); }),
     camera(m: Omit<Extract<RenderIn, { type: "camera" }>, "type">) { send({ type: "camera", ...m }); },
     probe: () => new Promise((r) => { probeReply = r; send({ type: "probe" }); }),
+    takeover(on: boolean) { if (on) askTakeover(); else giveBack("asked"); },
+    get takeoverState() { return { on: gate.on, note: takeoverNote, stats: takeoverStats }; },
   };
 }
 

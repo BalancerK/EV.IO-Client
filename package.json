@@ -18,6 +18,7 @@
     "record": "node tools/record-match.ts",
     "live": "node tools/viewer.ts --build && node tools/live-check.ts",
     "predict": "node tools/predict-check.ts",
+    "takeover": "node tools/takeover-check.ts",
     "extract:physics-names": "node tools/extract-physics-names.ts"
   },
   "devDependencies": {

@@ -1,0 +1,169 @@
+// Takeover check (M3 step 3.2): our client plays a harness custom lobby itself. ev.io's client joins,
+// then sleeps; our overlay reads real keys and mouse (Playwright's, trusted events), predicts with
+// ev.io's movement code (loaded at runtime from the extension copy's sim/) and sends the input. It
+// reports how often the server disagreed with the prediction, then gives the game back (F8) and
+// checks that ev.io's client plays again.
+//
+//   EVIO_BROWSER=".../msedge.exe" node tools/takeover-check.ts
+//   EVIO_MAP (Winter-Evasion)  EVIO_BOTS (2)  EVIO_SECONDS (40)
+//   EVIO_BASELINE=1: no takeover: ev.io's own client plays the same route, and its corrections are
+//   counted from its console ("Prediction diverged ..."), for comparison
+//   EVIO_BUFFER: the sim's inputBufferDepth for this lobby (its default 0 simulates a client tick on
+//   its first packet, carrying the tick's later frames to the next one; ev.io's client would see the
+//   same corrections)
+//
+// Uses the built client in dist/viewer (`npm run viewer:build`). Everything the page loads from us
+// comes through https://ev.io/__evio_client/, answered inside the browser (no local network).
+import fs from "node:fs";
+import path from "node:path";
+import { HARMLESS_BOTS, launchWithExtension, makeHarnessExtension, openCustomLobby, root } from "./harness.ts";
+
+const map = process.env.EVIO_MAP || "Winter-Evasion";
+const bots = Number(process.env.EVIO_BOTS ?? 2);
+const seconds = Number(process.env.EVIO_SECONDS || 40);
+const baseline = process.env.EVIO_BASELINE === "1";
+const dist = path.join(root, "dist/viewer");
+const built = (f: string) => fs.readFileSync(path.join(dist, f), "utf8");
+const outDir = path.join(root, "work/shots");
+fs.mkdirSync(outDir, { recursive: true });
+const codeBase = "https://ev.io/__evio_client/";
+const initScript = `if (window.top === window) {\nglobalThis.__EVIO_CLIENT__ = ${JSON.stringify({ codeBase, physicsBase: codeBase + "sim/", mode: "off" })};\n${built("overlay.js")}\n}`;
+
+const ext = makeHarnessExtension("harness-ext-takeover", [], [HARMLESS_BOTS]);
+const simFiles = new Set(["three.core.min.js", "three.module.min.js", "physics_extracted.js"]);
+const { ctx } = await launchWithExtension(ext, false);
+await ctx.route(codeBase + "**", (route) => {
+  const parts = new URL(route.request().url()).pathname.split("/"), name = parts.pop()!;
+  if (parts.at(-1) === "sim" && simFiles.has(name)) return route.fulfill({ status: 200, contentType: "text/javascript", body: fs.readFileSync(path.join(ext, "sim", name), "utf8") });
+  if (!/^(live|render)-worker\.js$/.test(name)) return route.fulfill({ status: 404 });
+  return route.fulfill({ status: 200, contentType: "text/javascript", body: built(name) });
+});
+
+const state = (page: import("playwright").Page) => page.evaluate(() => {
+  const g = globalThis as any;
+  return { ...g.__evioClient?.takeoverState, render: g.__evioClient?.stats.render?.status, fps: g.__evioClient?.stats.render?.fps, error: g.__evioClientError, lock: document.pointerLockElement?.id ?? null };
+});
+let exitCode = 0;
+try {
+  const { page, worker } = await openCustomLobby(ctx, "evio-client-takeover", map, initScript);
+  page.on("console", (m) => { if (/evio-client|error/i.test(m.text())) console.error("[page]", m.text().slice(0, 300)); });
+  page.on("pageerror", (e) => console.error("[page error]", String(e).slice(0, 300)));
+  await page.locator("#canvas").click();
+  await page.waitForFunction(() => !!(globalThis as any).__EVIO_EXT_GAME_SOCKET__, null, { timeout: 60000 });
+  for (let i = 0; i < 20 && !(await page.evaluate(() => !!document.pointerLockElement)); i++) {
+    await page.waitForTimeout(1000);
+    await page.bringToFront();
+    await page.mouse.click(640, 360);
+  }
+  if (!(await page.evaluate(() => !!document.pointerLockElement))) throw new Error("ev.io did not enter the game (no pointer lock)");
+  if (process.env.EVIO_BUFFER) await worker.evaluate(`sim.gameServer.settings.set("inputBufferDepth", ${Number(process.env.EVIO_BUFFER)}, "evio-client-takeover")`);
+  await worker.evaluate(`sim.gameServer.settings.set("botDamageMult", 0, "evio-client-takeover"); for (let i = 0; i < ${bots}; i++) sim.gameServer.spawnBot({});`);
+  await page.waitForFunction(() => (globalThis as any).__evioClient?.stats?.live?.packets > 40, null, { timeout: 60000 });
+
+  // ev.io's own corrections (baseline): it logs each one
+  let evioDiverged = 0;
+  page.on("console", (m) => { if (m.text().startsWith("Prediction diverged")) evioDiverged++; });
+  const evioTick = () => page.evaluate(() => (globalThis as any).__evioClient.stats.live?.evioTick ?? -1);
+  type Counts = { localTick: number; corrections: number; checked: number; packetsSent: number; starved: number };
+  const counts = async (): Promise<Counts & { on: boolean; fps: number; note: string; error: string }> => {
+    const s = await state(page);
+    if (!baseline) return { ...s.stats, on: s.on, fps: s.fps, note: s.note, error: s.error };
+    const t = await evioTick();
+    return { localTick: t, corrections: evioDiverged, checked: t, packetsSent: t, starved: 0, on: true, fps: s.fps, note: "", error: s.error };
+  };
+  if (!baseline) {
+    // take over (as F8 does), then take the pointer lock for our canvas with a click
+    const t0 = Date.now();
+    let s = await state(page);
+    while (!s.on && Date.now() - t0 < 60000) {
+      await page.evaluate(() => (globalThis as any).__evioClient.takeover(true));
+      await page.waitForTimeout(1000);
+      s = await state(page);
+    }
+    if (!s.on) throw new Error("no takeover: " + JSON.stringify(s));
+    console.log(`taken over after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    for (let i = 0; i < 10 && (await state(page)).lock !== "evio-client-canvas"; i++) { await page.mouse.click(640, 360); await page.waitForTimeout(300); }
+    console.log("pointer lock:", (await state(page)).lock);
+  } else {
+    // ev.io plays: wait until it is in the match
+    await page.waitForFunction(() => (globalThis as any).__evioClient.stats.live?.joinState === 1, null, { timeout: 60000 });
+    console.log("baseline: ev.io's own client plays");
+  }
+
+  // play: a route of walking, sprinting, jumping, sliding and turning, with real input events
+  let x = 640;
+  const turn = async (px: number) => { x += px; await page.mouse.move(x, 360, { steps: 6 }); };
+  const hold = async (keys: string[], ms: number, turnPx = 0) => {
+    for (const k of keys) await page.keyboard.down(k);
+    const steps = Math.max(1, Math.round(ms / 250));
+    for (let i = 0; i < steps; i++) { if (turnPx) await turn(turnPx / steps); await page.waitForTimeout(ms / steps); }
+    for (const k of [...keys].reverse()) await page.keyboard.up(k);
+  };
+  const phases: [string, () => Promise<void>][] = [
+    ["stand", () => page.waitForTimeout(2000)],
+    ["walk", () => hold(["KeyW"], 3000)],
+    ["walk + turn", () => hold(["KeyW"], 3000, 400)],
+    ["sprint", () => hold(["Shift", "KeyW"], 3000)],
+    ["strafe", async () => { await hold(["KeyA"], 1500); await hold(["KeyD"], 1500); }],
+    ["jumps", async () => { for (let i = 0; i < 4; i++) { await page.keyboard.down("KeyW"); await page.keyboard.press("Space"); await page.waitForTimeout(700); await page.keyboard.up("KeyW"); } }],
+    ["slide", async () => { await page.keyboard.down("Shift"); await page.keyboard.down("KeyW"); await page.waitForTimeout(800); await page.keyboard.down("KeyC"); await page.waitForTimeout(1200); await page.keyboard.up("KeyC"); await page.keyboard.up("KeyW"); await page.keyboard.up("Shift"); }],
+    ["back + turn", () => hold(["KeyS"], 2000, -300)],
+  ];
+  const report: Record<string, unknown>[] = [];
+  const end = Date.now() + seconds * 1000;
+  for (let lap = 0; Date.now() < end; lap++) {
+    for (const [name, run] of phases) {
+      if (Date.now() >= end) break;
+      const before = await counts();
+      await run();
+      const after = await counts();
+      if (!after.on) throw new Error("given back during play: " + after.note + (after.error ? " · " + after.error : ""));
+      report.push({ lap, phase: name, from: before.localTick, fps: after.fps, sent: after.packetsSent - before.packetsSent, starved: after.starved - before.starved, corrections: after.corrections - before.corrections, ticks: after.checked - before.checked });
+    }
+    if (lap === 0) {
+      await page.screenshot({ path: path.join(outDir, "takeover.png") });
+      const probe = await page.evaluate(async () => { const g = globalThis as any; return { probe: await g.__evioClient.probe(), me: (await g.__evioClient.players()).find((p: any) => p.local) }; });
+      console.log("camera:", JSON.stringify(probe.probe.camera), "server player:", JSON.stringify([probe.me?.x, probe.me?.y, probe.me?.z]));
+    }
+  }
+  console.table(report);
+  if (baseline) {
+    const sum = (k: string) => report.reduce((a, r) => a + (r[k] as number), 0);
+    console.log(`baseline total: ev.io's client corrected ${sum("corrections")} times in ${sum("ticks")} ticks (${(100 * sum("corrections") / Math.max(1, sum("ticks"))).toFixed(2)} %)`);
+    throw "done";
+  }
+  const st = (await state(page)).stats;
+  console.log(`total: ${st.corrections} corrections in ${st.checked} checked ticks (${(100 * st.corrections / Math.max(1, st.checked)).toFixed(2)} %), ${st.noMatch} not matched, ${st.predicted} predicted, max error ${st.maxError} m, ${st.packetsSent} packets, ${st.skipped} states skipped, ${st.starved} ticks without a state, ${st.resets} spawns`);
+  for (const d of st.diffs) console.log("  correction at", d.slice(0, 220));
+
+  // give back: ev.io's client must play again (its view moves under its own input)
+  await page.keyboard.press("F8");
+  await page.waitForTimeout(1500);
+  const back = await state(page);
+  console.log("given back:", back.on === false, back.note);
+  // ev.io's client ticking again: up to 20 s (after a round change it reloads the map)
+  const ticks: number[] = [];
+  let sent = 0;
+  for (let i = 0; i < 20; i++) {
+    ticks.push(await evioTick());
+    if (i > 0 && ticks[i] - ticks[i - 1] >= 10) { sent = ticks[i] - ticks[i - 1]; break; }
+    await page.waitForTimeout(1000);
+  }
+  console.log(`after the give-back ev.io's ticks, once a second: ${ticks.join(" ")} (our last tick was ${st.localTick})`);
+  // in the match with the pointer locked (a reload shows "click to play" again)
+  for (let i = 0; i < 15 && !(await page.evaluate(() => !!document.pointerLockElement && (globalThis as any).__evioClient.stats.live?.joinState === 1)); i++) { await page.mouse.click(640, 360); await page.waitForTimeout(1000); }
+  // and moves under its own input
+  const pos0 = await page.evaluate(async () => (await (globalThis as any).__evioClient.players()).find((p: any) => p.local));
+  await page.keyboard.down("KeyW"); await page.waitForTimeout(1500); await page.keyboard.up("KeyW");
+  await page.waitForTimeout(300);
+  const pos1 = await page.evaluate(async () => (await (globalThis as any).__evioClient.players()).find((p: any) => p.local));
+  const moved = Math.hypot(pos1.x - pos0.x, pos1.z - pos0.z);
+  console.log(`ev.io's client walked ${moved.toFixed(2)} m on the server after the give-back`);
+  if (moved < 1) exitCode = 1;
+  if (back.on || sent < 10) exitCode = 1;
+} catch (e) {
+  if (e !== "done") { console.error(e); exitCode = 1; }
+} finally {
+  await ctx.close();
+}
+process.exit(exitCode);
