@@ -106,9 +106,13 @@ export class StateDecoder {
           const parent = parentOf(base, segments), key = segments.at(-1)!;
           const map: Obj = (parent[key] ??= {});
           const inner = this.compile(e.entries!);
+          // a map of plain values (its one entry's path ends at the item: players[].dmagedByPerc[],
+          // players[].items[]): the value is the item, not a field of it (M4: official servers send these)
+          const only = e.entries!.length === 1 ? e.entries![0] : null, plain = only?.kind === "set" && only.path.endsWith("[]") ? only : null;
           while (a[cur.i] === e.op) {
             const k = a[cur.i + 1] as number | string; cur.i += 2; this.seenOps.add(e.op!);
             if (typeof k === "number" && k < 0) { delete map[a[cur.i] as string]; cur.i++; continue; }
+            if (plain) { if (a[cur.i] === plain.op) { map[k as string] = a[cur.i + 1]; cur.i += 2; this.seenOps.add(plain.op!); } continue; }
             const item: Obj = (map[k as string] ??= {});
             this.scan(inner, a, cur, view, item);
           }

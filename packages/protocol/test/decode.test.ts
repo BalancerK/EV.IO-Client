@@ -30,6 +30,14 @@ test("set, absent++ / absent--, and defaults", () => {
   assert.equal(first.state.fullGameState.tick, 100, "the previous state is not changed");
 });
 
+test("maps of plain values: dmagedByPerc and items hold numbers (official servers)", () => {
+  const s = decoder.decode(null, [244, 7, 184, 3, 183, 0.25, 184, 9, 183, 1, 154, 2, 153, 4]).state;
+  const p = s.fullGameState.players[7];
+  assert.deepEqual(p.dmagedByPerc, { 3: 0.25, 9: 1 });
+  const s2 = decoder.decode(s, [244, 7, 184, -1, 3]).state;
+  assert.deepEqual(s2.fullGameState.players[7].dmagedByPerc, { 9: 1 });
+});
+
 test("players: entry fields, vector modes, nested weapon map, delete", () => {
   const p1 = decoder.decode(null, [244, 7, 90, 7, 135, 4, 132, 30, 133, 12, 135, 262, 134, 1, 136, 0, 1, 2, 3, 244, 9, 90, 9]).state;
   const a = p1.fullGameState.players[7];
