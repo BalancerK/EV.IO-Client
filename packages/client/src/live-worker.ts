@@ -8,13 +8,16 @@
 //               { type: "physics", sources }        the movement code's source files (takeover)
 //               { type: "takeover", on }            start / stop playing instead of ev.io
 //               { type: "input", sample }           one drawn frame's input (InputSample)
+//               { type: "hud", port }               port to the HUD worker (HudPortIn)
 // Messages out: { type: "out", packet }            an input packet to send on the game socket
 //               { type: "takeover", started, stats }
 import { decode as msgpack } from "@msgpack/msgpack";
 import schema from "../../protocol/schema/1-7-1.json" with { type: "json" };
 import { StateDecoder, type Schema, type StateView } from "../../protocol/src/decode.ts";
 import { SnapshotPacker, type WorldMessage } from "../../world/src/snapshot.ts";
-import { parseWeaponList, weaponListOf } from "../../world/src/weapons.ts";
+import { parseWeaponList, weaponIcons, weaponListOf } from "../../world/src/weapons.ts";
+import { hudState } from "../../hud/src/state.ts";
+import type { HudPortIn } from "../../hud/src/worker.ts";
 import type { TapEvent } from "./socket-tap.ts";
 import names from "../../physics/names/1-7-1.json" with { type: "json" };
 import { Takeover } from "./takeover.ts";
@@ -30,6 +33,16 @@ let localId: string | null = null;
 let postBodies = false;
 const stats = { connections: 0, packets: 0, scansStopped: 0, notState: 0, decodeErrors: 0 };
 const pending: WorldMessage[] = [];
+
+// the HUD: its state sent when it changes; the weapon list once (and on reconnects)
+let hudPort: MessagePort | null = null, hudKey = "", hudWeapons: { id: number; icon: string }[] = [];
+const hudSend = (m: HudPortIn) => hudPort?.postMessage(m);
+function updateHud() {
+  if (!hudPort) return;
+  const s = hudState(state.fullGameState, localId, hudWeapons.map((x) => x.id), takeover.hud());
+  const key = JSON.stringify(s);
+  if (key !== hudKey) { hudKey = key; hudSend({ type: "state", s }); }
+}
 
 const send = (m: WorldMessage, transfer: Transferable[] = []) => { if (port) port.postMessage(m, transfer); else pending.push(m); };
 const post = (m: unknown) => (self as unknown as Worker).postMessage(m);
@@ -58,7 +71,7 @@ function onEventReply(json: string) {
   let reply: unknown;
   try { reply = JSON.parse(json); } catch { return; }
   const list = weaponListOf(reply);
-  if (list) { send({ type: "weapons", weapons: parseWeaponList(list) }); takeover.setWeapons(list); }
+  if (list) { send({ type: "weapons", weapons: parseWeaponList(list) }); takeover.setWeapons(list); hudWeapons = weaponIcons(list); hudSend({ type: "weapons", list: hudWeapons }); }
 }
 
 function reset() {
@@ -98,6 +111,7 @@ function onTap(e: TapEvent) {
   if (spawns) send(spawns);
   const bullets = packer.bullets(g);
   send({ type: "tick", tick: buffer[0], buffer, sync: typeof packet[0] === "number" ? packet[0] : 0, ...(bullets.length ? { bullets } : {}) }, [buffer.buffer]);
+  updateHud();
   if (stats.packets % 40 === 0) post({ type: "live", ...stats, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState });
 }
 
@@ -106,6 +120,7 @@ self.onmessage = (ev: MessageEvent) => {
   if (m.type === "start") { port = m.port; for (const p of pending.splice(0)) port!.postMessage(p); }
   else if (m.type === "tap") onTap(m.event as TapEvent);
   else if (m.type === "debug") postBodies = !!m.bodies;
+  else if (m.type === "hud") { hudPort = m.port; hudKey = ""; hudSend({ type: "weapons", list: hudWeapons }); updateHud(); }
   else if (m.type === "physics") takeover.setPhysics(m.sources).then(() => post({ type: "takeover", started: takeover.active, stats: takeover.stats }), (err) => post({ type: "error", message: "movement code: " + err }));
   else if (m.type === "takeover") {
     if (m.on) takeover.start(state, localId); else takeover.stop();
@@ -119,6 +134,7 @@ self.onmessage = (ev: MessageEvent) => {
       if (r.bullets.length) send({ type: "shots", rays: r.bullets });
       for (const packet of r.packets) post({ type: "out", packet });
       if (r.pose) send(r.pose);
+      if (r.packets.length) updateHud(); // a new predicted tick
       if (r.packets.length && takeover.stats.packetsSent % 10 === 0) post({ type: "takeover", started: true, stats: takeover.stats });
     }
   }

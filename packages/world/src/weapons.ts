@@ -96,6 +96,18 @@ export function parseWeaponList(doc: any): WeaponTable {
   return out;
 }
 
+/** The weapons in the list's own order with their HUD icon (field_icon, as ev.io's parseRaw); the HUD's cards. */
+export function weaponIcons(doc: any): { id: number; icon: string }[] {
+  const files = new Map<string, string>();
+  for (const i of doc.included ?? []) if (i?.attributes?.uri?.url) files.set(i.id, i.attributes.uri.url);
+  const out: { id: number; icon: string }[] = [];
+  for (const w of doc.data ?? []) {
+    const id = w?.attributes?.drupal_internal__nid, icon = files.get(w?.relationships?.field_icon?.data?.id);
+    if (w?.type === "node--weapon" && typeof id === "number") out.push({ id, icon: icon ? CMS_BASE + icon : "" });
+  }
+  return out;
+}
+
 /**
  * The model a player holds in third person (ev.io's GameRenderer): the weapon's LOD model, replaced
  * by the player's own weapon skin when they have one; none for invisible weapons.

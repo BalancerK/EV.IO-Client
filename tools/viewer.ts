@@ -44,6 +44,7 @@ const options: esbuild.BuildOptions = {
     "render-worker": path.join(root, "packages/render/src/worker.ts"),
     "replay-worker": path.join(root, "packages/client/src/replay-worker.ts"),
     "live-worker": path.join(root, "packages/client/src/live-worker.ts"),
+    "hud-worker": path.join(root, "packages/hud/src/worker.ts"),
   },
   outdir: out, bundle: true, format: "esm", target: "es2022", sourcemap: true, minify: false,
   plugins: [threeWebGPU], logLevel: "info",

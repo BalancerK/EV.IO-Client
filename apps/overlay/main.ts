@@ -5,7 +5,7 @@
 //       ev.io's game sleeps; F8 or F9 again, or any error, gives the game back to ev.io
 //
 // Configuration (set before this script): globalThis.__EVIO_CLIENT__ = {
-//   workers:      { "live-worker.js": source, "render-worker.js": source }: the workers' code itself
+//   workers:      { "live-worker.js": source, "render-worker.js": source, "hud-worker.js": source }: the workers' code itself
 //                 (preferred: the page then loads nothing from anywhere else)
 //   codeBase:     otherwise, where those files are served (dev server; the browser may ask for
 //                 permission to reach the local network)
@@ -21,6 +21,8 @@ import { InputReader, readInputConfig, readViewSettings } from "../../packages/c
 import { CrosshairView } from "../../packages/client/src/crosshair.ts";
 import { installFrameThrottle } from "../../packages/client/src/frame-throttle.ts";
 import type { RenderIn, RenderStats } from "../../packages/render/src/worker.ts";
+import type { HudIn } from "../../packages/hud/src/worker.ts";
+import { ABILITIES } from "../../packages/hud/src/state.ts";
 
 type Mode = "pip" | "full" | "off";
 const g = globalThis as any;
@@ -44,7 +46,7 @@ async function workerFrom(name: string): Promise<Worker> {
 }
 
 async function start() {
-  const [netWorker, render] = await Promise.all([workerFrom("live-worker.js"), workerFrom("render-worker.js")]);
+  const [netWorker, render, hud] = await Promise.all([workerFrom("live-worker.js"), workerFrom("render-worker.js"), workerFrom("hud-worker.js").catch(() => null)]); // no HUD: the client still runs
   net = netWorker;
   const channel = new MessageChannel();
   net.postMessage({ type: "start", port: channel.port2 }, [channel.port2]);
@@ -70,7 +72,11 @@ async function start() {
   Object.assign(label.style, { position: "fixed", zIndex: "2147483647", font: "11px/1.4 ui-monospace, Consolas, monospace", color: "#fff", background: "rgba(0,0,0,.55)", padding: "2px 6px", pointerEvents: "none", whiteSpace: "pre" });
   // started at document start: the workers can be ready before the page has its document
   while (!document.documentElement) await new Promise((r) => setTimeout(r, 10));
-  document.documentElement.append(canvas, label);
+  // the HUD (M3 step 3.5): its own canvas and worker over our drawing, shown while we play
+  const hudCanvas = document.createElement("canvas");
+  hudCanvas.id = "evio-client-hud";
+  Object.assign(hudCanvas.style, { position: "fixed", left: "0", top: "0", width: "100vw", height: "100vh", zIndex: "2147483646", pointerEvents: "none", display: "none" });
+  document.documentElement.append(canvas, hudCanvas, label);
   let mode: Mode = config.mode;
   const layout = () => {
     const full = mode === "full";
@@ -102,6 +108,7 @@ async function start() {
     let stored: string | null = null;
     try { stored = localStorage.getItem("ev_settings_k"); } catch { /* storage blocked: defaults */ }
     reader.config = readInputConfig(stored);
+    sendHud({ type: "keys", map: reader.config.keyCodeToActionMap });
     send({ type: "view", settings: readViewSettings(stored) });
     crosshairView.copyFromPage();
     net!.postMessage({ type: "takeover", on: true });
@@ -112,6 +119,7 @@ async function start() {
       // asleep from here: ev.io's input is not sent, and it draws a few frames a second
       gate.on = true; frames.asleep = true; wantTakeover = false; takeoverNote = "";
       modeBefore = mode; mode = "full"; layout();
+      hudCanvas.style.display = "block"; sendHud({ type: "show", on: true });
       canvas.style.pointerEvents = "auto";
       send({ type: "camera", mode: "first", pose: null });
       if (document.pointerLockElement) document.exitPointerLock();
@@ -129,6 +137,7 @@ async function start() {
     canvas.style.pointerEvents = "none";
     if (document.pointerLockElement === canvas) document.exitPointerLock();
     mode = modeBefore; layout();
+    hudCanvas.style.display = "none"; sendHud({ type: "show", on: false });
     send({ type: "camera", mode: "follow" });
   }
   // one input sample per drawn frame, as ev.io samples
@@ -157,6 +166,15 @@ async function start() {
   }
 
   const send = (m: RenderIn, t: Transferable[] = []) => render.postMessage(m, t);
+  const sendHud = (m: HudIn, t: Transferable[] = []) => hud?.postMessage(m, t);
+  if (hud) {
+    const hudChannel = new MessageChannel(), hudSize = () => ({ w: Math.max(1, innerWidth), h: Math.max(1, innerHeight), dpr: Math.min(devicePixelRatio, 2) });
+    const off = hudCanvas.transferControlToOffscreen();
+    sendHud({ type: "init", canvas: off, ...hudSize(), port: hudChannel.port1 }, [off, hudChannel.port1]);
+    net.postMessage({ type: "hud", port: hudChannel.port2 }, [hudChannel.port2]);
+    addEventListener("resize", () => sendHud({ type: "size", ...hudSize() }));
+    void hudImages().then((m) => sendHud(m, [...Object.values(m.abilities).flatMap((a) => [a.l0, a.l1]), ...(m.bullets ? [m.bullets] : [])])).catch(() => {});
+  }
   // over our canvas (same layer, added later), under the label: ev.io's scope image, from its own
   // files (GAME.PUBLIC_DIR, written out here: look.ts would bring three into the page script)
   const crosshairView = new CrosshairView("/dist/1-7-1/public/sniper-zoom.png", "2147483646");
@@ -198,6 +216,24 @@ async function start() {
     takeover(on: boolean) { if (on) askTakeover(); else giveBack("asked"); },
     get takeoverState() { return { on: gate.on, note: takeoverNote, stats: takeoverStats }; },
   };
+}
+
+/** ev.io's HUD icons (SVG, which only the page can decode), at the display's resolution. */
+async function hudImages(): Promise<Extract<HudIn, { type: "images" }>> {
+  const base = location.origin + "/dist/1-7-1/public/icons/new_abilities_square/", scale = Math.min(devicePixelRatio, 2);
+  const bitmap = async (url: string, width: number) => {
+    // onload: img.decode() refuses these SVGs on ev.io's page ("cannot be decoded"), loading them works
+    const img = new Image();
+    await new Promise((ok, fail) => { img.onload = ok; img.onerror = fail; img.src = url; });
+    const ratio = img.naturalWidth > 0 ? img.naturalHeight / img.naturalWidth : 1;
+    return createImageBitmap(img, { resizeWidth: Math.round(width * scale), resizeHeight: Math.round(width * ratio * scale), resizeQuality: "high" });
+  };
+  const abilities: Record<string, { l0: ImageBitmap; l1: ImageBitmap }> = {};
+  await Promise.all(ABILITIES.map(async (a) => {
+    try { abilities[a.icon] = { l0: await bitmap(base + a.icon + "_l0.svg", 50), l1: await bitmap(base + a.icon + "_l1.svg", 50) }; } catch { /* no icon */ }
+  }));
+  const bullets = await bitmap(base + "bullets.svg", 30).catch(() => null);
+  return { type: "images", abilities, bullets };
 }
 
 start().catch((e) => { g.__evioClientError = String(e?.stack ?? e); console.error("[evio-client]", e); });

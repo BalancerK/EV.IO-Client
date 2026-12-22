@@ -33,7 +33,7 @@ const ext = makeHarnessExtension("harness-ext-live", [CAMERA_PATCH], [HARMLESS_B
 const { ctx, profile } = await launchWithExtension(ext, false);
 await ctx.route(codeBase + "*", (route) => {
   const name = new URL(route.request().url()).pathname.split("/").pop()!;
-  if (!/^(live|render)-worker\.js$/.test(name)) return route.fulfill({ status: 404 });
+  if (!/^(live|render|hud)-worker\.js$/.test(name)) return route.fulfill({ status: 404 });
   return route.fulfill({ status: 200, contentType: "text/javascript", body: built(name) });
 });
 const skip = (x: number, y: number) => x > 620 && y > 400; // ev.io's gun

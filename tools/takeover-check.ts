@@ -35,7 +35,7 @@ const { ctx, profile } = await launchWithExtension(ext, false);
 await ctx.route(codeBase + "**", (route) => {
   const parts = new URL(route.request().url()).pathname.split("/"), name = parts.pop()!;
   if (parts.at(-1) === "sim" && simFiles.has(name)) return route.fulfill({ status: 200, contentType: "text/javascript", body: fs.readFileSync(path.join(ext, "sim", name), "utf8") });
-  if (!/^(live|render)-worker\.js$/.test(name)) return route.fulfill({ status: 404 });
+  if (!/^(live|render|hud)-worker\.js$/.test(name)) return route.fulfill({ status: 404 });
   return route.fulfill({ status: 200, contentType: "text/javascript", body: built(name) });
 });
 
@@ -196,7 +196,7 @@ try {
     ["fire", async () => { await page.mouse.down(); await page.waitForTimeout(2000); await page.mouse.up(); }],
     ["fire + walk", async () => { await page.keyboard.down("KeyW"); await page.mouse.down(); await page.waitForTimeout(1500); await shot("fire"); await page.waitForTimeout(500); await page.mouse.up(); await page.keyboard.up("KeyW"); }],
     ["aim + fire", async () => { await page.mouse.down({ button: "right" }); await page.waitForTimeout(400); await page.mouse.down(); await page.waitForTimeout(1500); await page.mouse.up(); await page.mouse.up({ button: "right" }); }],
-    ["reload", async () => { await page.keyboard.press("KeyR"); await page.waitForTimeout(2500); }],
+    ["reload", async () => { await page.keyboard.press("KeyR"); await page.waitForTimeout(900); await shot("reload"); await page.waitForTimeout(1600); }],
     ["switch", async () => { for (const k of ["KeyZ", "Digit1"]) { await page.keyboard.press(k); await page.waitForTimeout(800); } await page.mouse.wheel(0, 100); await page.waitForTimeout(800); await page.mouse.wheel(0, -100); await page.waitForTimeout(800); }],
     ["sword", async () => { await page.keyboard.press("KeyZ"); await page.waitForTimeout(700); await page.mouse.down(); await page.waitForTimeout(1500); await page.mouse.up(); await page.keyboard.press("Digit1"); await page.waitForTimeout(700); }],
     ["hit bots", async () => { await fireAtBots(1500); await shot("hit"); await fireAtBots(2500); }],

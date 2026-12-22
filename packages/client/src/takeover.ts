@@ -24,6 +24,7 @@ import { shotRays, shotMessage } from "../../physics/src/shots.ts";
 import type { InputSample } from "./input.ts";
 import type { FpPlayer, PoseMessage } from "../../world/src/snapshot.ts";
 import { weaponSpread } from "./spread.ts";
+import { ENERGY_FIELDS, type HudPredicted } from "../../hud/src/state.ts";
 
 export interface TakeoverStats {
   active: boolean; ready: string; localTick: number; evioTick: number; packetsSent: number; predicted: number;
@@ -372,6 +373,14 @@ export class Takeover {
   }
 
   private timeScale = 1;
+
+  /** The predicted values the HUD shows while we play (null: not playing). */
+  hud(): HudPredicted | null {
+    if (!this.active || !this.alive || !this.predictor || !this.cur) return null;
+    const p = this.predictor, c = this.cur, energy: Record<string, number> = {};
+    for (const k of ENERGY_FIELDS) energy[k] = Number(p.get(k)) || 0;
+    return { equippedWeaponId: c.equippedWeaponId, clip: c.clip, reloadCountdown: c.reloadCountdown, lastReloadDuration: c.lastReloadDuration, health: c.health, energy };
+  }
 
   private snapshot(): FpPlayer {
     const p = this.predictor!, pos = p.get("position"), num = (k: string) => Number(p.get(k)) || 0;

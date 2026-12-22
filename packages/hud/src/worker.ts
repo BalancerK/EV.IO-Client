@@ -1,0 +1,232 @@
+// The HUD worker (M3 step 3.5): ev.io's in-play HUD drawn on a canvas of its own over our drawing,
+// on its own thread. ev.io's HUD is page elements restyled every tick; here the net worker sends the
+// HUD's state only when it changes (packages/hud/src/state.ts) and this worker draws then, and every
+// frame only while the reload ring turns. Sizes, places and colours are ev.io's stylesheet's at its
+// default UI scale (the weapons panel at 0.9), measured on ev.io's page (tools/hud-survey.ts):
+//   bottom left: the ability cards (grey icon, the coloured one over it as far as charged, the count
+//   and the hotkey), the health bar (armor over it) and the stamina bar;
+//   bottom right: a card per weapon (icon, hotkey, rounds; the held one larger with a white edge),
+//   the held weapon's rounds large beside them with the bullets icon;
+//   top: the round's time left; middle: the reload ring.
+// Icons are ev.io's own, from its server: the page decodes the SVGs (a worker cannot), the weapon
+// icons are fetched here. The font is the page's (Rajdhani 500, from Google Fonts as ev.io loads it).
+
+import { ABILITIES, keyLabel, weaponAction, type HudState } from "./state.ts";
+
+export type HudIn =
+  | { type: "init"; canvas: OffscreenCanvas; w: number; h: number; dpr: number; port: MessagePort }
+  | { type: "size"; w: number; h: number; dpr: number }
+  | { type: "show"; on: boolean }
+  | { type: "keys"; map: Record<string, number> }
+  /** the abilities' icons (by icon name: grey and coloured) and the bullets icon, decoded by the page */
+  | { type: "images"; abilities: Record<string, { l0: ImageBitmap; l1: ImageBitmap }>; bullets: ImageBitmap | null };
+/** From the net worker, on the port. */
+export type HudPortIn = { type: "state"; s: HudState | null } | { type: "weapons"; list: { id: number; icon: string }[] };
+
+const FONT = `Rajdhani, "Arial Narrow", sans-serif`;
+const FONT_CSS = "https://fonts.googleapis.com/css2?family=Rajdhani:wght@500&display=swap";
+const HOTKEY = "rgb(242, 205, 135)";
+/** ev.io's health and stamina bars: 340 px wide; gradients bottom to top (CSS 0deg) */
+const BAR_W = 340;
+const HEALTH_STOPS: [number, string][] = [[0, "rgb(94, 255, 34)"], [0.75, "rgb(62, 168, 21)"], [1, "rgb(47, 130, 15)"]];
+const MANA_STOPS: [number, string][] = [[0, "rgb(234, 37, 200)"], [0.75, "rgb(182, 15, 154)"], [1, "rgb(146, 3, 121)"]];
+/** the weapons panel at ev.io's UI scale (0.9): a card 180 × 75.6, 9 px from the right, 10 from the bottom */
+const UI = 0.9, CARD_W = 200 * UI, CARD_H = 84 * UI;
+
+let cv: OffscreenCanvas | null = null, g: OffscreenCanvasRenderingContext2D | null = null;
+let w = 0, h = 0, dpr = 1, shown = false, dirty = true, frameAsked = false;
+let state: HudState | null = null, stateAt = 0;
+let keys: Record<string, number> = {};
+let abilityImgs: Record<string, { l0: ImageBitmap | OffscreenCanvas; l1: ImageBitmap }> = {};
+let bulletsImg: ImageBitmap | null = null;
+const weaponImgs = new Map<number, ImageBitmap | null>();
+let weaponIconUrls = new Map<number, string>();
+
+const ask = () => {
+  if (frameAsked || !g) return;
+  frameAsked = true;
+  const run = () => { frameAsked = false; draw(); };
+  if (typeof (self as any).requestAnimationFrame === "function") (self as any).requestAnimationFrame(run); else setTimeout(run, 16);
+};
+const changed = () => { dirty = true; ask(); };
+
+function resize() {
+  if (!cv) return;
+  cv.width = Math.max(1, Math.round(w * dpr)); cv.height = Math.max(1, Math.round(h * dpr));
+  changed();
+}
+
+async function loadFont() {
+  try {
+    const css = await (await fetch(FONT_CSS)).text();
+    // the last block is the latin one
+    const urls = [...css.matchAll(/url\((https:[^)]+)\)/g)].map((m) => m[1]);
+    if (!urls.length) return;
+    const face = new FontFace("Rajdhani", `url(${urls[urls.length - 1]})`, { weight: "500" });
+    (self as any).fonts.add(face);
+    await face.load();
+    changed();
+  } catch { /* the fallback font */ }
+}
+
+async function loadWeaponIcon(id: number) {
+  if (weaponImgs.has(id)) return;
+  weaponImgs.set(id, null);
+  const url = weaponIconUrls.get(id);
+  if (!url) return;
+  try { weaponImgs.set(id, await createImageBitmap(await (await fetch(url)).blob())); changed(); } catch { /* no icon */ }
+}
+
+/** ev.io's ability card base: the grey icon (CSS filter: grayscale(100%)), baked once. */
+function grey(img: ImageBitmap): OffscreenCanvas | ImageBitmap {
+  const c = new OffscreenCanvas(img.width, img.height), x = c.getContext("2d");
+  if (!x) return img;
+  x.filter = "grayscale(100%)";
+  x.drawImage(img, 0, 0);
+  return c;
+}
+
+/** Text with ev.io's HUD shadow (0 0 2px black). */
+function text(s: string, x: number, y: number, size: number, color: string, align: CanvasTextAlign = "left", spacing = 0, shadow = true) {
+  const c = g!;
+  c.font = `500 ${size}px ${FONT}`;
+  c.textAlign = align; c.textBaseline = "alphabetic"; c.fillStyle = color;
+  (c as any).letterSpacing = `${spacing}px`;
+  c.shadowColor = shadow ? "#000" : "transparent"; c.shadowBlur = shadow ? 2 * dpr : 0;
+  c.fillText(s, x, y);
+  c.shadowColor = "transparent"; c.shadowBlur = 0; (c as any).letterSpacing = "0px";
+}
+
+function bar(x: number, y: number, bw: number, bh: number, fill: number, stops: [number, string][] | string, border: string | null) {
+  const c = g!;
+  c.fillStyle = "#fff"; c.fillRect(x, y, bw, bh);
+  const fw = Math.min(bw, BAR_W * fill);
+  if (fw <= 0) return;
+  if (typeof stops === "string") c.fillStyle = stops;
+  else {
+    const grad = c.createLinearGradient(0, y + bh, 0, y);
+    for (const [o, col] of stops) grad.addColorStop(o, col);
+    c.fillStyle = grad;
+  }
+  c.fillRect(x, y, fw, bh);
+  if (border) { c.strokeStyle = border; c.lineWidth = 1; c.strokeRect(x + 0.5, y + 0.5, Math.max(0, fw - 1), bh - 1); }
+}
+
+function drawPanels(s: HudState) {
+  const c = g!;
+  // ability cards: 50 × 55, 7 px apart, from (20, h - 106)
+  const cardTop = h - 106;
+  s.cards.forEach((card, i) => {
+    const a = ABILITIES.find((d) => d.id === card.id);
+    if (!a) return;
+    const x = 20 + i * 57, img = abilityImgs[a.icon];
+    if (img) {
+      c.drawImage(img.l0, x, cardTop, 50, 55);
+      const fw = Math.round(50 * card.fill);
+      if (fw > 0) c.drawImage(img.l1, 0, 0, (img.l1.width * fw) / 50, img.l1.height, x, cardTop, fw, 55);
+    }
+    if (card.count > 0) text(String(card.count), x + 3, cardTop + 14, 15, "#fff");
+    const key = keyLabel(a.action, keys);
+    if (key) text(key, x + 3, cardTop + 46, 14, a.color || "#fff", "left", 0, false);
+  });
+  // health (armor over it) and stamina
+  bar(20, h - 38, BAR_W, 10, s.health, HEALTH_STOPS, "rgb(80, 217, 29)");
+  if (s.armor > 0) bar2(20, h - 38, 10, s.armor, "rgb(83, 83, 250)");
+  bar(20, h - 23, BAR_W, 6, s.stamina, MANA_STOPS, "rgb(209, 51, 209)");
+
+  // weapons, bottom up
+  const right = w - 9, bottom = h - 10;
+  const list = s.weapons;
+  list.forEach((wp, i) => {
+    const top = bottom - (list.length - i) * CARD_H;
+    const img = weaponImgs.get(wp.id);
+    if (img === undefined) void loadWeaponIcon(wp.id);
+    if (img) {
+      // 80 % (held) or 60 % of the card wide, 15 px (13.5 scaled) below its top (the img's padding)
+      const iw = wp.active ? 141 : 105, ih = (iw * img.height) / img.width;
+      c.globalAlpha = wp.active ? 1 : 0.3;
+      c.drawImage(img, right - 15 - iw, top + (wp.active ? 0 : 1) + 15 * UI, iw, ih);
+      c.globalAlpha = 1;
+    }
+    const key = keyLabel(weaponAction(wp.id), keys);
+    if (key) text(key, right - 19, top + 23, 25 * UI, HOTKEY, "right");
+    if (wp.active) {
+      c.fillStyle = "#fff"; c.fillRect(right - 5 * UI, top, 5 * UI, CARD_H);
+      text(wp.ammo, right - 279, bottom - 10, 40 * UI, "#fff");
+    } else text(wp.ammo, right - 22, top + 57, 21 * UI, "#fff", "right");
+  });
+  if (list.some((wp) => wp.active) && bulletsImg) {
+    const bh = 45, bw = (bh * bulletsImg.width) / bulletsImg.height;
+    c.globalAlpha = 0.3; c.drawImage(bulletsImg, w - 305 - bw, h - 60, bw, bh); c.globalAlpha = 1;
+  }
+}
+
+/** armor: a plain bar over health (no white back, ev.io's #armorDiv) */
+function bar2(x: number, y: number, bh: number, fill: number, color: string) {
+  const fw = Math.min(BAR_W, BAR_W * fill);
+  if (fw <= 0) return;
+  g!.fillStyle = color; g!.fillRect(x, y, fw, bh);
+}
+
+function drawTimer(t: string) {
+  const c = g!;
+  c.font = `500 24px ${FONT}`; (c as any).letterSpacing = "3px";
+  const tw = c.measureText(t).width, iconW = 25, total = iconW + tw;
+  (c as any).letterSpacing = "0px";
+  const x0 = w / 2 - total / 2, cy = 25;
+  // the clock (ev.io: glyphicon-time, 22 px)
+  c.shadowColor = "#000"; c.shadowBlur = 2 * dpr;
+  c.strokeStyle = "#fff"; c.lineWidth = 2.2;
+  c.beginPath(); c.arc(x0 + 10, cy, 9.5, 0, Math.PI * 2); c.stroke();
+  c.beginPath(); c.moveTo(x0 + 10, cy - 6); c.lineTo(x0 + 10, cy); c.lineTo(x0 + 14, cy + 2.5); c.stroke();
+  c.shadowColor = "transparent"; c.shadowBlur = 0;
+  text(t, x0 + iconW, 33, 24, "#fff", "left", 3);
+}
+
+/** ev.io's reloading ring: r 40, 6 px white at 0.3, filling clockwise from the top over the reload. */
+function drawReload(r: NonNullable<HudState["reload"]>, now: number): boolean {
+  const left = r.left - (now - stateAt) / r.tickMs;
+  const done = 1 - Math.max(0, left) / r.total;
+  if (done >= 1) return false;
+  const c = g!;
+  c.globalAlpha = 0.3; c.strokeStyle = "#fff"; c.lineWidth = 6;
+  c.beginPath(); c.arc(w / 2, h / 2, 40, -Math.PI / 2, -Math.PI / 2 + done * Math.PI * 2); c.stroke();
+  c.globalAlpha = 1;
+  return true;
+}
+
+function draw() {
+  if (!g || !cv) return;
+  const now = performance.now();
+  const turning = !!state?.reload && shown;
+  if (!dirty && !turning) return;
+  dirty = false;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, cv.width, cv.height);
+  if (!shown || !state) return;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (state.panels) drawPanels(state);
+  if (state.timer) drawTimer(state.timer);
+  if (state.reload && drawReload(state.reload, now)) ask();
+}
+
+function onPort(m: HudPortIn) {
+  if (m.type === "weapons") { weaponIconUrls = new Map(m.list.map((x) => [x.id, x.icon])); weaponImgs.clear(); changed(); }
+  else if (m.type === "state") { state = m.s; stateAt = performance.now(); changed(); }
+}
+
+self.onmessage = (ev: MessageEvent<HudIn>) => {
+  const m = ev.data;
+  if (m.type === "init") {
+    cv = m.canvas; g = cv.getContext("2d"); w = m.w; h = m.h; dpr = m.dpr;
+    m.port.onmessage = (e) => onPort(e.data);
+    resize(); void loadFont();
+  } else if (m.type === "size") { w = m.w; h = m.h; dpr = m.dpr; resize(); }
+  else if (m.type === "show") { shown = m.on; changed(); }
+  else if (m.type === "keys") { keys = m.map; changed(); }
+  else if (m.type === "images") {
+    abilityImgs = {};
+    for (const [k, v] of Object.entries(m.abilities)) abilityImgs[k] = { l0: grey(v.l0), l1: v.l1 };
+    bulletsImg = m.bullets; changed();
+  }
+};
