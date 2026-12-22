@@ -29,7 +29,7 @@ const seconds = Number(process.env.EVIO_SECONDS || 40);
 const baseline = process.env.EVIO_BASELINE === "1";
 const dist = path.join(root, "dist/viewer");
 const built = (f: string) => fs.readFileSync(path.join(dist, f), "utf8");
-const outDir = path.join(root, "work/shots");
+const outDir = path.join(root, "work/shots", process.env.EVIO_RUN ?? "") /* EVIO_RUN=name: its own pictures and extension copy, so runs can go side by side */;
 fs.mkdirSync(outDir, { recursive: true });
 const codeBase = "https://ev.io/__evio_client/";
 const initScript = `if (window.top === window) {\nglobalThis.__EVIO_CLIENT__ = ${JSON.stringify({ codeBase, physicsBase: codeBase + "sim/", mode: "off", harness: true })};\n${built("overlay.js")}\n}`;
@@ -44,9 +44,10 @@ const BOT_DEBUG: FilePatch[] = process.env.EVIO_DEBUG_SIM ? [
 const recorder = process.env.EVIO_RECORDER as "heavy" | "light" | undefined;
 // EVIO_JITTER=period,min,max (ms): the sim's packets held back in bursts, as an official server's arrive
 const jitter = process.env.EVIO_JITTER ? process.env.EVIO_JITTER.split(",").map(Number) : null;
-const ext = makeHarnessExtension("harness-ext-takeover", [...(recorder ? [RECORDER_PATCH] : []), CAMERA_PATCH], [...(Number(process.env.EVIO_BOT_DAMAGE) > 0 ? [] : [HARMLESS_BOTS]), ...BOT_DEBUG, ...(jitter ? [JITTER] : [])]);
+const ext = makeHarnessExtension("harness-ext-takeover" + (process.env.EVIO_RUN ? "-" + process.env.EVIO_RUN : ""), [...(recorder ? [RECORDER_PATCH] : []), CAMERA_PATCH], [...(Number(process.env.EVIO_BOT_DAMAGE) > 0 ? [] : [HARMLESS_BOTS]), ...BOT_DEBUG, ...(jitter ? [JITTER] : [])]);
 const simFiles = new Set(["three.core.min.js", "three.module.min.js", "physics_extracted.js"]);
-const { ctx, profile } = await launchWithExtension(ext, false);
+// EVIO_HEADLESS=1: no window (a Chromium with extensions, e.g. Playwright's own)
+const { ctx, profile } = await launchWithExtension(ext, process.env.EVIO_HEADLESS === "1");
 await ctx.route(codeBase + "**", (route) => {
   const parts = new URL(route.request().url()).pathname.split("/"), name = parts.pop()!;
   if (parts.at(-1) === "sim" && simFiles.has(name)) return route.fulfill({ status: 200, contentType: "text/javascript", body: fs.readFileSync(path.join(ext, "sim", name), "utf8") });
@@ -113,7 +114,10 @@ try {
     if (process.env.EVIO_TAKEOVER_AFTER) { await page.keyboard.down("KeyW"); await page.waitForTimeout(1000 * Number(process.env.EVIO_TAKEOVER_AFTER)); await page.keyboard.up("KeyW"); }
     // take over (as F8 does), then take the pointer lock for our canvas with a click
     const t0 = Date.now();
+    await page.keyboard.press("F8"); // the player's way; the API below only if it does not take
+    for (let i = 0; i < 50 && !(await state(page)).on; i++) await page.waitForTimeout(200);
     let s = await state(page);
+    console.log("F8 took over:", s.on);
     while (!s.on && Date.now() - t0 < 60000) {
       await page.evaluate(() => (globalThis as any).__evioClient.takeover(true));
       await page.waitForTimeout(1000);
@@ -500,6 +504,11 @@ try {
       // small steps: ev.io's input drops a move over 100 px against the last one's direction (a spike)
       await page.mouse.move(640, 1720); for (let i = 1; i <= 20; i++) await page.mouse.move(640 + 15 * i, 1720 - 40 * i);
       await page.waitForTimeout(500); await look("turned");
+      // the wheel up to the end: through their eyes; then down again
+      for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, -100); await page.waitForTimeout(60); }
+      await page.waitForTimeout(500); await look("first-person");
+      for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 100); await page.waitForTimeout(60); }
+      await page.waitForTimeout(500); await look("wheel-back");
       await page.mouse.down(); await page.waitForTimeout(100); await page.mouse.up(); await page.waitForTimeout(800); await look("next");
       await page.mouse.down({ button: "right" }); await page.waitForTimeout(100); await page.mouse.up({ button: "right" }); await page.waitForTimeout(800); await look("previous");
       // P: the free camera, flown forward for a second
@@ -507,6 +516,17 @@ try {
       await page.keyboard.down("KeyW"); await page.waitForTimeout(1000); await page.keyboard.up("KeyW"); await page.waitForTimeout(300); await look("free-flown");
       await page.keyboard.press("KeyP"); await page.waitForTimeout(800); await look("follow-again");
       await second.close();
+    }],
+    ["flag", async () => {
+      // capture the flag: our camera put 14 m from each flag, looking at it (private rooms and lobbies only)
+      const f = await page.evaluate(async () => (await (globalThis as any).__evioClient.probe()).flags) as { at: number[] | null; carrier: number }[] | null;
+      console.log("flags:", JSON.stringify(f));
+      for (const [i, x] of (f ?? []).entries()) if (x.at) {
+        await page.evaluate(([a, b, c]) => (globalThis as any).__evioClient.camera({ mode: "free", pose: { position: [a, b + 3, c + 14], quaternion: [0, 0, 0, 1], fov: 70 } }), x.at);
+        await page.waitForTimeout(1500);
+        await page.screenshot({ path: path.join(outDir, `takeover-flag-${i + 1}.png`) });
+      }
+      await page.evaluate(() => (globalThis as any).__evioClient.camera({ mode: "first", pose: null }));
     }],
     ["die", async () => {
       // step 3.7b: our own HE and sticky grenades at our feet until we die (impulse grenades do no
@@ -651,6 +671,16 @@ try {
   }
   console.log(`ev.io's client walked on the server after the give-back: ${tried.join(", ")}`);
   if (moved < 1) exitCode = 1;
+  if (process.env.EVIO_TWICE === "1") {
+    // F8 again: a second takeover, then back
+    await page.keyboard.press("F8");
+    for (let i = 0; i < 50 && !(await state(page)).on; i++) await page.waitForTimeout(200);
+    await page.waitForTimeout(1500);
+    const again = await state(page);
+    console.log("second takeover:", again.on, again.note, again.error ?? "", "help lines:", await page.evaluate(() => [...document.querySelectorAll(".mini_map_view_full")].filter((e) => getComputedStyle(e).display !== "none").length));
+    await page.screenshot({ path: path.join(outDir, "takeover-second.png") });
+    if (!again.on) exitCode = 1;
+  }
   if (back.on || sent < 10) exitCode = 1;
 } catch (e) {
   if (e !== "done") { console.error(e); exitCode = 1; }

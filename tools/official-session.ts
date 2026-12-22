@@ -88,6 +88,11 @@ const page = ctx.pages()[0] ?? (await ctx.newPage());
 await page.goto("https://ev.io/", { waitUntil: "domcontentloaded", timeout: 90000 });
 console.log(`official session: play in the browser window${takeover ? " (F8: our client takes over, F7: save its record)" : " (our client only watches; F9 shows it)"}; close the window to save`);
 
+// our client must be there, or F8 does nothing (a crash at start once went unseen until the user played)
+for (let i = 0; i < 30 && !(await page.evaluate(() => !!(globalThis as any).__evioClient).catch(() => false)); i++) await new Promise((r) => setTimeout(r, 500));
+if (!(await page.evaluate(() => !!(globalThis as any).__evioClient).catch(() => false))) console.log("PROBLEM: our client did not start on the page:", await page.evaluate(() => (globalThis as any).__evioClientError ?? "no error kept (node tools/boot-check.ts shows it)").catch(String));
+else console.log("our client is running on the page");
+
 const pull = async () => {
   const p = ctx.pages()[0];
   if (!p) return;

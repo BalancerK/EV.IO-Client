@@ -32,7 +32,6 @@ export class ScreenEffects {
       this.svg.appendChild(p);
       return p;
     });
-    doc.documentElement.append(this.flash, this.svg);
   }
 
   /** a damage event on us (ev.io's _handleGettingHit): the angle from our yaw to the shooter */
@@ -48,6 +47,12 @@ export class ScreenEffects {
 
   /** every page frame while we play; off() when we stop */
   frame() {
+    // added here, not when made: we are made at document start, before the page has any element
+    // right after our canvas: over the drawing, under the HUD (the same z-index: the order decides)
+    if (!this.flash.isConnected) {
+      const canvas = document.getElementById("evio-client-canvas");
+      if (canvas) canvas.after(this.flash, this.svg); else document.documentElement.append(this.flash, this.svg);
+    }
     const now = performance.now(), dt = Math.min((now - this.last) / 1000, 0.1);
     this.last = now;
     this.pickup = Math.max(this.pickup - dt / 0.5, 0);

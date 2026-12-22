@@ -47,13 +47,14 @@ let renderStats: RenderStats | null = null, liveStats: any = null;
 let viewSettings = readViewSettings(null);
 const screenFx = new ScreenEffects(document);
 // ev.io's line under its minimap (its own style, mini_map_view_full); hidden on the full map
+// (ev.io's own line, there when its minimap was, is hidden while we play: see raise)
 let helpSpan: HTMLSpanElement | null = null;
 const minimapHelp = (shown: boolean, full: boolean) => {
-  if (shown && !helpSpan) { helpSpan = document.createElement("span"); helpSpan.innerText = "Press [X] to view full map"; helpSpan.classList.add("mini_map_view_full"); document.body.appendChild(helpSpan); }
+  if (shown && !helpSpan) { helpSpan = document.createElement("span"); helpSpan.innerText = "Press [X] to view full map"; helpSpan.classList.add("mini_map_view_full", "evio-client-help"); document.body.appendChild(helpSpan); }
   if (!shown && helpSpan) { helpSpan.remove(); helpSpan = null; }
   if (helpSpan) helpSpan.style.visibility = full ? "hidden" : "visible";
 };
-const audio = new GameAudio(() => soundsBase(document, location.href), () => { const v = g.Howler?.volume?.(); return typeof v === "number" ? (g.Howler._muted ? 0 : v) : 0.5; }, () => 2 * viewSettings.ambientVolume);
+const audio = new GameAudio(() => soundsBase(document, location.href), () => { const v = g.Howler?.volume?.(); return typeof v === "number" ? (g.Howler._muted ? 0 : v) : 0.5; });
 
 async function workerFrom(name: string): Promise<Worker> {
   const code: string = config.workers?.[name] ?? (await (await fetch(config.codeBase + name)).text());
@@ -119,7 +120,7 @@ async function start() {
   // "Killed by". ev.io keeps them up to date as it sleeps; none has a stacking parent, so z-index lifts them.
   const raise = document.createElement("style");
   raise.id = "evio-client-raise";
-  raise.textContent = "#chat-window,#chat_input,.chat-input-sending-to,#statsTableDivCont,#killMessagesDiv,#my_kill_div,#killed_by_div,#speedLinesDiv,#vignetteDiv,html.in_menu #game_menu_overlay{z-index:2147483647!important}";
+  raise.textContent = "#chat-window,#chat_input,.chat-input-sending-to,#statsTableDivCont,#killMessagesDiv,#my_kill_div,#killed_by_div,#speedLinesDiv,#vignetteDiv,.evio-client-help,html.in_menu #game_menu_overlay{z-index:2147483647!important}.mini_map_view_full:not(.evio-client-help){display:none!important}";
   // while we play, ev.io's own canvas under ours is hidden: the page then has one layer less to
   // combine into every frame (on a busy CPU that frame hand-off is what misses the display's deadline)
   const hideEvio = document.createElement("style");
@@ -140,18 +141,30 @@ async function start() {
   layout();
   addEventListener("keydown", (e) => {
     if (e.code === "F9") { resumeAfterMenu = false; if (gate.on) giveBack("F9"); else { mode = mode === "pip" ? "full" : mode === "full" ? "off" : "pip"; layout(); } }
-    if (e.code === "F8" && !e.repeat) { resumeAfterMenu = false; if (gate.on) giveBack("F8"); else askTakeover(); }
+    if (e.code === "F8" && !e.repeat) { resumeAfterMenu = false; if (gate.on) giveBack("F8"); else if (wantTakeover) { wantTakeover = false; takeoverNote = ""; say("EV.IO Client: takeover cancelled"); } else { askTakeover(); if (!wantTakeover) say("EV.IO Client: " + takeoverNote); } }
   }, true);
 
   const scoreboard = (on: boolean) => document.getElementById("statsTableDivCont")?.classList.toggle("isVisibleByTab", on);
   // ---- takeover (M3) ----
   let takeoverStats: any = null, takeoverNote = "", wantTakeover = false, modeBefore: Mode = mode;
+  // the render worker's minimap state (it reports only changes: kept for the next takeover)
+  let minimapShown = false, minimapFull = false;
+  // a line on the screen when F8 cannot take over (yet): our label is hidden while ev.io plays (mode "off")
+  const toast = document.createElement("div");
+  toast.id = "evio-client-toast";
+  toast.style.cssText = "position:fixed;left:50%;top:18%;transform:translateX(-50%);z-index:2147483647;font:14px/1.5 system-ui,sans-serif;color:#fff;background:rgba(0,0,0,.75);padding:6px 14px;border-radius:6px;pointer-events:none;display:none";
+  document.documentElement.append(toast);
+  let toastUntil = 0;
+  const say = (text: string) => { toast.textContent = text; toast.style.display = "block"; toastUntil = performance.now() + 3000; };
   // ev.io's menu during a takeover (a new map in battle royale, CLICK TO PLAY): ev.io plays its menu and
   // restarts its tick count, so we give the game back and take over again once it is back in the match,
   // which starts our ticks from its new count (step 3.7b)
   let resumeAfterMenu = false;
   setInterval(() => {
     const menu = document.documentElement.classList.contains("in_menu");
+    if (toastUntil && performance.now() > toastUntil) { toastUntil = 0; toast.style.display = "none"; }
+    // F8 before the game was ready (the map or movement code loading, still in the menu): asked again until it is
+    if (wantTakeover && !gate.on && performance.now() > askedAt + 1000) askTakeover();
     if (gate.on && menu) { giveBack("ev.io's menu"); resumeAfterMenu = true; }
     else if (resumeAfterMenu && !gate.on && !menu && liveStats?.localId) askTakeover();
   }, 250);
@@ -177,7 +190,9 @@ async function start() {
     a.download = `evio-client-session-${record.started.replace(/[:.]/g, "-")}.json`;
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   }, true);
+  let askedAt = 0;
   function askTakeover() {
+    askedAt = performance.now();
     if (!physics) return;
     const problem = buildProblem(build());
     if (problem) { takeoverNote = "no takeover: " + problem; wantTakeover = false; resumeAfterMenu = false; return; }
@@ -197,6 +212,7 @@ async function start() {
     if (m.started && !gate.on) {
       // asleep from here: ev.io's input is not sent, and it draws a few frames a second
       gate.on = true; frames.asleep = true; wantTakeover = false; takeoverNote = ""; resumeAfterMenu = false; record.takeovers++;
+      toastUntil = 0; toast.style.display = "none"; minimapHelp(minimapShown, minimapFull);
       modeBefore = mode; mode = "full"; layout();
       hudCanvas.style.display = "block"; sendHud({ type: "show", on: true });
       document.head?.append(raise, hideEvio);
@@ -208,7 +224,7 @@ async function start() {
       lockPointer();
       raf(sample);
     } else if (!m.started && gate.on) giveBack("the game socket closed");
-    else if (!m.started && wantTakeover && m.stats?.ready !== "ready") takeoverNote = "takeover waits: " + m.stats?.ready;
+    else if (!m.started && wantTakeover && m.stats?.ready !== "ready") { takeoverNote = "takeover waits: " + m.stats?.ready; say(`EV.IO Client: waiting (${m.stats?.ready}); F8 cancels`); }
   }
   function giveBack(why: string) {
     if (!gate.on) return;
@@ -223,6 +239,7 @@ async function start() {
     hudCanvas.style.display = "none"; sendHud({ type: "show", on: false });
     raise.remove(); hideEvio.remove(); scoreboard(false); audio.stop();
     speedLines = 0; drawSpeedLines(); screenFx.off(); minimapHelp(false, false);
+    render.postMessage({ type: "fullMap", down: false } satisfies RenderIn); // X still held: its release is ev.io's
     passiveCamera();
   }
   // M4 4.3: watching while ev.io plays, our view is ev.io's own (first person) in an online game: the
@@ -318,7 +335,7 @@ async function start() {
     if (ev.data.type === "probe") { probeReply?.(ev.data); probeReply = null; return; }
     if (ev.data.type === "trace") { traceReply?.(ev.data.rows); traceReply = null; return; }
     if (ev.data.type === "crosshair") { crosshairView.update(ev.data.hide ? null : ev.data); return; }
-    if (ev.data.type === "minimap") { minimapHelp(ev.data.shown, ev.data.full); return; }
+    if (ev.data.type === "minimap") { minimapShown = ev.data.shown; minimapFull = ev.data.full; if (gate.on) minimapHelp(minimapShown, minimapFull); return; }
     const s = renderStats, l = liveStats;
     label.textContent = `EV.IO Client · ${s ? `${s.backend} ${s.fps} fps ${s.frameMs} ms · ${s.map || "no map"} · ${s.players} players · ${s.status}` : "starting"}` +
       (l ? `\nlive: ${l.packets} packets · scans stopped ${l.scansStopped} · you ${l.localId ?? "?"}` : "\nlive: waiting for the game socket") + "   [F9]" +

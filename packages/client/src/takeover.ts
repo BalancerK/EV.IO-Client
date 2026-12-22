@@ -245,7 +245,7 @@ export class Takeover {
     this.view0 = this.view1 = { tick: view.tick ?? 0, tickVer: view.tickVer ?? 0 };
     this.alive = false;
     this.predictedHits.clear(); // their ticks were the last takeover's
-    this.run++; this.hurtTick = -99999; this.earRing = null; this.usableKey = ""; this.screenSent = { outside: false, zombie: false }; this.shotAngles = []; this.ambientUrl = ""; this.loops.clear(); this.bombSounds.clear(); this.windAt = -Infinity;
+    this.run++; this.hurtTick = -99999; this.earRing = null; this.usableKey = ""; this.screenSent = { outside: false, zombie: false }; this.shotAngles = []; this.loops.clear(); this.bombSounds.clear(); this.windAt = -Infinity;
     this.active = this.stats.active = true;
     this.follow(players);
     return true;
@@ -722,7 +722,6 @@ export class Takeover {
   /** plant / defuse sounds playing, by tag */
   private readonly bombSounds = new Set<string>();
   private windAt = -Infinity;
-  private ambientUrl = "";
   /** the takeover's settings from the page (ev.io's PlayerSettings) */
   settings = { disableFairy: false };
 
@@ -742,7 +741,7 @@ export class Takeover {
   /**
    * ev.io's per-frame sounds (AudioPlayer.renderFrame and onTick's loops): the slide, the rain, the
    * gliding wind (its volume by the fall speed), resurrections, the dance music, bomb planting and
-   * defusing, the map's ambient track.
+   * defusing. (The map's ambient track is ev.io's: it plays on while its game sleeps.)
    */
   /** the ear ring playing (ev.io's _refresEarringSound: 0.125 quieter a second, then stopped) */
   private earRing: { volume: number; at: number } | null = null;
@@ -783,13 +782,6 @@ export class Takeover {
     }
     for (const tag of this.loops.keys()) if (tag.startsWith("res") && !(tag.slice(3) in players)) { this.sounds.push({ name: "", volume: 0, tag, stop: true }); this.loops.delete(tag); }
     this.runLoop("dance", !!dance, () => new SoundLoop("dance", "dance1", 8400, "dance1", 8400, dance, 0.7, now), dance, now);
-    // the map's ambient track (ev.io: twice its ambient volume setting, again when it ends)
-    const u = String(this.room.ambientURL ?? ""), url = u === "" ? "" : u.includes("http") ? u : "https://ev.io/" + u;
-    if (url !== this.ambientUrl) {
-      if (this.ambientUrl) this.sounds.push({ name: "", volume: 0, tag: "ambient", stop: true });
-      this.ambientUrl = url;
-      if (url && me && Number(me.joinState) !== 0) this.sounds.push({ name: url, volume: 1, tag: "ambient", ambient: true, loop: true });
-    }
   }
 
   /**

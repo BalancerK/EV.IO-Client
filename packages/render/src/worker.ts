@@ -760,8 +760,8 @@ function onWorld(m: WorldMessage) {
     for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); held.delete(c); slotOf.delete(c); effects?.dropFeet(c); flashes?.drop(c); dropDeath(c); characters.delete(slot); characterSkin.delete(slot); skinRetryAt.delete(slot); }
   } else if (m.type === "tick") { if (m.projectiles) projectilesByTick.set(m.tick, m.projectiles); if (projectilesByTick.size > 60) for (const k of projectilesByTick.keys()) { if (k < m.tick - 50) projectilesByTick.delete(k); else break; }
     clock.push(m.buffer, m.sync); if (m.bullets) { pendingBullets.push({ tick: m.tick, list: m.bullets }); if (pendingBullets.length > 40) pendingBullets.shift(); }
-    if (m.pads) padsUsed.push(...m.pads);
-    if (m.flags) { flagsByTick.set(m.tick, m.flags); if (flagsByTick.size > 8) flagsByTick.delete(flagsByTick.keys().next().value!); }
+    if (m.pads) { padsUsed.push(...m.pads); if (padsUsed.length > 40) padsUsed.splice(0, padsUsed.length - 40); }
+    if (m.flags) { flagsByTick.set(m.tick, m.flags); if (flagsByTick.size > 30) flagsByTick.delete(flagsByTick.keys().next().value!); }
     if (m.myHit) { pendingMyHits.push(m.tick); if (pendingMyHits.length > 20) pendingMyHits.shift(); }
     if (m.numbers && hudPort) { pendingNumbers.push({ tick: m.tick, list: m.numbers }); if (pendingNumbers.length > 40) pendingNumbers.shift(); } }
 }
@@ -993,9 +993,9 @@ function render() {
   zoneWall?.frame(zoneNow, zoneInfo?.color ?? 0, f, camera.far);
   // ev.io's minimap: built once the map is in, shown while we play (joinState 1-3)
   const minimapMode = !!cur && (!!(cur[3] & RF.MINIMAP) || !!zoneInfo);
-  if (minimapMode && mapCircle && status === "map ready" && minimap.builtFor !== loadedMap) {
+  if (minimapMode && mapCircle && status === "map ready" && minimap.builtFor !== (zoneInfo ? "zone " : "") + loadedMap) {
     const hide = ([sky, effects?.group, marks?.group, zoneWall?.mesh] as (THREE.Object3D | null | undefined)[]).filter((o): o is THREE.Object3D => !!o);
-    minimap.build(renderer, scene, loadedMap, mapCircle, zoneInfo ? 3 : 2, !!zoneInfo, mapBackground, hide);
+    minimap.build(renderer, scene, (zoneInfo ? "zone " : "") + loadedMap, mapCircle, zoneInfo ? 3 : 2, !!zoneInfo, mapBackground, hide);
   }
   {
     const lj = local && cur ? cur[HEADER + local.slot * PLAYER_STRIDE + P.JOIN_STATE] : -1;
@@ -1286,7 +1286,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
       const c = characters.get(r.slot);
       if (c) players[r.id] = { pos: c.object.position.toArray().map((v) => +v.toFixed(3)), visible: c.object.visible };
     }
-    post({ type: "probe", players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), camBranch, spec: { on: specOn, follow: specFollow, free: specFree, looks: specLooks, yaw: +specYaw.toFixed(2), pitch: +specPitch.toFixed(2), held: [...specHeld] }, victors: cur ? roster.map((r) => { const o = HEADER + r.slot * PLAYER_STRIDE; return [r.slot, cur![o + P.SCORE], cur![o + P.JOIN_STATE], cur![o + P.HEALTH], cur![o + P.DEAD_COUNTER]]; }) : null, gameOverTicks, deathTarget: deathTarget.toArray(), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] }, camera: { position: camera.position.toArray().map((v) => +v.toFixed(3)), rotation: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)], fov: +camera.fov.toFixed(2), mode, live: !!livePose, zooming: livePose?.cur.zooming, weapon: livePose?.cur.equippedWeaponId, fp: livePose ? weapons[livePose.cur.equippedWeaponId]?.fp : undefined, zooms: viewSettings.zooms } } as any);
+    post({ type: "probe", flags: cur ? flagsByTick.get(cur[0]) ?? null : null, players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), camBranch, spec: { on: specOn, follow: specFollow, free: specFree, looks: specLooks, yaw: +specYaw.toFixed(2), pitch: +specPitch.toFixed(2), held: [...specHeld] }, victors: cur ? roster.map((r) => { const o = HEADER + r.slot * PLAYER_STRIDE; return [r.slot, cur![o + P.SCORE], cur![o + P.JOIN_STATE], cur![o + P.HEALTH], cur![o + P.DEAD_COUNTER]]; }) : null, gameOverTicks, deathTarget: deathTarget.toArray(), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] }, camera: { position: camera.position.toArray().map((v) => +v.toFixed(3)), rotation: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)], fov: +camera.fov.toFixed(2), mode, live: !!livePose, zooming: livePose?.cur.zooming, weapon: livePose?.cur.equippedWeaponId, fp: livePose ? weapons[livePose.cur.equippedWeaponId]?.fp : undefined, zooms: viewSettings.zooms } } as any);
   }
   else if (m.type === "view") { viewSettings = m.settings; viewWeaponPath = ""; }
   else if (m.type === "camera") {

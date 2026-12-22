@@ -23,12 +23,10 @@ export class GameAudio {
   private base = "";
   private readonly where: () => string;
   private readonly volume: () => number;
-  private readonly ambientVolume: () => number;
   /**
-   * where: the sounds folder, asked at the first start (ev.io's page sets it after we load);
-   * ambientVolume: ev.io's ambient volume setting (a map's ambient track plays at twice it)
+   * where: the sounds folder, asked at the first start (ev.io's page sets it after we load)
    */
-  constructor(where: () => string, volume: () => number, ambientVolume: () => number = () => 0.5) { this.where = where; this.volume = volume; this.ambientVolume = ambientVolume; }
+  constructor(where: () => string, volume: () => number) { this.where = where; this.volume = volume; }
 
   /** On a user gesture (the takeover's key or click): make or wake the context, fetch the files. */
   start() {
@@ -57,7 +55,7 @@ export class GameAudio {
       if (s.stop) { this.stopTag(s.tag, s.fadeMs); continue; }
       if (s.update) {
         const t = s.tag ? this.tagged.get(s.tag) : undefined;
-        if (t) { t.gain.gain.setTargetAtTime(s.volume * (s.ambient ? this.ambientVolume() : 1), ctx.currentTime, 0.02); t.pan.pan.value = s.pan; }
+        if (t) { t.gain.gain.setTargetAtTime(s.volume, ctx.currentTime, 0.02); t.pan.pan.value = s.pan; }
         continue;
       }
       const files = this.loaded.get(s.name);
@@ -66,7 +64,7 @@ export class GameAudio {
       src.buffer = files[Math.floor(Math.random() * files.length)];
       src.loop = !!s.loop;
       const gain = ctx.createGain();
-      gain.gain.value = s.volume * (s.ambient ? this.ambientVolume() : 1);
+      gain.gain.value = s.volume;
       let node: AudioNode = gain, pan: StereoPannerNode | null = null;
       // a tagged sound gets a panner even centred: its place can change while it plays
       if (s.pan || s.tag) { pan = ctx.createStereoPanner(); pan.pan.value = s.pan; gain.connect(pan); node = pan; }

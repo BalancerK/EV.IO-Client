@@ -59,11 +59,11 @@ export function readInputConfig(stored: string | null): InputConfig {
  * its setting in customZoomSetting), low-detail weapons, and hiding the gun while aiming.
  */
 export interface ViewSettings { fov: number; horizontalFOV: boolean; zooms: Record<string, number>; lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean; disableBulletTracers: boolean; disableBulletImpactSmoke: boolean; disableBulletSparks: boolean;
-  /** ev.io's ambient volume (a map's ambient track at twice it), "disable fairy" (also stops the rain), one-click teleport */
-  ambientVolume: number; disableFairy: boolean; oneClickTP: boolean }
+  /** "disable fairy" (also stops the rain), one-click teleport */
+  disableFairy: boolean; oneClickTP: boolean }
 const DEFAULT_ZOOMS = { zoomDEagle: 30, zoomSMG: 30, zoomAr: 30, zoomHandgun: 30, zoomLaser: 30, zoomShotgun: 30, zoomSniper: 40, zoomBR: 30 };
 export function readViewSettings(stored: string | null): ViewSettings {
-  const v: ViewSettings = { fov: 90, horizontalFOV: false, zooms: { ...DEFAULT_ZOOMS }, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false, disableBulletTracers: false, disableBulletImpactSmoke: false, disableBulletSparks: false, ambientVolume: 0.5, disableFairy: false, oneClickTP: false };
+  const v: ViewSettings = { fov: 90, horizontalFOV: false, zooms: { ...DEFAULT_ZOOMS }, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false, disableBulletTracers: false, disableBulletImpactSmoke: false, disableBulletSparks: false, disableFairy: false, oneClickTP: false };
   if (!stored) return v;
   try {
     const s = JSON.parse(stored) ?? {};
@@ -77,7 +77,6 @@ export function readViewSettings(stored: string | null): ViewSettings {
     v.disableBulletTracers = !!s.disableBulletTracers;
     v.disableBulletImpactSmoke = !!s.disableBulletImpactSmoke;
     v.disableBulletSparks = !!s.disableBulletSparks;
-    if (Number.isFinite(s.ambientVolume)) v.ambientVolume = s.ambientVolume;
     v.disableFairy = !!s.disableFairy;
     v.oneClickTP = !!s.oneClickTP;
     for (const [k, n] of Object.entries(s)) if (/^zoom[A-Z]/.test(k) && Number.isFinite(n)) v.zooms[k] = n as number;

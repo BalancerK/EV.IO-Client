@@ -39,12 +39,11 @@ export const DEFAULT_FALLOFF = 60, THIRD_PARTY_FIRE_VOLUME = 0.35, STEP_SOUND_PE
 /**
  * tag: the sound can be changed or stopped later by its tag (a new one with the tag stops the old);
  * update: no new sound, the tagged one's volume and pan change (ev.io's Howl.volume on a playing one);
- * fadeMs: with stop, fades out first; ambient: scaled by ev.io's ambient volume setting, not the master;
- * name: a file of SOUND_FILES, or a full URL (a map's ambient track).
+ * fadeMs: with stop, fades out first; name: a file of SOUND_FILES, or a full URL.
  */
-export interface SoundCue { name: string; volume: number; x?: number; y?: number; z?: number; falloff?: number; delayMs?: number; tag?: string; stop?: boolean; update?: boolean; fadeMs?: number; ambient?: boolean; loop?: boolean }
+export interface SoundCue { name: string; volume: number; x?: number; y?: number; z?: number; falloff?: number; delayMs?: number; tag?: string; stop?: boolean; update?: boolean; fadeMs?: number; loop?: boolean }
 /** A sound ready for the page: its volume and pan worked out (the render worker's camera). */
-export interface SoundPlay { name: string; volume: number; pan: number; delayMs?: number; tag?: string; stop?: boolean; update?: boolean; fadeMs?: number; ambient?: boolean; loop?: boolean }
+export interface SoundPlay { name: string; volume: number; pan: number; delayMs?: number; tag?: string; stop?: boolean; update?: boolean; fadeMs?: number; loop?: boolean }
 
 /** ev.io's getVolumeModifier and getSound's stereo for a camera at c looking along forward (fx, fz). */
 export function placeSound(cue: SoundCue, cx: number, cy: number, cz: number, fx: number, fz: number): SoundPlay | null {
@@ -62,7 +61,7 @@ export function placeSound(cue: SoundCue, cx: number, cy: number, cz: number, fx
   volume = Math.min(volume, 1);
   if (cue.update) return { name: cue.name, volume: Math.max(volume, 0), pan, tag: cue.tag, update: true };
   if (volume <= 0) return null;
-  return { name: cue.name, volume, pan, ...(cue.delayMs ? { delayMs: cue.delayMs } : {}), ...(cue.tag ? { tag: cue.tag } : {}), ...(cue.ambient ? { ambient: true } : {}), ...(cue.loop ? { loop: true } : {}) };
+  return { name: cue.name, volume, pan, ...(cue.delayMs ? { delayMs: cue.delayMs } : {}), ...(cue.tag ? { tag: cue.tag } : {}), ...(cue.loop ? { loop: true } : {}) };
 }
 
 type At = { x: number; y: number; z: number } | null;

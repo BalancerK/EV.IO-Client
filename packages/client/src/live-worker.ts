@@ -159,7 +159,7 @@ self.onmessage = (ev: MessageEvent) => {
   else if (m.type === "physics") takeover.setPhysics(m.sources).then(() => post({ type: "takeover", started: takeover.active, stats: takeover.stats }), (err) => post({ type: "error", message: "movement code: " + err }));
   else if (m.type === "takeover") {
     if (m.settings) takeover.settings = { ...takeover.settings, ...m.settings };
-    if (m.on) { takeover.start(state, localId); loadSkinSounds(); } else takeover.stop();
+    if (m.on) { takeover.start(state, localId); speedLinesSent = 0; loadSkinSounds(); } else takeover.stop();
     post({ type: "takeover", started: takeover.active, stats: takeover.stats });
   } else if (m.type === "input") {
     const r = takeover.frame(m.sample, m.armed);
