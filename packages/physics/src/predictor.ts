@@ -66,12 +66,12 @@ export const SERVER_OWNED = ["joinState", "abilityBuild", "attributes", "primary
   "isBot", "botStrength", "isBoss", "isZombie", "fractalUid", "elo", "bonusNFTMultiplier"] as const;
 
 /** maxError: the largest distance between our position and the server's for the same tick */
-export interface PredictorStats { ticks: number; checked: number; corrections: number; noMatch: number; replayed: number; lastDiff: string; maxError: number }
+export interface PredictorStats { ticks: number; checked: number; corrections: number; noMatch: number; replayed: number; lastDiff: string; maxError: number; /** ticks not simulated (round not running), and why the last one */ held: number; heldWhy: string }
 
 export class Predictor {
   /** The predicted local player (physics names). */
   ps: Ps | null = null;
-  readonly stats: PredictorStats = { ticks: 0, checked: 0, corrections: 0, noMatch: 0, replayed: 0, lastDiff: "", maxError: 0 };
+  readonly stats: PredictorStats = { ticks: 0, checked: 0, corrections: 0, noMatch: 0, replayed: 0, lastDiff: "", maxError: 0, held: 0, heldWhy: "" };
   private readonly ring: Entry[] = [];
   private readonly toQ: Record<string, string>;
   private readonly settings: unknown;
@@ -162,8 +162,11 @@ export class Predictor {
     if (!c) return true;
     const V = this.phys._THREE.Vector3;
     for (const k of SERVER_OWNED) this.assign(ps, k, c.player[k], V);
-    if (c.matchState === 1 || c.matchState === 2) return false;
-    return c.ticksLeft - (serverTick - c.tick) > 0;
+    if (c.matchState === 1 || c.matchState === 2) { this.stats.held++; this.stats.heldWhy = `matchState ${c.matchState}`; return false; }
+    // held only when the round's time is known to be out (an unknown tick does not stop the player)
+    const run = !(c.ticksLeft - (serverTick - c.tick) <= 0);
+    if (!run) { this.stats.held++; this.stats.heldWhy = `ticksLeft ${c.ticksLeft} - (serverTick ${serverTick} - state tick ${c.tick})`; }
+    return run;
   }
 
   reset(player: Record<string, any>): void {

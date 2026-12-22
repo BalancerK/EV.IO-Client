@@ -84,9 +84,13 @@ export function installSocketTap(emit: (e: TapEvent) => void): SocketGate {
     current = sock;
     const send = sock.send.bind(sock);
     ownSend = send;
-    sock.addEventListener("open", () => emit({ kind: "open", url }));
-    sock.addEventListener("close", () => { emit({ kind: "close" }); if (current === sock) { current = null; ownSend = null; } });
+    // Only the newest game socket is passed on (M4 4.4): ev.io opens a room's socket before the last one
+    // (its home page's game behind the menu) has closed, and a late packet of the old one decoded into the
+    // new room's fresh state left its tick NaN for good; a late close ended a takeover
+    sock.addEventListener("open", () => { if (current === sock) emit({ kind: "open", url }); });
+    sock.addEventListener("close", () => { if (current === sock) { emit({ kind: "close" }); current = null; ownSend = null; } });
     sock.addEventListener("message", (ev: { data: unknown }) => {
+      if (current !== sock) return;
       const d = ev.data;
       if (typeof d === "string") emit({ kind: "text", data: d });
       else if (d instanceof Blob) d.arrayBuffer().then((b) => emit({ kind: "binary", data: b })); // ev.io sets arraybuffer; kept for safety

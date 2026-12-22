@@ -14,7 +14,7 @@
 //               { type: "sounds", list }            sounds to play now (SoundPlay[], step 3.6)
 import { readStatePacket } from "./guards.ts";
 import schema from "../../protocol/schema/1-7-1.json" with { type: "json" };
-import { StateDecoder, type Schema, type StateView } from "../../protocol/src/decode.ts";
+import { emptyStateView, StateDecoder, type Schema, type StateView } from "../../protocol/src/decode.ts";
 import { SnapshotPacker, type WorldMessage } from "../../world/src/snapshot.ts";
 import { parseWeaponList, weaponIcons, weaponListOf } from "../../world/src/weapons.ts";
 import { packProjectiles, projectileLooks } from "../../world/src/projectiles.ts";
@@ -28,10 +28,12 @@ const takeover = new Takeover(names.names);
 
 const decoder = new StateDecoder(schema as unknown as Schema);
 let port: MessagePort | null = null;
-let state: StateView = { fullGameState: {} };
+let state: StateView = emptyStateView();
 let lastMatchState: unknown;
 let packer = new SnapshotPacker();
 let mapUrl = "";
+let sinceOpen = 0;
+const openLog: string[] = [];
 let arrivedAt = 0;
 const arrival = { gapMax: 0, gaps100: 0 };
 let localId: string | null = null;
@@ -80,14 +82,14 @@ function onEventReply(json: string) {
 }
 
 function reset() {
-  state = { fullGameState: {} }; lastMatchState = undefined;
+  state = emptyStateView(); lastMatchState = undefined;
   packer = new SnapshotPacker();
   mapUrl = "";
   send({ type: "roster", roster: [] });
 }
 
 function onTap(e: TapEvent) {
-  if (e.kind === "open") { stats.connections++; reset(); return; }
+  if (e.kind === "open") { stats.connections++; reset(); sinceOpen = 0; openLog.length = 0; return; }
   if (e.kind === "close") { if (takeover.active) { takeover.stop(); post({ type: "takeover", started: false, stats: takeover.stats }); } return; }
   if (e.kind === "sent") { takeover.onEvioSent(e.data); return; }
   if (e.kind === "text") {
@@ -102,6 +104,12 @@ function onTap(e: TapEvent) {
   if (arrivedAt) { const gap = at - arrivedAt; arrival.gapMax = Math.max(arrival.gapMax, Math.round(gap)); if (gap > 100) arrival.gaps100++; }
   arrivedAt = at;
   const read = readStatePacket(decoder, state, new Uint8Array(e.data));
+  // the first messages of a connection, and the first fault after it (M4 4.4: a tick lost)
+  if (++sinceOpen <= 4 || (!read.ok && openLog.length < 8)) {
+    const b = read.packet?.[2];
+    openLog.push(`#${sinceOpen} ${read.ok ? "ok" : read.reason.slice(0, 60)} ${e.data.byteLength} bytes, body ${Array.isArray(b) ? b.length + " starting " + JSON.stringify(b.slice(0, 4)).slice(0, 60) : "-"}, tick ${read.result?.state.tick}`);
+    (stats as any).openLog = openLog;
+  }
   if (!read.ok) {
     if (read.result) stats.scansStopped++; else if (read.reason.startsWith("a message of a shape")) stats.notState++; else stats.decodeErrors++;
     stats.lastFault = read.reason;
@@ -128,7 +136,7 @@ function onTap(e: TapEvent) {
   updateHud();
   // the match state when it changes (step 3.7b: the end of a match), else every 40 packets
   const matchChanged = g.matchState !== lastMatchState; lastMatchState = g.matchState;
-  if (matchChanged || stats.packets % 40 === 0) { post({ type: "live", ...stats, arrivalGapMax: arrival.gapMax, arrivalGaps100: arrival.gaps100, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState, matchState: g.matchState ?? 0, takeoverTick: takeover.stats.localTick, takeoverSent: takeover.stats.packetsSent, takeoverActive: takeover.active, serverTick: g.tick ?? state.tick }); arrival.gapMax = 0; arrival.gaps100 = 0; }
+  if (matchChanged || stats.packets % 40 === 0) { post({ type: "live", ...stats, arrivalGapMax: arrival.gapMax, arrivalGaps100: arrival.gaps100, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState, matchState: g.matchState ?? 0, ticksLeft: g.ticksLeftInRound, takeoverTick: takeover.stats.localTick, takeoverSent: takeover.stats.packetsSent, takeoverActive: takeover.active, serverTick: g.tick ?? state.tick }); arrival.gapMax = 0; arrival.gaps100 = 0; }
 }
 
 self.onmessage = (ev: MessageEvent) => {

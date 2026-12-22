@@ -53,3 +53,17 @@ test("every injected fault is caught, at any point of the recorded match", () =>
   }
   assert.ok(tried > 50 && caught === tried, `${caught}/${tried}`);
 });
+
+test("a connection's first packet without its tick counts from ev.io's empty view (0); a lost tick is a fault", () => {
+  const decoder = new StateDecoder(schema171 as Schema);
+  // official servers leave the tick out of a new room's first packet: ev.io counts it from 0
+  const first = readStatePacket(decoder, null, encode([0, 0, [7, 4800]]));
+  assert.equal(first.ok, true);
+  assert.equal(first.result!.state.tick, 1);
+  assert.equal(first.result!.state.fullGameState.tick, 1);
+  assert.equal(first.result!.state.fullGameState.ticksLeftInRound, 4800);
+  // a state that lost its tick (decoded onto a view that had none) is refused
+  const lost = readStatePacket(decoder, { fullGameState: {} }, encode([0, 0, []]));
+  assert.equal(lost.ok, false);
+  assert.match((lost as { reason: string }).reason, /without a tick/);
+});

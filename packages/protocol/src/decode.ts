@@ -34,6 +34,16 @@ export type Obj = Record<string, any>;
 /** ev.io's state view: { tick, tickVer, fullGameState }. */
 export interface StateView { tick?: number; tickVer?: number; fullGameState: Obj }
 
+/**
+ * The view a connection's first packet is decoded onto: ev.io's GameStateView.createEmpty (1-7-1), its
+ * counting fields only. A packet leaves out a counter that follows on (tick = previous + 1, the round's
+ * ticks left = previous - 1): official servers leave out even the first packet's tick (a new room),
+ * which ev.io then counts from 0. The sim always sends it.
+ */
+export function emptyStateView(): StateView {
+  return { tick: 0, tickVer: 0, fullGameState: { tick: 0, tickVer: 0, ticksLeftInRound: 4800, roundWillEndIn: -1 } };
+}
+
 export interface DecodeResult {
   state: StateView;
   /** Body values consumed by the scan. Less than body.length means the scan stopped early: an unknown,
@@ -60,7 +70,7 @@ export class StateDecoder {
 
   /** Applies one packet body onto a copy of `previous` (null for the first packet). */
   decode(previous: StateView | null, body: readonly unknown[]): DecodeResult {
-    const state: StateView = previous ? structuredClone(previous) : { fullGameState: {} };
+    const state: StateView = previous ? structuredClone(previous) : emptyStateView();
     state.fullGameState ??= {};
     const cursor = { i: 0 };
     this.scan(this.root, body, cursor, state as Obj, state.fullGameState);

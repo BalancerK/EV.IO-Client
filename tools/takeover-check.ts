@@ -21,7 +21,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pullRecorder, RECORDER_PATCH, recorderScript } from "./recorder.ts";
-import { CAMERA_PATCH, HARMLESS_BOTS, JITTER, type FilePatch, joinCustomLobby, launchWithExtension, makeHarnessExtension, openCustomLobby, root } from "./harness.ts";
+import { CAMERA_PATCH, HARMLESS_BOTS, JITTER, openOfficialPrivate, type FilePatch, joinCustomLobby, launchWithExtension, makeHarnessExtension, openCustomLobby, root } from "./harness.ts";
 
 const map = process.env.EVIO_MAP || "Winter-Evasion";
 const bots = Number(process.env.EVIO_BOTS ?? 2);
@@ -32,7 +32,7 @@ const built = (f: string) => fs.readFileSync(path.join(dist, f), "utf8");
 const outDir = path.join(root, "work/shots");
 fs.mkdirSync(outDir, { recursive: true });
 const codeBase = "https://ev.io/__evio_client/";
-const initScript = `if (window.top === window) {\nglobalThis.__EVIO_CLIENT__ = ${JSON.stringify({ codeBase, physicsBase: codeBase + "sim/", mode: "off" })};\n${built("overlay.js")}\n}`;
+const initScript = `if (window.top === window) {\nglobalThis.__EVIO_CLIENT__ = ${JSON.stringify({ codeBase, physicsBase: codeBase + "sim/", mode: "off", harness: true })};\n${built("overlay.js")}\n}`;
 
 // bots never fire, unless a run lets them (EVIO_BOT_DAMAGE > 0, for deaths: step 3.7b)
 // EVIO_DEBUG_SIM: count the bots' fire frames and the hits they land (globalThis.__botDebug in the sim's worker)
@@ -66,7 +66,12 @@ try {
   if (jitter) await ctx.addInitScript({ content: `globalThis.__evioJitter = ${JSON.stringify(jitter)};` });
   // EVIO_SETTINGS: ev.io's stored settings (localStorage "ev_settings_k", ev.io's format) before ev.io loads
   if (process.env.EVIO_SETTINGS) await ctx.addInitScript({ content: `if (location.hostname === "ev.io" && window.top === window && !sessionStorage.getItem("evioSettingsSet")) { localStorage.setItem("ev_settings_k", ${JSON.stringify(process.env.EVIO_SETTINGS)}); sessionStorage.setItem("evioSettingsSet", "1"); }` });
-  const { page, worker } = await openCustomLobby(ctx, "evio-client-takeover", map, initScript, process.env.EVIO_START_MODE ? { gameMode: process.env.EVIO_START_MODE } : {});
+  // EVIO_OFFICIAL=1: a private room on ev.io's official servers, made through ev.io's own menu as a guest
+  // (only the harness is in it; EVIO_START_MODE picks ev.io's mode id). There is no sim: its settings are skipped
+  const official = process.env.EVIO_OFFICIAL === "1";
+  const { page, worker } = official
+    ? { page: await openOfficialPrivate(ctx, { initScript, bots, mode: process.env.EVIO_START_MODE, map: process.env.EVIO_OFFICIAL_MAP, shots: path.join(root, "work") }), worker: null }
+    : await openCustomLobby(ctx, "evio-client-takeover", map, initScript, process.env.EVIO_START_MODE ? { gameMode: process.env.EVIO_START_MODE } : {});
   page.on("console", (m) => { if (/evio-client|error/i.test(m.text())) console.error("[page]", m.text().slice(0, 300)); });
   page.on("pageerror", (e) => console.error("[page error]", String(e.stack ?? e).slice(0, 600)));
   const t0run = Date.now(), since = () => ((Date.now() - t0run) / 1000).toFixed(1) + " s";
@@ -77,17 +82,17 @@ try {
   for (const w of page.workers()) w.on("close", () => console.error("[worker closed]", w.url().slice(-40), since()));
   page.on("worker", (w) => w.on("close", () => console.error("[worker closed]", w.url().slice(-40), since())));
   await page.locator("#canvas").click();
-  await page.waitForFunction(() => !!(globalThis as any).__EVIO_EXT_GAME_SOCKET__, null, { timeout: 60000 });
+  await page.waitForFunction((off) => off ? (globalThis as any).__evioClient?.stats?.live?.packets > 0 : !!(globalThis as any).__EVIO_EXT_GAME_SOCKET__, official, { timeout: 60000 });
   for (let i = 0; i < 20 && !(await page.evaluate(() => !!document.pointerLockElement)); i++) {
     await page.waitForTimeout(1000);
     await page.bringToFront();
     await page.mouse.click(640, 360);
   }
   if (!(await page.evaluate(() => !!document.pointerLockElement))) throw new Error("ev.io did not enter the game (no pointer lock)");
-  if (process.env.EVIO_BUFFER) await worker.evaluate(`sim.gameServer.settings.set("inputBufferDepth", ${Number(process.env.EVIO_BUFFER)}, "evio-client-takeover")`);
+  if (process.env.EVIO_BUFFER) await worker?.evaluate(`sim.gameServer.settings.set("inputBufferDepth", ${Number(process.env.EVIO_BUFFER)}, "evio-client-takeover")`);
   // EVIO_RAY_DEBUG=1: the sim's per-shot log (client ray taken or not, its id) and hits, printed at the end
-  if (process.env.EVIO_RAY_DEBUG === "1") await worker.evaluate(`globalThis.__rayLog = []; { const o = console.log; console.log = (...a) => { const s = a.map(String).join(" "); if (s.includes("[evio-ray]") || s.includes("[evio-local] hit")) __rayLog.push(s); o(...a); }; } sim.gameServer.settings.set("rayDebug", true, "evio-client-takeover");`);
-  await worker.evaluate(`sim.gameServer.settings.set("botDamageMult", ${Number(process.env.EVIO_BOT_DAMAGE ?? 0)}, "evio-client-takeover");${process.env.EVIO_BOT_LEVEL ? ` sim.gameServer.settings.set("botLevel", ${Number(process.env.EVIO_BOT_LEVEL)}, "evio-client-takeover");` : ""} sim.gameServer.settings.set("throwableCooldownScale", 0, "evio-client-takeover");${process.env.EVIO_GAME_MODE ? ` sim.gameServer.settings.set("gameMode", ${JSON.stringify(process.env.EVIO_GAME_MODE)}, "evio-client-takeover");` : ""}${process.env.EVIO_ROUND_TICKS ? ` sim.gameServer.settings.set("roundTicks", ${Number(process.env.EVIO_ROUND_TICKS)}, "evio-client-takeover"); ${["ltsRoundTicks", "sndRoundTicks"].map((k) => `sim.gameServer.settings.set("${k}", ${Math.max(200, Number(process.env.EVIO_ROUND_TICKS))}, "evio-client-takeover");`).join(" ")} sim.gameServer.settings.set("ltsSubRounds", 1, "evio-client-takeover"); sim.gameServer.settings.set("sndSubRounds", 2, "evio-client-takeover");` : ""} for (let i = 0; i < ${bots}; i++) sim.gameServer.spawnBot({});`);
+  if (process.env.EVIO_RAY_DEBUG === "1") await worker?.evaluate(`globalThis.__rayLog = []; { const o = console.log; console.log = (...a) => { const s = a.map(String).join(" "); if (s.includes("[evio-ray]") || s.includes("[evio-local] hit")) __rayLog.push(s); o(...a); }; } sim.gameServer.settings.set("rayDebug", true, "evio-client-takeover");`);
+  await worker?.evaluate(`sim.gameServer.settings.set("botDamageMult", ${Number(process.env.EVIO_BOT_DAMAGE ?? 0)}, "evio-client-takeover");${process.env.EVIO_BOT_LEVEL ? ` sim.gameServer.settings.set("botLevel", ${Number(process.env.EVIO_BOT_LEVEL)}, "evio-client-takeover");` : ""} sim.gameServer.settings.set("throwableCooldownScale", 0, "evio-client-takeover");${process.env.EVIO_GAME_MODE ? ` sim.gameServer.settings.set("gameMode", ${JSON.stringify(process.env.EVIO_GAME_MODE)}, "evio-client-takeover");` : ""}${process.env.EVIO_ROUND_TICKS ? ` sim.gameServer.settings.set("roundTicks", ${Number(process.env.EVIO_ROUND_TICKS)}, "evio-client-takeover"); ${["ltsRoundTicks", "sndRoundTicks"].map((k) => `sim.gameServer.settings.set("${k}", ${Math.max(200, Number(process.env.EVIO_ROUND_TICKS))}, "evio-client-takeover");`).join(" ")} sim.gameServer.settings.set("ltsSubRounds", 1, "evio-client-takeover"); sim.gameServer.settings.set("sndSubRounds", 2, "evio-client-takeover");` : ""} for (let i = 0; i < ${bots}; i++) sim.gameServer.spawnBot({});`);
   await page.waitForFunction(() => (globalThis as any).__evioClient?.stats?.live?.packets > 40, null, { timeout: 60000 });
 
   // ev.io's own corrections (baseline): it logs each one
@@ -103,6 +108,9 @@ try {
     return { localTick: t, corrections: evioDiverged, checked: t, packetsSent: t, starved: 0, on: true, fps: s.fps, note: "", error: s.error };
   };
   if (!baseline) {
+    console.log("connection start (before takeover):", JSON.stringify(await page.evaluate(() => (globalThis as any).__evioClient.stats.live?.openLog)));
+    // EVIO_TAKEOVER_AFTER=n: ev.io plays n seconds first (W held, as a player walking in)
+    if (process.env.EVIO_TAKEOVER_AFTER) { await page.keyboard.down("KeyW"); await page.waitForTimeout(1000 * Number(process.env.EVIO_TAKEOVER_AFTER)); await page.keyboard.up("KeyW"); }
     // take over (as F8 does), then take the pointer lock for our canvas with a click
     const t0 = Date.now();
     let s = await state(page);
@@ -114,6 +122,8 @@ try {
     if (!s.on) throw new Error("no takeover: " + JSON.stringify(s));
     console.log(`taken over after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
     console.log("socket:", await page.evaluate(() => (globalThis as any).__evioClient.socket));
+    console.log("connection start:", JSON.stringify(await page.evaluate(() => (globalThis as any).__evioClient.stats.live?.openLog)));
+    if (process.env.EVIO_DEBUG_ROUND) for (let i = 0; i < 12; i++) { console.log("round:", JSON.stringify(await page.evaluate(() => { const g = globalThis as any, st = g.__evioClient.stats; return { matchState: st.live?.matchState, ticksLeft: st.live?.ticksLeft, serverTick: st.live?.serverTick, lastDiff: st.takeover?.lastDiff, corrections: st.takeover?.corrections }; }))); await page.waitForTimeout(1500); }
     for (let i = 0; i < 10 && (await state(page)).lock !== "evio-client-canvas"; i++) { await page.mouse.click(640, 360); await page.waitForTimeout(300); }
     console.log("pointer lock:", (await state(page)).lock);
     // the sounds ev.io plays while it sleeps (step 3.6): its Howl's play, counted by file
@@ -257,7 +267,7 @@ try {
       await page.keyboard.down("KeyW");
       await page.waitForTimeout(700);
       const rows = (baseline
-        ? await page.evaluate((n) => new Promise((res) => { const g = globalThis as any, out: number[][] = []; const f = (t: number) => { const c = g.__evioCam; if (c) { const p = c.getWorldPosition(new c.position.constructor()); const row = [t, p.x, p.y, p.z]; const ac = g.__evioGame?._renderer?._playerModelRenderer?._animationControllers ?? {}; const id = Object.keys(ac).find((k) => !k.startsWith("local") && ac[k]._lastSetWorldPos); if (id) { const w = ac[id]._lastSetWorldPos; row.push(id as any, w.x, w.y, w.z); } out.push(row); } if (out.length < n) requestAnimationFrame(f); else res(out); }; requestAnimationFrame(f); }), frames)
+        ? await page.evaluate((n) => new Promise((res) => { const g = globalThis as any, out: number[][] = []; const f = (t: number) => { const c = g.__evioCam; if (c) { const p = c.getWorldPosition(new c.position.constructor()); const row = [performance.timeOrigin + t, p.x, p.y, p.z, c.rotation.y]; const ac = g.__evioGame?._renderer?._playerModelRenderer?._animationControllers ?? {}; const id = Object.keys(ac).find((k) => !k.startsWith("local") && ac[k]._lastSetWorldPos); if (id) { const w = ac[id]._lastSetWorldPos; row.push(id as any, w.x, w.y, w.z); } out.push(row); } if (out.length < n) requestAnimationFrame(f); else res(out); }; requestAnimationFrame(f); }), frames)
         : await page.evaluate((n) => (globalThis as any).__evioClient.trace(n), frames)) as number[][];
       await page.keyboard.up("KeyW");
       const judge = (pts: number[][]) => {
@@ -269,10 +279,42 @@ try {
       };
       console.log(`smooth ${baseline ? "ev.io" : "ours"}${jitter ? ` (jitter ${jitter})` : ""}: camera: ${judge(rows)}`);
       {
-        const id = rows.find((r) => r.length > 4)?.[4];
-        const other = rows.filter((r) => r.length > 4 && r[4] === id).map((r) => [r[0], r[5], r[6], r[7]]);
+        const id = rows.find((r) => r.length > 5)?.[5];
+        const other = rows.filter((r) => r.length > 5 && r[5] === id).map((r) => [r[0], r[6], r[7], r[8]]);
         if (other.length > 50) console.log(`smooth ${baseline ? "ev.io" : "ours"}: another player (${id}): ${judge(other)}`);
       }
+    }],
+    ["turn", async () => {
+      // M4 4.4 "delayed": a steady stream of mouse moves (about every 4 ms, 3 px each, as a real mouse)
+      // for 1.5 s; per drawn frame the view's yaw. Delay: first move to the first frame turned, last move
+      // to the frame it stops; evenness: frames whose turn is off by over 50 % from the median
+      const frames = 500;
+      const tracing = baseline
+        ? page.evaluate((n) => new Promise((res) => { const g = globalThis as any, out: number[][] = []; const f = (t: number) => { const c = g.__evioCam; if (c) out.push([performance.timeOrigin + t, c.rotation.y, c.rotation.x, c.rotation.z]); if (out.length < n) requestAnimationFrame(f); else res(out); }; requestAnimationFrame(f); }), frames)
+        : page.evaluate((n) => (globalThis as any).__evioClient.trace(n), frames);
+      await page.waitForTimeout(500);
+      const sent = (await page.evaluate(() => new Promise((res) => {
+        const target = document.pointerLockElement ?? document;
+        const t0 = performance.timeOrigin + performance.now(); let last = t0;
+        const id = setInterval(() => {
+          const now = performance.timeOrigin + performance.now();
+          if (now - t0 > 1500) { clearInterval(id); res([t0, last]); return; }
+          target.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, movementX: 3, movementY: 0 }));
+          last = now;
+        }, 4);
+      }))) as number[];
+      const rows = (await tracing) as number[][];
+      // ours: yaw at index 4; ev.io's camera: its rotation (Euler order YXZ in ev.io: y is yaw)
+      const yaw = rows.map((r) => [r[0], baseline ? r[1] : r[4]]);
+      const unwrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+      const turned = (i: number) => Math.abs(unwrap(yaw[i][1] - yaw[i - 1][1])) > 1e-6;
+      let first = -1, stop = -1;
+      for (let i = 1; i < yaw.length; i++) { if (turned(i)) { if (first < 0 && yaw[i][0] >= sent[0]) first = i; stop = i; } }
+      const steps: number[] = [];
+      for (let i = 1; i < yaw.length; i++) if (yaw[i][0] > sent[0] + 150 && yaw[i][0] < sent[1] - 50) steps.push(Math.abs(unwrap(yaw[i][1] - yaw[i - 1][1])) / Math.max(1e-3, yaw[i][0] - yaw[i - 1][0]));
+      const med = [...steps].sort((a, b) => a - b)[steps.length >> 1] || 0;
+      const uneven = steps.filter((x) => Math.abs(x - med) > 0.5 * med).length, still = steps.filter((x) => x < 0.2 * med).length;
+      console.log(`turn ${baseline ? "ev.io" : "ours"}${jitter ? ` (jitter ${jitter})` : ""}: delay to the first turned frame ${first > 0 ? (yaw[first][0] - sent[0]).toFixed(1) : "?"} ms, to the stop ${stop > 0 ? (yaw[stop][0] - sent[1]).toFixed(1) : "?"} ms; frames off by over 50 % ${uneven} of ${steps.length} (still ${still})`);
     }],
     ["settings", async () => {
       // the player's ev.io settings in our first person view: field of view, and turn per mouse pixel
@@ -356,12 +398,12 @@ try {
       if (!(Number(process.env.EVIO_BOT_DAMAGE) > 0)) { console.log("killed: skipped (EVIO_BOT_DAMAGE is 0: bots are harmless)"); return; }
       const me = async () => (await page.evaluate(async () => (await (globalThis as any).__evioClient.players()).find((p: any) => p.local))) as any;
       const t0 = Date.now();
-      console.log("killed: settings", await worker.evaluate(`JSON.stringify(["botDamageMult", "botLevel", "botCount"].map((k) => sim.gameServer.settings.get(k)))`));
+      console.log("killed: settings", await worker?.evaluate(`JSON.stringify(["botDamageMult", "botLevel", "botCount"].map((k) => sim.gameServer.settings.get(k)))`));
       let n = 0;
       while (Date.now() - t0 < Number(process.env.EVIO_KILL_WAIT_MS ?? 60000) && (await me())?.health > 0) {
         // walk up to the nearest bot, facing it, without shooting (bots fire at us anyway; ours would kill them)
         await page.keyboard.down("w"); for (let i = 0; i < 4; i++) { await aimAtBot(); await page.waitForTimeout(60); } await page.keyboard.up("w");
-        if (n++ % 10 === 0) { if (process.env.EVIO_DEBUG_SIM) console.log("killed: bots", await worker.evaluate("JSON.stringify(globalThis.__botDebug ?? null)")); const l = (await page.evaluate(async () => (globalThis as any).__evioClient.players())) as any[]; const m = l.find((p) => p.local); console.log("killed: health", m?.health?.toFixed?.(2), "bots", JSON.stringify(l.filter((p) => !p.local).map((p) => [+Math.hypot(p.x - m.x, p.z - m.z).toFixed(1), +(+p.health).toFixed(2)]))); }
+        if (n++ % 10 === 0) { if (process.env.EVIO_DEBUG_SIM) console.log("killed: bots", await worker?.evaluate("JSON.stringify(globalThis.__botDebug ?? null)")); const l = (await page.evaluate(async () => (globalThis as any).__evioClient.players())) as any[]; const m = l.find((p) => p.local); console.log("killed: health", m?.health?.toFixed?.(2), "bots", JSON.stringify(l.filter((p) => !p.local).map((p) => [+Math.hypot(p.x - m.x, p.z - m.z).toFixed(1), +(+p.health).toFixed(2)]))); }
       }
       if ((await me())?.health > 0) { console.log("killed: no bot killed us in 60 s"); return; }
       const start = Date.now();
@@ -571,11 +613,12 @@ try {
   }
   const st = (await state(page)).stats;
   console.log(`total: ${st.corrections} corrections in ${st.checked} checked ticks (${(100 * st.corrections / Math.max(1, st.checked)).toFixed(2)} %), ${st.noMatch} not matched, ${st.predicted} predicted, max error ${st.maxError} m, ${st.packetsSent} packets, ${st.skipped} states skipped, ${st.starved} ticks without a state, ${st.resets} spawns`);
+  console.log(`held still (round not running): ${st.held ?? 0} ticks; last: ${st.heldWhy ?? ""}`);
   for (const d of st.diffs) console.log("  correction at", d.slice(0, 220));
   const h = st.hits;
   if (h) console.log(`hits: ${h.predicted} predicted, ${h.confirmed} confirmed by the server (${h.otherVictim} on another player), ${h.serverOnly} server hits not predicted, ${h.wrong} predicted the server never made`);
   for (const d of st.hitDiffs ?? []) console.log("  hit", d);
-  if (process.env.EVIO_RAY_DEBUG === "1") for (const l of (await worker.evaluate("__rayLog")) as string[]) console.log("  sim", l.slice(0, 200));
+  if (process.env.EVIO_RAY_DEBUG === "1") for (const l of (await worker?.evaluate("__rayLog")) as string[]) console.log("  sim", l.slice(0, 200));
 
   // give back: ev.io's client must play again (its view moves under its own input)
   await page.keyboard.press("F8");

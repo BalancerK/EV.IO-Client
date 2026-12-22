@@ -934,7 +934,8 @@ function render() {
   if (trace) {
     let other: number[] | null = null;
     for (const r of roster) { const c = characters.get(r.slot); if (c && c.object.visible && r.id !== localId) { other = [r.id as unknown as number, c.object.position.x, c.object.position.y, c.object.position.z]; break; } }
-    trace.rows.push([now, camera.position.x, camera.position.y, camera.position.z, ...(other ?? [])]);
+    // [time since the epoch (ms), camera x, y, z, yaw, then the other player: id, x, y, z]
+    trace.rows.push([performance.timeOrigin + now, camera.position.x, camera.position.y, camera.position.z, camera.rotation.y, ...(other ?? [])]);
     if (trace.rows.length >= trace.frames) { post({ type: "trace", rows: trace.rows } as any); trace = null; }
   }
   renderer.render(scene, camera);

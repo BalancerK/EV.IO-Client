@@ -33,7 +33,7 @@ import { beepsAndBlinks, newBeepMemo, projectileLook, type BeepMemo, type Projec
 export interface TakeoverStats {
   active: boolean; ready: string; localTick: number; evioTick: number; packetsSent: number; predicted: number;
   checked: number; corrections: number; noMatch: number; maxError: number; lastDiff: string;
-  resets: number; skipped: number; starved: number; joinState: unknown;
+  resets: number; skipped: number; starved: number; held?: number; heldWhy?: string; joinState: unknown;
   /** shots our prediction fired (fire pulses that canPlayerFire allowed) */
   shots: number;
   /**
@@ -593,6 +593,6 @@ export class Takeover {
 
   private copyStats() {
     const s = this.predictor!.stats;
-    Object.assign(this.stats, { checked: s.checked, corrections: s.corrections, noMatch: s.noMatch, maxError: +s.maxError.toFixed(4), lastDiff: s.lastDiff });
+    Object.assign(this.stats, { checked: s.checked, corrections: s.corrections, noMatch: s.noMatch, maxError: +s.maxError.toFixed(4), lastDiff: s.lastDiff, held: s.held, heldWhy: s.heldWhy });
   }
 }

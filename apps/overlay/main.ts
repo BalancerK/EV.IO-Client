@@ -28,7 +28,7 @@ import { buildProblem, evioBuild } from "../../packages/client/src/guards.ts";
 
 type Mode = "pip" | "full" | "off";
 const g = globalThis as any;
-const config = { codeBase: "http://127.0.0.1:5178/", mirrorCamera: false, debugBodies: false, mode: "pip" as Mode, physicsBase: "", takeover: false, ...(g.__EVIO_CLIENT__ ?? {}) };
+const config = { codeBase: "http://127.0.0.1:5178/", mirrorCamera: false, debugBodies: false, mode: "pip" as Mode, physicsBase: "", takeover: false, harness: false, ...(g.__EVIO_CLIENT__ ?? {}) };
 
 let net: Worker | null = null;
 // the UI Enhancer's asset cache setting (its Lobbies panel toggle)
@@ -286,7 +286,9 @@ async function start() {
   // M4 4.3: what could show more than ev.io does (other players' positions, a camera off our own
   // player) is refused while the game is on a network socket (an official server); custom lobbies and
   // the harness keep it
-  function devOnly<T>(f: () => T): T { if (gate.network) throw new Error("not in an online game"); return f(); }
+  // (harness: set only by an init script before ev.io loads, i.e. a modified extension: the takeover check
+  // in the user's own private official rooms, where no other human plays)
+  function devOnly<T>(f: () => T): T { if (gate.network && !config.harness) throw new Error("not in an online game"); return f(); }
   g.__evioClient = {
     get record() { return { ...record, build: build() }; },
     get stats() { return { render: renderStats, live: liveStats, takeover: takeoverStats, pageFrames, sounds: audio.stats, soundError: audio.lastError, audioState: (audio as any).ctx?.state ?? "none", howler: !!g.Howler, howl: !!g.Howl }; },

@@ -112,6 +112,41 @@ export async function openCustomLobby(ctx: BrowserContext, code: string, map: st
   return { page: await joinCustomLobby(ctx, code, initScript), worker };
 }
 
+/**
+ * M4 4.4: a PRIVATE room on ev.io's official servers, made through ev.io's own "Private Game" menu as a
+ * player makes one (a guest of a fresh profile: no account is used). Only the harness is in it: no other
+ * human is affected. Official bots fight only when shot at.
+ */
+export async function openOfficialPrivate(ctx: BrowserContext, o: { mode?: string; map?: string; bots?: number; botStrength?: number; initScript?: string; shots?: string } = {}): Promise<Page> {
+  const page = await ctx.newPage();
+  if (o.initScript) await page.addInitScript({ content: o.initScript });
+  await page.goto("https://ev.io/", { waitUntil: "domcontentloaded", timeout: 90000 });
+  const snap = async (name: string) => { if (o.shots) await page.screenshot({ path: path.join(o.shots, `official-private-${name}.png`) }).catch(() => {}); };
+  // ev.io's menu shows once its home page has joined a game behind it
+  const button = page.locator("#priv_game:visible, #new_game_button:visible").first();
+  await button.waitFor({ timeout: 120000 }).catch(async (e) => { await snap("1-no-menu"); throw e; });
+  await page.waitForTimeout(1000);
+  await snap("1-menu");
+  await button.click();
+  await page.locator("#start_game_button").waitFor({ timeout: 60000 }).catch(async (e) => { await snap("2-no-form"); throw e; });
+  await page.waitForTimeout(2000);
+  if (o.mode) { await page.selectOption("#select_game_mode_select", o.mode); await page.waitForTimeout(1500); }
+  await page.locator("#new_game_module img.official").first().waitFor({ timeout: 60000 }).catch(() => {});
+  // the map: by its name as the menu shows it (e.g. "WINTER-EVASION"), else the first official one
+  await page.evaluate((want) => {
+    const imgs = [...document.querySelectorAll<HTMLElement>("#new_game_module img")].filter((i) => i.offsetParent && !i.classList.contains("onlyLocal"));
+    const named = want ? imgs.find((i) => (i.dataset.name ?? i.closest("div")?.textContent ?? "").toUpperCase().includes(want.toUpperCase())) : undefined;
+    (named ?? imgs[0])?.click();
+  }, o.map ?? "");
+  if (o.bots !== undefined) await page.fill("#bot_count_input", String(o.bots)).catch(() => {});
+  if (o.botStrength !== undefined) await page.fill("#bot_strength_input", String(o.botStrength)).catch(() => {});
+  await snap("2-form");
+  await page.evaluate(() => (document.querySelector("#start_game_button") as HTMLElement).click()); // (it can be below the menu's fold)
+  await page.getByText("CLICK TO PLAY", { exact: true }).waitFor({ timeout: 90000 }).catch(async (e) => { await snap("3-failed"); throw e; });
+  await snap("3-joined");
+  return page;
+}
+
 /** Opens ev.io's own client on a lobby already hosted (a second player: another tab, the same sim). */
 export async function joinCustomLobby(ctx: BrowserContext, code: string, initScript?: (() => void) | string): Promise<Page> {
   const page = await ctx.newPage();
