@@ -20,7 +20,7 @@
 // comes through https://ev.io/__evio_client/, answered inside the browser (no local network).
 import fs from "node:fs";
 import path from "node:path";
-import { HARMLESS_BOTS, type FilePatch, launchWithExtension, makeHarnessExtension, openCustomLobby, root } from "./harness.ts";
+import { HARMLESS_BOTS, type FilePatch, joinCustomLobby, launchWithExtension, makeHarnessExtension, openCustomLobby, root } from "./harness.ts";
 
 const map = process.env.EVIO_MAP || "Winter-Evasion";
 const bots = Number(process.env.EVIO_BOTS ?? 2);
@@ -55,7 +55,9 @@ const state = (page: import("playwright").Page) => page.evaluate(() => {
 });
 let exitCode = 0;
 try {
-  const { page, worker } = await openCustomLobby(ctx, "evio-client-takeover", map, initScript);
+  // EVIO_START_MODE: the game mode from the first join (EVIO_GAME_MODE changes it only from the next game,
+  // which ev.io's client does not read: it takes the mode at join)
+  const { page, worker } = await openCustomLobby(ctx, "evio-client-takeover", map, initScript, process.env.EVIO_START_MODE ? { gameMode: process.env.EVIO_START_MODE } : {});
   page.on("console", (m) => { if (/evio-client|error/i.test(m.text())) console.error("[page]", m.text().slice(0, 300)); });
   page.on("pageerror", (e) => console.error("[page error]", String(e.stack ?? e).slice(0, 600)));
   const t0run = Date.now(), since = () => ((Date.now() - t0run) / 1000).toFixed(1) + " s";
@@ -312,6 +314,40 @@ try {
         const probe = (await page.evaluate(() => (globalThis as any).__evioClient.probe())) as any;
         if (firstLap) { await shot("killed-" + ms + "ms"); console.log(`killed ${ms}ms: cam ${probe?.camBranch} ${JSON.stringify([probe?.camera?.position, probe?.camera?.rotation, probe?.deathTarget?.map((v: number) => +v.toFixed(2))])}`); }
       }
+    }],
+    ["spectate", async () => {
+      // step 3.7b: a second human (ev.io's own client in another tab, the same lobby), then our death in
+      // survival: we follow them (left / right click), P frees the camera. Run with EVIO_START_MODE=survival
+      const second = await joinCustomLobby(ctx, "evio-client-takeover");
+      for (let i = 0; i < 10 && !(await second.evaluate(() => !!document.pointerLockElement)); i++) { await second.bringToFront(); await second.mouse.click(640, 360); await second.waitForTimeout(800); }
+      console.log("spectate: second player in the game:", await second.evaluate(() => !!document.pointerLockElement));
+      await page.bringToFront();
+      for (let i = 0; i < 10 && (await state(page)).lock !== "evio-client-canvas"; i++) { await page.mouse.click(640, 360); await page.waitForTimeout(300); }
+      await page.waitForTimeout(2000);
+      const look = async (tag: string) => {
+        const pr = await page.evaluate(async () => { const g = globalThis as any; const p = await g.__evioClient.probe(); return { cam: p.camBranch, spec: p.spec, camera: p.camera.position.map((v: number) => +v.toFixed(2)), players: (await g.__evioClient.players()).map((q: any) => [q.id, q.name, q.local ? "me" : "", q.health, [q.x, q.y, q.z].map((v: number) => +(+v).toFixed(2))]), join: g.__evioClient.stats.live?.joinState, lock: document.pointerLockElement?.id ?? null, sent: g.__evioClient.stats.takeover?.packetsSent }; });
+        await page.screenshot({ path: path.join(outDir, `takeover-${baseline ? "evio-" : ""}spectate-${tag}.png`) });
+        console.log(`spectate ${tag}: ${JSON.stringify(pr)}`);
+      };
+      await look("before");
+      // die to our own grenades, as "die" does
+      const myHealth = async () => (await page.evaluate(async () => (await (globalThis as any).__evioClient.players()).find((p: any) => p.local)?.health)) as number;
+      await page.mouse.move(640, 360); for (const y of [700, 1040, 1380, 1720]) await page.mouse.move(640, y, { steps: 6 });
+      await page.waitForTimeout(200);
+      const t0 = Date.now(); let k = 0;
+      while (Date.now() - t0 < 15000 && ((await myHealth()) ?? 0) > 0) { const key = k++ % 2 ? "v" : "g"; await page.keyboard.down(key); await page.waitForTimeout(150); await page.keyboard.up(key); await page.waitForTimeout(700); }
+      for (const ms of [1500, 4000]) { await page.waitForTimeout(ms === 1500 ? 1500 : 2500); await look("dead-" + ms + "ms"); }
+      // the mouse turns the follow camera; then the next player (left click), the previous (right: no move while held)
+      // small steps: ev.io's input drops a move over 100 px against the last one's direction (a spike)
+      await page.mouse.move(640, 1720); for (let i = 1; i <= 20; i++) await page.mouse.move(640 + 15 * i, 1720 - 40 * i);
+      await page.waitForTimeout(500); await look("turned");
+      await page.mouse.down(); await page.waitForTimeout(100); await page.mouse.up(); await page.waitForTimeout(800); await look("next");
+      await page.mouse.down({ button: "right" }); await page.waitForTimeout(100); await page.mouse.up({ button: "right" }); await page.waitForTimeout(800); await look("previous");
+      // P: the free camera, flown forward for a second
+      await page.keyboard.press("KeyP"); await page.waitForTimeout(500); await look("free");
+      await page.keyboard.down("KeyW"); await page.waitForTimeout(1000); await page.keyboard.up("KeyW"); await page.waitForTimeout(300); await look("free-flown");
+      await page.keyboard.press("KeyP"); await page.waitForTimeout(800); await look("follow-again");
+      await second.close();
     }],
     ["die", async () => {
       // step 3.7b: our own HE and sticky grenades at our feet until we die (impulse grenades do no

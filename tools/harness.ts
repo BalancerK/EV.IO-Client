@@ -75,7 +75,8 @@ export async function launchWithExtension(ext: string, headless: boolean): Promi
 }
 
 /** Hosts a private lobby on the extension's sim and opens ev.io's own client on it. */
-export async function openCustomLobby(ctx: BrowserContext, code: string, map: string, initScript?: (() => void) | string): Promise<{ page: Page; worker: Worker }> {
+/** settings: the sim's, set before the server starts (gameMode: ev.io's client reads the mode only at join). */
+export async function openCustomLobby(ctx: BrowserContext, code: string, map: string, initScript?: (() => void) | string, settings: Record<string, unknown> = {}): Promise<{ page: Page; worker: Worker }> {
   const worker = ctx.serviceWorkers().find((w) => w.url().startsWith("chrome-extension:")) || (await ctx.waitForEvent("serviceworker"));
   for (let i = 0; i < 50 && !(await worker.evaluate("typeof sim !== 'undefined'")); i++) await new Promise((r) => setTimeout(r, 200));
   // sim, hostLobbyCode and ensureGameServerStarted are top-level bindings of the extension's
@@ -83,15 +84,21 @@ export async function openCustomLobby(ctx: BrowserContext, code: string, map: st
   await worker.evaluate(`(async () => {
     hostLobbyCode = ${JSON.stringify(code)};
     sim.gameServer.settings.set("startupMap", ${JSON.stringify(map)}, ${JSON.stringify(code)});
+    for (const [k, v] of Object.entries(${JSON.stringify(settings)})) sim.gameServer.settings.set(k, v, ${JSON.stringify(code)});
     await ensureGameServerStarted();
   })()`);
+  return { page: await joinCustomLobby(ctx, code, initScript), worker };
+}
+
+/** Opens ev.io's own client on a lobby already hosted (a second player: another tab, the same sim). */
+export async function joinCustomLobby(ctx: BrowserContext, code: string, initScript?: (() => void) | string): Promise<Page> {
   const page = await ctx.newPage();
   await page.routeWebSocket(/.*/, (s) => s.close());
   if (typeof initScript === "string") await page.addInitScript({ content: initScript });
   else if (initScript) await page.addInitScript(initScript);
   await page.goto(`https://ev.io/?evioCustom=${encodeURIComponent(code)}`, { waitUntil: "domcontentloaded", timeout: 60000 });
   await page.getByText("CLICK TO PLAY", { exact: true }).waitFor({ timeout: 90000 });
-  return { page, worker };
+  return page;
 }
 
 // ev.io's view, turned by real mouse movement under pointer lock (needs CAMERA_PATCH).

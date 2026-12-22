@@ -256,7 +256,7 @@ export class Takeover {
       else if (code === 4) this.fireWait = Number(p.get("switchWeaponCountdown")) / this.ticksPerSec;
       else if (code === 5) this.fireWait = Number(p.get("weaponReloadingCooldownCountdown")) / this.ticksPerSec;
     }
-    return { packets, rays, bullets, numbers, sounds: this.placeSounds(), pose: this.alive ? this.pose(t, held) : { type: "look", look: sample.look, held } };
+    return { packets, rays, bullets, numbers, sounds: this.placeSounds(), pose: this.alive ? this.pose(t, held) : { type: "look", look: sample.look, held: [...new Set([...held, ...sample.pressed])] } }; // a press and release within one frame still counts
   }
 
   /**

@@ -42,7 +42,7 @@ let w = 0, h = 0, dpr = 1, shown = false, dirty = true, frameAsked = false;
 let state: HudState | null = null, stateAt = 0;
 let numbers: ScreenNumber[] = [];
 /** ev.io's spec_target_div while spectating (step 3.7b) */
-let caption: { name: string; freeKey: boolean } | null = null;
+let caption: { name: string; freeKey: boolean; health: number | null } | null = null;
 let keys: Record<string, number> = {};
 let abilityImgs: Record<string, { l0: ImageBitmap | OffscreenCanvas; l1: ImageBitmap }> = {};
 let bulletsImg: ImageBitmap | null = null;
@@ -176,16 +176,20 @@ function bar2(x: number, y: number, bh: number, fill: number, color: string) {
 }
 
 /** ev.io's spectator caption: "Following player <name>" (the name yellow) or "Free camera mode", and "[P] for free camera mode". */
-function drawCaption(c: { name: string; freeKey: boolean }) {
-  const ctx = g!, y = 80;
+// ev.io's #spec_target_div: centred at the bottom on a dark box; the free camera hint above it
+function drawCaption(c: { name: string; freeKey: boolean; health: number | null }) {
+  const ctx = g!, y = h - 35;
+  ctx.font = `500 20px ${FONT}`;
+  const label = c.name ? "Following player " + c.name : "Free camera mode", bw = ctx.measureText(label).width + 20;
+  ctx.fillStyle = "rgba(0, 0, 0, 0.6)"; ctx.fillRect(w / 2 - bw / 2, y - 14, bw, 28);
   if (c.name) {
     const a = "Following player ";
     ctx.font = `500 20px ${FONT}`;
     const wa = ctx.measureText(a).width, wb = ctx.measureText(c.name).width, x0 = w / 2 - (wa + wb) / 2;
-    text(a, x0, y, 20, "#fff");
-    text(c.name, x0 + wa, y, 20, "yellow");
-  } else text("Free camera mode", w / 2, y, 20, "#fff", "center");
-  if (c.freeKey) text(`[${keyLabel(39, keys)}] for free camera mode`, w / 2, y + 24, 15, "#fff", "center");
+    text(a, x0, y + 7, 20, "#fff");
+    text(c.name, x0 + wa, y + 7, 20, "yellow");
+  } else text("Free camera mode", w / 2, y + 7, 20, "#fff", "center");
+  if (c.freeKey) text(`[${keyLabel(39, keys)}] for free camera mode`, w / 2, y - 29, 13, "#fff", "center");
 }
 
 function drawTimer(t: string) {
@@ -229,7 +233,9 @@ function draw() {
   g.clearRect(0, 0, cv.width, cv.height);
   if (!shown || !state) return;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  if (state.panels) drawPanels(state);
+  // spectating: ev.io shows the followed player's health bar, not our own panels
+  if (caption) { if (caption.health !== null) bar(20, h - 38, BAR_W, 10, caption.health, HEALTH_STOPS, "rgb(80, 217, 29)"); }
+  else if (state.panels) drawPanels(state);
   if (state.timer) drawTimer(state.timer);
   if (caption) drawCaption(caption);
   if (state.reload && drawReload(state.reload, now)) ask();
