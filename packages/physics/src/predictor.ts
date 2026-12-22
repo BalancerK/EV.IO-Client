@@ -29,7 +29,12 @@ export interface Physics {
   buildPhysicsWorld(geom: unknown, resolution: number): unknown;
   tickMovement(settings: unknown, ps: Ps, frames: unknown, world: unknown, gs: unknown, cfg: unknown, weapons: unknown): void;
   tickRecoilPitch(ps: Ps, gs: unknown): void;
+  /** the shot tests ev.io's client runs (the sim runs the same ones) */
+  hitscanPlayers?(world: unknown, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, shooter: unknown): RayHit | null;
+  meleeHit?(world: unknown, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, shooter: unknown): RayHit | null;
+  raycastWorld?(world: unknown, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxDist: number, mask?: number): (XYZ & { nx: number; ny: number; nz: number }) | null;
 }
+export interface RayHit { victimSid: string; headshot: boolean; point: XYZ | null }
 interface XYZ { x: number; y: number; z: number }
 interface Vec3 extends XYZ { clone(): Vec3 }
 type Ps = Record<string, any>;
@@ -63,6 +68,8 @@ export class Predictor {
   private weapons: { dataById: Record<number, unknown> };
   /** other players' capsules (physics players), as of the latest server state */
   private peers: Record<string, Ps> = {};
+  /** and as of the state before (a shot is tested between the two, as ev.io's collider pool does) */
+  private prevPeers: Record<string, Ps> = {};
   /** reused per tick (the sim pools these too) */
   private readonly held = new Set<number>();
   private readonly pressed = new Set<number>();
@@ -112,7 +119,25 @@ export class Predictor {
   setPeers(players: Record<string, Record<string, any>>, localId: string): void {
     const peers: Record<string, Ps> = {};
     for (const [id, p] of Object.entries(players)) if (id !== localId && p?.position && p.joinState === 1) peers[id] = this.fromDecoded(p);
+    this.prevPeers = this.peers;
     this.peers = peers;
+  }
+
+  /**
+   * A shot's ray against the players (ev.io's getLocalDamageEvents: the collider pool loaded at
+   * lerp(state before, latest state)) and the map: the player hit, or where the map stops it.
+   */
+  shoot(origin: XYZ, dir: XYZ, lerp: number, melee: boolean): { hit: RayHit | null; wall: (XYZ & { nx: number; ny: number; nz: number }) | null } {
+    const ps = this.ps;
+    if (!ps || !this.phys.hitscanPlayers) return { hit: null, wall: null };
+    const me = ps.Q7q6byi;
+    const a = { Qa7phk3: { ...this.prevPeers, [me]: ps }, Qbu40n9: 1 }, b = { Qa7phk3: { ...this.peers, [me]: ps }, Qbu40n9: 1 };
+    (this.world as { Qcw4fab(s: unknown[], t: number, id: unknown): void }).Qcw4fab([a, b], lerp, me);
+    const test = melee ? this.phys.meleeHit : this.phys.hitscanPlayers;
+    const hit = test?.call(this.phys, this.world, origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, me) ?? null;
+    if (hit || melee) return { hit, wall: null };
+    const w = this.phys.raycastWorld?.(this.world, origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, 500) ?? null; // the mask the capsule load set, as the player test uses
+    return { hit: null, wall: w };
   }
 
   /** Start (or restart) predicting from a server state of the player. */

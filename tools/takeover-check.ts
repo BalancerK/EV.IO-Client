@@ -48,6 +48,13 @@ try {
   const { page, worker } = await openCustomLobby(ctx, "evio-client-takeover", map, initScript);
   page.on("console", (m) => { if (/evio-client|error/i.test(m.text())) console.error("[page]", m.text().slice(0, 300)); });
   page.on("pageerror", (e) => console.error("[page error]", String(e.stack ?? e).slice(0, 600)));
+  const t0run = Date.now(), since = () => ((Date.now() - t0run) / 1000).toFixed(1) + " s";
+  page.on("crash", () => console.error("[page crashed]", since()));
+  page.on("close", () => console.error("[page closed]", since()));
+  ctx.on("close", () => console.error("[browser context closed]", since()));
+  ctx.browser()?.on("disconnected", () => console.error("[browser disconnected]", since()));
+  for (const w of page.workers()) w.on("close", () => console.error("[worker closed]", w.url().slice(-40), since()));
+  page.on("worker", (w) => w.on("close", () => console.error("[worker closed]", w.url().slice(-40), since())));
   await page.locator("#canvas").click();
   await page.waitForFunction(() => !!(globalThis as any).__EVIO_EXT_GAME_SOCKET__, null, { timeout: 60000 });
   for (let i = 0; i < 20 && !(await page.evaluate(() => !!document.pointerLockElement)); i++) {
@@ -57,6 +64,8 @@ try {
   }
   if (!(await page.evaluate(() => !!document.pointerLockElement))) throw new Error("ev.io did not enter the game (no pointer lock)");
   if (process.env.EVIO_BUFFER) await worker.evaluate(`sim.gameServer.settings.set("inputBufferDepth", ${Number(process.env.EVIO_BUFFER)}, "evio-client-takeover")`);
+  // EVIO_RAY_DEBUG=1: the sim's per-shot log (client ray taken or not, its id) and hits, printed at the end
+  if (process.env.EVIO_RAY_DEBUG === "1") await worker.evaluate(`globalThis.__rayLog = []; { const o = console.log; console.log = (...a) => { const s = a.map(String).join(" "); if (s.includes("[evio-ray]") || s.includes("[evio-local] hit")) __rayLog.push(s); o(...a); }; } sim.gameServer.settings.set("rayDebug", true, "evio-client-takeover");`);
   await worker.evaluate(`sim.gameServer.settings.set("botDamageMult", 0, "evio-client-takeover"); for (let i = 0; i < ${bots}; i++) sim.gameServer.spawnBot({});`);
   await page.waitForFunction(() => (globalThis as any).__evioClient?.stats?.live?.packets > 40, null, { timeout: 60000 });
 
@@ -64,7 +73,8 @@ try {
   let evioDiverged = 0;
   page.on("console", (m) => { if (m.text().startsWith("Prediction diverged")) evioDiverged++; });
   const evioTick = () => page.evaluate(() => (globalThis as any).__evioClient.stats.live?.evioTick ?? -1);
-  type Counts = { localTick: number; corrections: number; checked: number; packetsSent: number; starved: number; shots?: number };
+  type Hits = { predicted: number; confirmed: number; serverOnly: number; wrong: number; otherVictim: number };
+  type Counts = { localTick: number; corrections: number; checked: number; packetsSent: number; starved: number; shots?: number; hits?: Hits };
   const counts = async (): Promise<Counts & { on: boolean; fps: number; note: string; error: string }> => {
     const s = await state(page);
     if (!baseline) return { ...s.stats, on: s.on, fps: s.fps, note: s.note, error: s.error };
@@ -138,6 +148,38 @@ try {
     await page.evaluate(() => (globalThis as any).__evioClient.perf({ gun: true }));
     console.table(rows);
   }
+  // hits (step 3.4b): aim at the nearest living bot with our own camera (ev.io's sleeps) and fire,
+  // following it; the bots cannot hurt us (botDamageMult 0)
+  let pxPerRad = 400;
+  const aimAtBot = async () => {
+    const r = await page.evaluate(async () => { const g = (globalThis as any).__evioClient; return { cam: (await g.probe()).camera, list: await g.players() }; });
+    const c = r.cam.position, [pitch, yaw] = r.cam.rotation;
+    const bots = (r.list as any[]).filter((p) => !p.local && p.health > 0 && Number.isFinite(p.x));
+    if (!bots.length) return false;
+    const dist = (p: any) => Math.hypot(p.x - c[0], p.z - c[2]);
+    const b = bots.sort((a, b) => dist(a) - dist(b))[0];
+    const ty = Math.atan2(-(b.x - c[0]), -(b.z - c[2])), tp = Math.atan2(b.y + 1.2 - c[1], dist(b));
+    const dy = Math.atan2(Math.sin(ty - yaw), Math.cos(ty - yaw)), dp = tp - pitch;
+    const mx = Math.max(-300, Math.min(300, -dy * pxPerRad)), my = Math.max(-300, Math.min(300, -dp * pxPerRad));
+    await page.mouse.move(x += mx, mouseY += my, { steps: 2 });
+    await page.waitForTimeout(80);
+    const after = (await page.evaluate(async () => (await (globalThis as any).__evioClient.probe()).camera.rotation)) as number[];
+    const moved = Math.atan2(Math.sin(after[1] - yaw), Math.cos(after[1] - yaw));
+    if (Math.abs(moved) > 0.01 && Math.abs(mx) > 5) pxPerRad = Math.min(5000, Math.max(20, Math.abs(mx / moved)));
+    return true;
+  };
+  let mouseY = 360;
+  const fireAtBots = async (ms: number) => {
+    const until = Date.now() + ms;
+    let firing = false;
+    while (Date.now() < until) {
+      const aimed = await aimAtBot();
+      if (aimed && !firing) { await page.mouse.down(); firing = true; }
+      if (!aimed && firing) { await page.mouse.up(); firing = false; }
+      if (!aimed) await page.waitForTimeout(150);
+    }
+    if (firing) await page.mouse.up();
+  };
   // first lap: pictures in the middle of some phases (work/shots/takeover-<name>.png)
   let firstLap = true;
   const shot = async (name: string) => { if (firstLap) await page.screenshot({ path: path.join(outDir, `takeover-${baseline ? "evio-" : ""}${name}.png`) }); };
@@ -157,6 +199,7 @@ try {
     ["reload", async () => { await page.keyboard.press("KeyR"); await page.waitForTimeout(2500); }],
     ["switch", async () => { for (const k of ["KeyZ", "Digit1"]) { await page.keyboard.press(k); await page.waitForTimeout(800); } await page.mouse.wheel(0, 100); await page.waitForTimeout(800); await page.mouse.wheel(0, -100); await page.waitForTimeout(800); }],
     ["sword", async () => { await page.keyboard.press("KeyZ"); await page.waitForTimeout(700); await page.mouse.down(); await page.waitForTimeout(1500); await page.mouse.up(); await page.keyboard.press("Digit1"); await page.waitForTimeout(700); }],
+    ["hit bots", async () => { await fireAtBots(1500); await shot("hit"); await fireAtBots(2500); }],
     ["aim + walk", async () => { await page.mouse.down({ button: "right" }); await page.waitForTimeout(600); await shot("aim"); if (firstLap) console.log("aiming:", JSON.stringify((await page.evaluate(() => (globalThis as any).__evioClient.probe())).camera)); await hold(["KeyW"], 1500); await hold(["KeyA"], 1000, 150); await page.mouse.up({ button: "right" }); }],
   ];
   const report: Record<string, unknown>[] = [];
@@ -168,7 +211,8 @@ try {
       await run();
       const after = await counts();
       if (!after.on) throw new Error("given back during play: " + after.note + (after.error ? " · " + after.error : ""));
-      report.push({ lap, phase: name, from: before.localTick, fps: after.fps, sent: after.packetsSent - before.packetsSent, starved: after.starved - before.starved, corrections: after.corrections - before.corrections, ticks: after.checked - before.checked, shots: (after.shots ?? 0) - (before.shots ?? 0) });
+      report.push({ lap, phase: name, from: before.localTick, fps: after.fps, sent: after.packetsSent - before.packetsSent, starved: after.starved - before.starved, corrections: after.corrections - before.corrections, ticks: after.checked - before.checked, shots: (after.shots ?? 0) - (before.shots ?? 0),
+        hits: after.hits && before.hits ? `${after.hits.confirmed - before.hits.confirmed}/${after.hits.predicted - before.hits.predicted}` + (after.hits.serverOnly - before.hits.serverOnly ? ` +${after.hits.serverOnly - before.hits.serverOnly} server` : "") + (after.hits.wrong - before.hits.wrong ? ` ${after.hits.wrong - before.hits.wrong} wrong` : "") : "" });
     }
     firstLap = false;
     if (lap === 0) {
@@ -186,6 +230,10 @@ try {
   const st = (await state(page)).stats;
   console.log(`total: ${st.corrections} corrections in ${st.checked} checked ticks (${(100 * st.corrections / Math.max(1, st.checked)).toFixed(2)} %), ${st.noMatch} not matched, ${st.predicted} predicted, max error ${st.maxError} m, ${st.packetsSent} packets, ${st.skipped} states skipped, ${st.starved} ticks without a state, ${st.resets} spawns`);
   for (const d of st.diffs) console.log("  correction at", d.slice(0, 220));
+  const h = st.hits;
+  if (h) console.log(`hits: ${h.predicted} predicted, ${h.confirmed} confirmed by the server (${h.otherVictim} on another player), ${h.serverOnly} server hits not predicted, ${h.wrong} predicted the server never made`);
+  for (const d of st.hitDiffs ?? []) console.log("  hit", d);
+  if (process.env.EVIO_RAY_DEBUG === "1") for (const l of (await worker.evaluate("__rayLog")) as string[]) console.log("  sim", l.slice(0, 200));
 
   // give back: ev.io's client must play again (its view moves under its own input)
   await page.keyboard.press("F8");

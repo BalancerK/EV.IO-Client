@@ -9,7 +9,8 @@
 // Takeover (M3): while `gate.on`, ev.io's own input packets are not sent; our client sends through
 // `sendOwn`. ev.io still hears every message: the state packets are deltas, and a client that missed
 // some cannot decode the next ones (the protocol has no way to ask for a full state again), so the
-// game could not be given back. Text messages ev.io sends (events, chat) still go out.
+// game could not be given back. Text messages ev.io sends (events, chat) still go out, except the
+// shot rays the UI Enhancer's patched client sends to custom lobbies ("#SHOT#"): ours replace them.
 
 export type TapEvent =
   | { kind: "open"; url: string }
@@ -78,6 +79,7 @@ export function installSocketTap(emit: (e: TapEvent) => void): SocketGate {
       const b = typeof d === "string" ? null : copy(d);
       if (b) emit({ kind: "sent", data: b, held: gate.on });
       if (b && gate.on) return;
+      if (gate.on && typeof d === "string" && d.startsWith("#SHOT#")) return;
       send(d);
     };
   };

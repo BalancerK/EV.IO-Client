@@ -20,6 +20,7 @@ import { physicsGeometry } from "../../physics/src/geometry.ts";
 import { Predictor, type InputFrame, type Physics } from "../../physics/src/predictor.ts";
 import { weaponDataById } from "../../physics/src/weapon-data.ts";
 import { cooldownTicks } from "../../physics/src/weapon-rules.ts";
+import { shotRays, shotMessage } from "../../physics/src/shots.ts";
 import type { InputSample } from "./input.ts";
 import type { FpPlayer, PoseMessage } from "../../world/src/snapshot.ts";
 import { weaponSpread } from "./spread.ts";
@@ -30,6 +31,14 @@ export interface TakeoverStats {
   resets: number; skipped: number; starved: number; joinState: unknown;
   /** shots our prediction fired (fire pulses that canPlayerFire allowed) */
   shots: number;
+  /**
+   * hits: predicted by our ray test (ev.io's getLocalDamageEvents); confirmed by the server's hit
+   * event with the same shot id; serverOnly: the server's hits by us we did not predict; wrong: our
+   * predictions the server never confirmed (30 ticks)
+   */
+  hits: { predicted: number; confirmed: number; serverOnly: number; wrong: number; otherVictim: number };
+  /** the last hit disagreements */
+  hitDiffs: string[];
   /** the last corrections: "echo tick: difference" */
   diffs: string[];
 }
@@ -65,7 +74,10 @@ const TICK_MS = 50, SYNC_ADJUST = 2, SKIP_AFTER = 5, SKIP_QUEUE = 2;
 const wallClock = () => performance.timeOrigin + performance.now();
 
 type View = { tick?: number; tickVer?: number; fullGameState: Record<string, any> };
-interface QueuedState { tick: number; tickVer: number; sync: number; echo: number; players: Record<string, any> }
+interface QueuedState { tick: number; tickVer: number; sync: number; echo: number; players: Record<string, any>; damage: Record<string, any> }
+const CAMERA_HEIGHT = 1.8, CAMERA_HEIGHT_DUCKED = 1, HIT_WAIT_TICKS = 30;
+/** One frame's output: input packets, our shots' rays for the server (custom lobbies), the camera pose. */
+export interface TakeoverFrame { packets: Uint8Array[]; rays: string[]; impacts: number[]; pose: PoseMessage | null }
 
 export class Takeover {
   active = false;
@@ -98,9 +110,15 @@ export class Takeover {
   private ticksPerSec = 20;
   private noShooting = false;
   private alive = false;
+  /** the players of the latest state (whom a predicted hit can hurt) */
+  private players: Record<string, any> = {};
+  /** our predicted hits, by shot id, until the server's event (or HIT_WAIT_TICKS) */
+  private readonly predictedHits = new Map<string, { tick: number; victim: string; note: string }>();
+  /** server hit events already counted */
+  private readonly seenHits = new Set<string>();
   private prev: FpPlayer | null = null;
   private cur: FpPlayer | null = null;
-  readonly stats: TakeoverStats = { active: false, ready: "no movement code", localTick: -1, evioTick: -1, packetsSent: 0, predicted: 0, checked: 0, corrections: 0, noMatch: 0, maxError: 0, lastDiff: "", resets: 0, skipped: 0, starved: 0, joinState: null, shots: 0, diffs: [] };
+  readonly stats: TakeoverStats = { active: false, ready: "no movement code", localTick: -1, evioTick: -1, packetsSent: 0, predicted: 0, checked: 0, corrections: 0, noMatch: 0, maxError: 0, lastDiff: "", resets: 0, skipped: 0, starved: 0, joinState: null, shots: 0, hits: { predicted: 0, confirmed: 0, serverOnly: 0, wrong: 0, otherVictim: 0 }, hitDiffs: [], diffs: [] };
 
   private readonly now: () => number;
   /** clock: ms since the epoch (tests pass their own) */
@@ -186,11 +204,11 @@ export class Takeover {
     const players = view.fullGameState.players ?? {};
     this.stats.joinState = localId ? players[localId]?.joinState ?? "absent" : "no id";
     if (!this.active) return;
-    this.queue.push({ tick: view.tick ?? 0, tickVer: view.tickVer ?? 0, sync, echo, players });
+    this.queue.push({ tick: view.tick ?? 0, tickVer: view.tickVer ?? 0, sync, echo, players, damage: view.fullGameState.events?.damageEvents ?? {} });
   }
 
   /** One drawn frame's input: the packets to send (one per tick that ended), and the camera pose. */
-  frame(sample: InputSample): { packets: Uint8Array[]; pose: PoseMessage | null } | null {
+  frame(sample: InputSample): TakeoverFrame | null {
     if (!this.active || !this.predictor) return null;
     const t = this.now();
     if (this.prevTime === 0) this.prevTime = t;
@@ -199,7 +217,7 @@ export class Takeover {
     this.prevTime = t;
     if (this.acc > 1000) this.acc = TICK_MS * 2; // a stall (tab in the background): do not replay seconds
     const period = TICK_MS + this.serverSync * SYNC_ADJUST;
-    const packets: Uint8Array[] = [];
+    const packets: Uint8Array[] = [], rays: string[] = [], impacts: number[] = [];
     while (this.acc > period) {
       this.acc -= period;
       packets.push(this.tick(this.acc > period));
@@ -215,11 +233,62 @@ export class Takeover {
     // ev.io's LocalWeaponHandler.onFrame: the pulse fires if the predicted player can
     if (this.alive && pressed.includes(18)) {
       const p = this.predictor!, code = p.canFire(this.noShooting);
-      if (code === 0) { this.firedThisTick = true; this.stats.shots++; }
+      if (code === 0) { this.firedThisTick = true; this.stats.shots++; this.shoot(rays, impacts); }
       else if (code === 4) this.fireWait = Number(p.get("switchWeaponCountdown")) / this.ticksPerSec;
       else if (code === 5) this.fireWait = Number(p.get("weaponReloadingCooldownCountdown")) / this.ticksPerSec;
     }
-    return { packets, pose: this.alive ? this.pose(t, held) : null };
+    return { packets, rays, impacts, pose: this.alive ? this.pose(t, held) : null };
+  }
+
+  /**
+   * ev.io's LocalWeaponHandler.onFrame for a shot that fires: its rays from the eye between the last
+   * two predicted ticks, looking where the camera looks now (pitch with this subtick's recoil), and
+   * getLocalDamageEvents: each ray tested against the players between the last two server states.
+   */
+  private shoot(rays: string[], impacts: number[]) {
+    const p = this.predictor!, cur = this.cur, prev = this.prev ?? cur;
+    if (!cur || !prev || !this.localId) return;
+    const c = this.acc / TICK_MS;
+    let yaw = cur.yaw, pitch = c * (Number(p.get("pitchOffset")) || 0) + cur.pitch;
+    for (const f of this.frames) { yaw += f.look[0]; pitch += f.look[1]; }
+    pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitch));
+    const scale = Number(p.get("scale")) || 1, h = (cur.crouching ? CAMERA_HEIGHT_DUCKED : CAMERA_HEIGHT) * scale;
+    const lerp = (i: number) => prev.position[i] + (cur.position[i] - prev.position[i]) * c;
+    const origin = { x: lerp(0), y: lerp(1) + h, z: lerp(2) };
+    const weapon = (this.weapons.dataById as Record<number, Record<string, unknown>>)[cur.equippedWeaponId];
+    if (!weapon) return;
+    for (const r of shotRays(weapon, this.localId, this.view1.tick, origin, yaw, pitch, cur.spread, cur.zooming)) {
+      rays.push(shotMessage(r));
+      const { hit, wall } = p.shoot(r.origin, r.direction, c, !!weapon.melee);
+      if (wall) impacts.push(wall.x, wall.y, wall.z, wall.nx, wall.ny, wall.nz);
+      const victim = hit ? this.players[hit.victimSid] : undefined, me = this.players[this.localId];
+      // ev.io: no damage to the dead, a teammate or a player still invincible
+      if (!hit || !victim || !(victim.health > 0) || (me?.team && me.team === victim.team) || victim.invincibleCountdown > 0) continue;
+      const at = hit.point ? ` at ${hit.point.x.toFixed(2)},${hit.point.y.toFixed(2)},${hit.point.z.toFixed(2)}` : "";
+      this.predictedHits.set(r.id, { tick: this.localTick, victim: hit.victimSid, note: `subtick ${c.toFixed(2)}, victim health ${victim.health}${hit.headshot ? ", head" : ""}${at}` });
+      this.stats.hits.predicted++;
+    }
+  }
+
+  /** The server's hit events by us against our predicted hits (by shot id). */
+  private checkHits(damage: Record<string, any>) {
+    const h = this.stats.hits, note = (s: string) => { this.stats.hitDiffs.push(s); if (this.stats.hitDiffs.length > 20) this.stats.hitDiffs.shift(); };
+    for (const [key, ev] of Object.entries(damage)) {
+      if (!ev || ev.originId !== this.localId || this.seenHits.has(key)) continue;
+      this.seenHits.add(key);
+      const mine = this.predictedHits.get(key);
+      if (!mine) { h.serverOnly++; note(`server hit ${key} on ${ev.targetId}, not predicted`); continue; }
+      this.predictedHits.delete(key);
+      h.confirmed++;
+      if (mine.victim !== ev.targetId) { h.otherVictim++; note(`${key}: predicted ${mine.victim}, server ${ev.targetId}`); }
+    }
+    if (this.seenHits.size > 512) { const keep = [...this.seenHits].slice(-256); this.seenHits.clear(); for (const k of keep) this.seenHits.add(k); }
+    for (const [key, mine] of this.predictedHits) {
+      if (this.localTick - mine.tick < HIT_WAIT_TICKS) continue;
+      this.predictedHits.delete(key);
+      h.wrong++;
+      note(`predicted ${key} on ${mine.victim} (${mine.note}), no server hit`);
+    }
   }
 
   private tick(more: boolean): Uint8Array {
@@ -240,6 +309,8 @@ export class Takeover {
       this.view1 = { tick: s.tick, tickVer: s.tickVer };
       this.serverSync = s.sync;
       this.follow(s.players);
+      this.players = s.players;
+      this.checkHits(s.damage);
       const me = this.localId ? s.players[this.localId] : undefined;
       if (this.alive && me && this.serverSync >= 0 && s.echo >= 0) {
         const diff = p.reconcile(s.echo, me) && p.stats.lastDiff;

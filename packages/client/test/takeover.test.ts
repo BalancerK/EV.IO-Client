@@ -101,3 +101,30 @@ test("fire: held fire makes ev.io's pulse (18) once per cooldown; the shot lands
   frame(160);
   assert.equal(tk.stats.shots, 2);
 });
+
+test("hits: a shot's ray goes to the server with its id; the server's hit event with that id confirms it", async () => {
+  let t = 1000;
+  const tk = new Takeover(names.names, () => t);
+  // every ray hits player b
+  await tk.usePhysics({ ...fake, hitscanPlayers: () => ({ victimSid: "b", headshot: false, point: { x: 0, y: 1, z: -5 } }) });
+  tk.useWorld("map", { Qcw4fab() {} });
+  tk.setWeapons({ data: [{ type: "node--weapon", attributes: { drupal_internal__nid: 4, field_weapon_data: '{"cooldown":"3","clipSize":"30","cooldown2":"40"}' } }] });
+  tk.onEvioSent(encode([99, 0, 100, 0, 41, []]).slice().buffer);
+  const armed = { ...player(0), health: 100, equippedWeaponId: 4, weapons: { 4: { ammo: 90, clip: 30, tier: 0 } } };
+  const b = { ...player(0), health: 100 };
+  const players = { a: armed, b };
+  assert.equal(tk.start({ tick: 100, tickVer: 0, fullGameState: { players } }, "a"), true);
+  tk.onState({ tick: 101, tickVer: 0, fullGameState: { players } }, -1, 0, "a");
+  const fire = { held: [5], pressed: [], released: [], look: [0, 0] as [number, number] };
+  tk.frame({ ...fire, held: [] }); // the clock starts
+  t = 1060;
+  const r = tk.frame(fire)!; // a tick (state 101 consumed), then the shot
+  assert.equal(r.rays.length, 1);
+  assert.match(r.rays[0], /^#SHOT#-?[\d.]+,-?[\d.]+,-?[\d.]+,-?[\d.]+,-?[\d.]+,-?[\d.]+,0:a:101$/);
+  assert.equal(tk.stats.hits.predicted, 1);
+  // the server's event for that shot id, by us, on b
+  tk.onState({ tick: 102, tickVer: 0, fullGameState: { players, events: { damageEvents: { "0:a:101": { originId: "a", targetId: "b" }, "x": { originId: "c", targetId: "a" } } } } }, -1, 0, "a");
+  t = 1120;
+  tk.frame({ ...fire, held: [] });
+  assert.deepEqual(tk.stats.hits, { predicted: 1, confirmed: 1, serverOnly: 0, wrong: 0, otherVictim: 0 });
+});

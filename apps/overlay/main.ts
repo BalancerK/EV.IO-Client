@@ -56,6 +56,8 @@ async function start() {
     if (ev.data.type === "body") bodies.push(ev.data.body);
     else if (ev.data.type === "players") { playersReply?.(ev.data.list); playersReply = null; }
       else if (ev.data.type === "live") liveStats = ev.data;
+    // a shot's ray: only a custom lobby's server reads it (the UI Enhancer marks those)
+    else if (ev.data.type === "ray") { if (gate.on && g.__EVIO_EXT_CUSTOM__?.enabled) gate.sendOwn(ev.data.ray); }
     else if (ev.data.type === "out") { if (gate.on && !gate.sendOwn(ev.data.packet)) giveBack("the game socket is closed"); }
     else if (ev.data.type === "takeover") onTakeover(ev.data);
     else if (ev.data.type === "error") { g.__evioClientError = ev.data.message; if (gate.on) giveBack(ev.data.message); }

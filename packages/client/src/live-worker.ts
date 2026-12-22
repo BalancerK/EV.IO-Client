@@ -112,6 +112,9 @@ self.onmessage = (ev: MessageEvent) => {
   } else if (m.type === "input") {
     const r = takeover.frame(m.sample);
     if (r) {
+      // a shot's rays go first (ev.io's patched client sends them as it fires); the overlay sends
+      // them only in custom lobbies (official servers do not read them)
+      for (const ray of r.rays) post({ type: "ray", ray });
       for (const packet of r.packets) post({ type: "out", packet });
       if (r.pose) send(r.pose);
       if (r.packets.length && takeover.stats.packetsSent % 10 === 0) post({ type: "takeover", started: true, stats: takeover.stats });
