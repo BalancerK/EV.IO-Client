@@ -86,6 +86,11 @@ async function start() {
   const raise = document.createElement("style");
   raise.id = "evio-client-raise";
   raise.textContent = "#chat-window,#chat_input,.chat-input-sending-to,#statsTableDivCont,#killMessagesDiv,#my_kill_div,#killed_by_div,html.in_menu #game_menu_overlay{z-index:2147483647!important}";
+  // while we play, ev.io's own canvas under ours is hidden: the page then has one layer less to
+  // combine into every frame (on a busy CPU that frame hand-off is what misses the display's deadline)
+  const hideEvio = document.createElement("style");
+  hideEvio.id = "evio-client-hide-evio";
+  hideEvio.textContent = "html:not(.in_menu) #canvas{visibility:hidden!important}";
   document.documentElement.append(canvas, hudCanvas, label);
   let mode: Mode = config.mode;
   const layout = () => {
@@ -141,7 +146,7 @@ async function start() {
       gate.on = true; frames.asleep = true; wantTakeover = false; takeoverNote = ""; resumeAfterMenu = false;
       modeBefore = mode; mode = "full"; layout();
       hudCanvas.style.display = "block"; sendHud({ type: "show", on: true });
-      document.head?.append(raise);
+      document.head?.append(raise, hideEvio);
       audio.start(); silenceEvioDoubles(g, () => gate.on);
       canvas.style.pointerEvents = "auto";
       send({ type: "camera", mode: "first", pose: null });
@@ -161,7 +166,7 @@ async function start() {
     if (document.pointerLockElement === canvas) document.exitPointerLock();
     mode = modeBefore; layout();
     hudCanvas.style.display = "none"; sendHud({ type: "show", on: false });
-    raise.remove(); scoreboard(false); audio.stop();
+    raise.remove(); hideEvio.remove(); scoreboard(false); audio.stop();
     send({ type: "camera", mode: "follow" });
   }
   // one input sample per drawn frame, as ev.io samples

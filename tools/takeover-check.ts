@@ -215,6 +215,9 @@ try {
       // page frames: ev.io's (its requestAnimationFrame, counted alongside; while we play it sleeps)
       await page.evaluate(() => { const w = globalThis as any; if (w.__fpsCount !== undefined) return; w.__fpsCount = 0; const f = () => { w.__fpsCount++; requestAnimationFrame(f); }; requestAnimationFrame(f); });
       const frames = () => page.evaluate(() => { const g = globalThis as any, c = g.__evioClient.stats; return { page: g.__fpsCount as number, render: c.render as { fps: number; frameMs: number; drawCalls: number; status: string } | null }; });
+      // EVIO_PERF_SET='{"shadows":false}': a part of our drawing switched off for the measurement
+      if (process.env.EVIO_PERF_SET && !baseline) { await page.evaluate((m) => (globalThis as any).__evioClient.perf(m), JSON.parse(process.env.EVIO_PERF_SET)); await page.waitForTimeout(500); }
+      const cpu0 = process.env.EVIO_CPU === "1" ? await cpuByRole() : null;
       const f0 = await frames(), t0 = Date.now(), fps: number[] = [], ms: number[] = [];
       await page.keyboard.down("KeyW");
       for (let i = 0; i < 8; i++) {
@@ -225,6 +228,11 @@ try {
       }
       await page.keyboard.up("KeyW");
       const f1 = await frames(), s = (Date.now() - t0) / 1000;
+      if (cpu0) {
+        // CPU time per second of the walk, per role (1000 ms/s = one core busy)
+        const cpu1 = await cpuByRole(), dt = (Date.now() - t0) / 1000;
+        console.log("cpu ms/s:", JSON.stringify(Object.fromEntries(Object.keys(cpu1).map((k) => [k, Math.round((cpu1[k] - (cpu0[k] ?? 0)) / dt)]).filter(([, v]) => (v as number) > 5))));
+      }
       const sorted = (a: number[]) => [...a].sort((x, y) => x - y), median = (a: number[]) => sorted(a)[a.length >> 1] ?? NaN;
       console.log(`fps ${baseline ? "ev.io" : "ours"}${process.env.EVIO_CORES ? ` on ${process.env.EVIO_CORES} core(s)` : ""}: page ${((f1.page - f0.page) / s).toFixed(1)} frames/s` +
         (baseline ? "" : `, render worker (${f1.render?.status}) ${median(fps)} fps (min ${sorted(fps)[0]}), ${median(ms).toFixed(2)} ms CPU a frame, ${f1.render?.drawCalls} draws`));
@@ -404,6 +412,15 @@ try {
     console.log(`held to ${process.env.EVIO_CORES} core(s): ${n} processes`);
     await page.waitForTimeout(2000);
   }
+  // CPU time per browser process (ours: started with our profile, and its children), by role:
+  // gpu, the extension (the sim and its bots), renderers (the ev.io tab and its workers), the browser, others
+  const cpuByRole = async (): Promise<Record<string, number>> => {
+    const ps = `$all = Get-CimInstance Win32_Process; $root = $all | Where-Object { $_.CommandLine -like '*${path.basename(profile)}*' -and $_.CommandLine -notlike '*--type=*' }; $ids = @($root.ProcessId); do { $n = $ids.Count; $ids = @($ids + @($all | Where-Object { $ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId } | ForEach-Object { $_.ProcessId })) } while ($ids.Count -gt $n); $all | Where-Object { $ids -contains $_.ProcessId } | ForEach-Object { $c = $_.CommandLine; $role = if ($c -notlike '*--type=*') { 'browser' } elseif ($c -like '*--type=gpu-process*') { 'gpu' } elseif ($c -like '*--extension-process*') { 'extension' } elseif ($c -like '*--type=renderer*') { 'renderer' } elseif ($c -like '*--utility-sub-type=*') { 'utility:' + ($c -replace '.*--utility-sub-type=([^ ]+).*', '$1') } else { 'other' }; $t = 0; try { $t = (Get-Process -Id $_.ProcessId -ErrorAction Stop).TotalProcessorTime.TotalMilliseconds } catch {}; $role + '=' + [math]::Round($t) }`;
+    const out = (await import("node:child_process")).execFileSync("powershell.exe", ["-NoProfile", "-Command", ps], { encoding: "utf8" });
+    const by: Record<string, number> = {};
+    for (const line of out.trim().split(/\r?\n/)) { const [k, v] = line.split("="); if (k) by[k] = (by[k] ?? 0) + Number(v); }
+    return by;
+  };
   const report: Record<string, unknown>[] = [];
   const end = Date.now() + seconds * 1000;
   for (let lap = 0; Date.now() < end; lap++) {
