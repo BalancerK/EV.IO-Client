@@ -323,6 +323,21 @@ try {
         if (firstLap) { await shot("killed-" + ms + "ms"); console.log(`killed ${ms}ms: cam ${probe?.camBranch} ${JSON.stringify([probe?.camera?.position, probe?.camera?.rotation, probe?.deathTarget?.map((v: number) => +v.toFixed(2))])}`); }
       }
     }],
+    ["ship", async () => {
+      // step 3.7b / M3 close-out: battle royale (EVIO_START_MODE=last_man_standing). We stay on the ship
+      // through the start countdown and after, until the ship's damage kills us; the clock's text and our
+      // state every few seconds, pictures along the way (EVIO_SHIP_SECONDS, default 90)
+      const t0 = Date.now(), until = t0 + 1000 * Number(process.env.EVIO_SHIP_SECONDS ?? 90);
+      let n = 0, deadAt = 0;
+      while (Date.now() < until && (!deadAt || Date.now() - deadAt < 6000)) {
+        const v = await page.evaluate(async () => { const g = globalThis as any, l = g.__evioClient.stats.live, me = (await g.__evioClient.players()).find((q: any) => q.local), pr = await g.__evioClient.probe(); return { ms: l?.matchState, join: l?.joinState, health: me?.health, y: me ? +(+me.y).toFixed(2) : null, cam: pr.camBranch, on: !!g.__evioClient.takeoverState?.on, inMenu: document.documentElement.classList.contains("in_menu") }; });
+        console.log(`ship ${((Date.now() - t0) / 1000).toFixed(0)} s: ${JSON.stringify(v)}`);
+        if (n++ % 3 === 0 || (v.health <= 0 && !deadAt)) await shot(`ship-${n}`);
+        if (v.health <= 0 && !deadAt) deadAt = Date.now();
+        await page.waitForTimeout(5000);
+      }
+      if (deadAt) await shot("ship-dead");
+    }],
     ["spectate", async () => {
       // step 3.7b: a second human (ev.io's own client in another tab, the same lobby), then our death in
       // survival: we follow them (left / right click), P frees the camera. Run with EVIO_START_MODE=survival

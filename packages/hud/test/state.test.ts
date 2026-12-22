@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hudState, keyLabel, weaponAction } from "../src/state.ts";
+import { hudState, roundClock, keyLabel, weaponAction } from "../src/state.ts";
 import { DEFAULT_KEYS } from "../../client/src/input.ts";
 
 const ORDER = [4, 5, 6, 7, 262, 523];
@@ -54,7 +54,30 @@ test("hudState: after the round, the wait for the next game or round (step 3.7b)
   assert.equal(hudState(game({}, { ticksLeftInRound: -180, matchState: 1 }), "7", ORDER)!.timer, "Next game in 0:11");
   assert.equal(hudState(game({}, { ticksLeftInRound: 0, matchState: 2 }), "7", ORDER)!.timer, "Next round in 0:20");
   assert.equal(hudState(game({}, { ticksLeftInRound: -500, matchState: 1 }), "7", ORDER)!.timer, "Next game in 0:00");
-  assert.equal(hudState(game({}, { ticksLeftInRound: 0, matchState: 0 }), "7", ORDER)!.timer, "0:00");
+  // ev.io: once the time is out, whatever the match state
+  assert.equal(hudState(game({}, { ticksLeftInRound: 0, matchState: 0 }), "7", ORDER)!.timer, "Next round in 0:20");
+});
+
+test("roundClock: ev.io's per-mode lines", () => {
+  const me = { joinState: 1 };
+  const room = (id: string) => ({ ticksPerSec: 20, gameModeId: id });
+  // waiting (matchState 3): at least 2 players; "Game starts in" only while counting down
+  assert.deepEqual(roundClock({ matchState: 3, ticksLeftInRound: 2400, roomParams: room("deathmatch") }, me, 20), { text: "Waiting for 2 players", icon: false, lines: [] });
+  roundClock({ matchState: 3, gameStartsIn: 100, ticksLeftInRound: 2400, roomParams: room("deathmatch") }, me, 20);
+  assert.equal(roundClock({ matchState: 3, gameStartsIn: 90, ticksLeftInRound: 2400, roomParams: room("deathmatch") }, me, 20).text, "Game starts in 5 sec");
+  // battle royale's ship wait (matchState 4): startDelayBR 40 s from 999999
+  assert.equal(roundClock({ matchState: 4, ticksLeftInRound: 999999 - 200, roomParams: room("last_man_standing") }, me, 20).text, "Game starts in 0:30");
+  assert.equal(roundClock({ matchState: 4, ticksLeftInRound: 999999 - 900, roomParams: room("last_man_standing") }, me, 20).text, "Waiting for a human player to join");
+  // battle royale's circle
+  const br = { matchState: 0, ticksLeftInRound: 5000, tick: 1000, gameStartedAt: 400, zoneStartTime: 1200, zoneStartRadius: 300, zoneEndRadius: 200, roomParams: room("last_man_standing") };
+  assert.equal(roundClock(br, me, 20).text, "CIRCLE MOVES IN 0:30");
+  assert.equal(roundClock({ ...br, zoneStartTime: 500 }, me, 20).text, "THE CIRCLE IS MOVING ...");
+  assert.equal(roundClock({ ...br, zoneStartTime: 500, zoneEndRadius: 300 }, me, 20).text, "JUMP OFF THE SHIP!");
+  // survival: time played, the next wave, bots alive
+  const sv = roundClock({ matchState: 0, ticksLeftInRound: 5000, tick: 1450, gameStartedAt: 1000, roomParams: room("survival"), players: { a: { isBot: true, health: 1 }, b: { isBot: true, health: 0 }, c: { health: 1 } } }, me, 20);
+  assert.deepEqual(sv, { text: "0:22", icon: false, lines: ["Wave 1 spawns in 0:05", "1 bots alive"] });
+  // the round counter
+  assert.deepEqual(roundClock({ matchState: 0, ticksLeftInRound: 600, subRoundCounter: 2, roomParams: room("search_and_destroy") }, me, 20), { text: "0:30", icon: true, lines: ["Round 2 / 6"] });
 });
 
 test("hudState: dead, the stamina bar is empty as in ev.io (step 3.7b)", () => {

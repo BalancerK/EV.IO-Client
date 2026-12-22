@@ -192,11 +192,15 @@ function drawCaption(c: { name: string; freeKey: boolean; health: number | null 
   if (c.freeKey) text(`[${keyLabel(39, keys)}] for free camera mode`, w / 2, y - 29, 13, "#fff", "center");
 }
 
-function drawTimer(t: string) {
+/** the clock's smaller lines (survival's next wave, bots alive; the round counter) */
+function drawTimerLines(lines: string[]) {
+  lines.forEach((l, i) => text(l, w / 2, 55 + 27 * i, 15, "#fff", "center", 2));
+}
+
+function drawTimer(t: string, withIcon: boolean) {
   const c = g!;
   c.font = `500 24px ${FONT}`; (c as any).letterSpacing = "3px";
-  // the clock icon only before a time ("Next game in m:ss" has none)
-  const icon = /^\d/.test(t);
+  const icon = withIcon;
   const tw = c.measureText(t).width, iconW = icon ? 25 : 0, total = iconW + tw;
   (c as any).letterSpacing = "0px";
   const x0 = w / 2 - total / 2, cy = 25;
@@ -236,7 +240,8 @@ function draw() {
   // spectating: ev.io shows the followed player's health bar, not our own panels
   if (caption) { if (caption.health !== null) bar(20, h - 38, BAR_W, 10, caption.health, HEALTH_STOPS, "rgb(80, 217, 29)"); }
   else if (state.panels) drawPanels(state);
-  if (state.timer) drawTimer(state.timer);
+  if (state.timer) drawTimer(state.timer, state.timerIcon);
+  drawTimerLines(state.timerLines);
   if (caption) drawCaption(caption);
   if (state.reload && drawReload(state.reload, now)) ask();
   drawNumbers();

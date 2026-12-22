@@ -63,8 +63,12 @@ export interface HudState {
   cards: HudCard[];
   /** top to bottom */
   weapons: HudWeapon[];
-  /** the round's time left, "" none */
+  /** the round's clock line (ev.io's #roundCountdown), "" none */
   timer: string;
+  /** the clock icon before it (only a round's time left has one) */
+  timerIcon: boolean;
+  /** the smaller lines under it: survival's next wave and bots alive, the round counter */
+  timerLines: string[];
   /** a reload in progress: ticks left of all, and a tick's length (ms); null none */
   reload: { left: number; total: number; tickMs: number } | null;
   /** a flash grenade's white (ev.io's #flashWhiteDiv, PlayerState.getFlashAlpha): null none (step 3.7a) */
@@ -85,15 +89,62 @@ const ammoText = (w: { clip?: number; ammo?: number } | undefined) => {
 export const ROUND_COMPLETE_MESSAGE_TICKS = 400;
 const formatTime = (s: number) => `${Math.floor(s / 60)}:${(Math.floor(s) % 60).toString().padStart(2, "0")}`;
 
+/** The modes' clock settings (ev.io's gameModes config, the fields its clock reads). */
+interface ModeClock { minPlayersToStartRound?: number; startDelayBR?: number; zoneInterval?: number; shipDealsDmgAfter?: number; countSubRounds?: number; survival?: { waveInitialDelay: number; wavePeriod: number } }
+const SURVIVAL: ModeClock = { startDelayBR: 30, survival: { waveInitialDelay: 2.5, wavePeriod: 25 } };
+const MODE_CLOCKS: Record<string, ModeClock> = {
+  infection: { minPlayersToStartRound: 2 },
+  last_man_standing: { minPlayersToStartRound: 5, startDelayBR: 40, zoneInterval: 80, shipDealsDmgAfter: 15 },
+  last_team_standing: { countSubRounds: 5 }, last_team_standing_earn: { countSubRounds: 5 },
+  search_and_destroy: { countSubRounds: 6 },
+  survival: SURVIVAL, survival_earn: SURVIVAL,
+};
+// ev.io compares gameStartsIn with the previous state's: "Game starts in" only while it counts down
+let lastGameStartsIn = 0;
+
+/** ev.io's round clock (IngameUI.updateStateOnTick): the line, its icon, and the lines under it. */
+export function roundClock(g: Record<string, any>, me: Record<string, any>, tps: number): { text: string; icon: boolean; lines: string[] } {
+  const mode = MODE_CLOCKS[String(g.roomParams?.gameModeId ?? "")] ?? {};
+  const y = g.roundEndAt == null ? Number(g.ticksLeftInRound) : g.roundEndAt - g.tick;
+  const startsIn = Number(g.gameStartsIn) || 0, prevStartsIn = lastGameStartsIn;
+  lastGameStartsIn = startsIn;
+  const lines: string[] = [];
+  if (mode.countSubRounds !== undefined && mode.countSubRounds > 1) lines.push(`Round ${g.subRoundCounter} / ${mode.countSubRounds}`);
+  let text = Number.isFinite(y) && y < 999999 ? formatTime(Math.max(0, y) / tps) : "", icon = text !== "";
+  const plain = (t: string) => { text = t; icon = false; };
+  if (g.matchState === 3) {
+    plain(startsIn > 0 && startsIn < prevStartsIn ? `Game starts in ${Math.ceil(startsIn / tps)} sec` : `Waiting for ${Math.max(mode.minPlayersToStartRound ?? 2, 2)} players`);
+  } else if (g.matchState === 4 && (mode.startDelayBR ?? 0) > 0) {
+    const h = mode.startDelayBR! * tps - (999999 - Number(g.ticksLeftInRound));
+    plain(h >= 0 ? `Game starts in ${formatTime(h / tps)}` : "Waiting for a human player to join");
+  } else if (y > 0) {
+    const since = g.tick - g.gameStartedAt;
+    if (mode.survival) {
+      const z = mode.survival.wavePeriod * tps, j = mode.survival.waveInitialDelay * tps;
+      const wave = Math.floor((since - j) / z) + 1, next = z - ((((since + z - j) % z) + z) % z);
+      plain(formatTime(Math.max(0, since) / tps));
+      lines.push(`Wave ${wave} spawns in ${formatTime(next / tps)}`);
+      let bosses = 0, bots = 0;
+      for (const id in g.players ?? {}) { const q = g.players[id]; if (q.health > 0 && q.isBoss) bosses++; if (q.health > 0 && q.isBot) bots++; }
+      void bosses; // killingBossEndsGame: no mode has it
+      lines.push(`${bots} bots alive`);
+      if (me.joinCounter > 0) lines.push(`You will join in ${formatTime(me.joinCounter / tps)}`);
+    } else if (mode.zoneInterval !== undefined) {
+      const le = g.zoneStartTime - since;
+      if (le > 0) plain(`CIRCLE MOVES IN ${formatTime(le / tps)}`);
+      else if (g.zoneStartRadius !== g.zoneEndRadius) plain("THE CIRCLE IS MOVING ...");
+      else if ((mode.shipDealsDmgAfter ?? 0) > 0) plain(le > -400 ? "JUMP OFF THE SHIP!" : "");
+    }
+  } else if (Number.isFinite(y)) plain(`Next ${g.matchState === 1 ? "game" : "round"} in ${formatTime(Math.max(0, ROUND_COMPLETE_MESSAGE_TICKS + y) / tps)}`);
+  return { text, icon, lines };
+}
+
 /** The HUD for the local player; weaponOrder: the weapon list's ids in its own order. */
 export function hudState(g: Record<string, any>, localId: string | null, weaponOrder: number[], predicted?: HudPredicted | null): HudState | null {
   const p = localId != null ? g.players?.[localId] : undefined;
   if (!p) return null;
   const room = g.roomParams ?? {}, ticksPerSec = room.ticksPerSec > 0 ? room.ticksPerSec : 20;
-  const ticksLeft = g.roundEndAt == null ? g.ticksLeftInRound : g.roundEndAt - g.tick;
-  const ended = typeof ticksLeft === "number" && ticksLeft <= 0 && (g.matchState === 1 || g.matchState === 2);
-  const timer = ended ? `Next ${g.matchState === 1 ? "game" : "round"} in ${formatTime(Math.max(0, ROUND_COMPLETE_MESSAGE_TICKS + ticksLeft) / ticksPerSec)}`
-    : typeof ticksLeft === "number" && ticksLeft < 999999 ? formatTime(Math.max(0, ticksLeft) / ticksPerSec) : "";
+  const { text: timer, icon: timerIcon, lines: timerLines } = roundClock(g, p, ticksPerSec);
   const energyOf = (k: string) => Number(predicted?.energy[k] ?? p[k]) || 0;
   const health = predicted ? predicted.health : Number(p.health) || 0;
   const panels = g.matchState !== 1 && g.matchState !== 2 && p.joinState !== 2 && p.joinState !== 3;
@@ -128,5 +179,5 @@ export function hudState(g: Record<string, any>, localId: string | null, weaponO
 
   const strength = Number(p.lastFlashStrength) || 0, since = Number(p.ticksSinceLastFlash), timeScale = Number(room.timeScale) || 1;
   const flash = strength > 0 && Number.isFinite(since) && flashAlpha(timeScale, strength, since, 0) > 0 ? { strength, since, timeScale, tickMs } : null;
-  return { panels, health, armor: Number(p.armor) || 0, stamina: p.joinState === 4 ? 0 : energyOf("mana"), cards, weapons: list, timer, reload, flash };
+  return { panels, health, armor: Number(p.armor) || 0, stamina: p.joinState === 4 ? 0 : energyOf("mana"), cards, weapons: list, timer, timerIcon, timerLines, reload, flash };
 }
