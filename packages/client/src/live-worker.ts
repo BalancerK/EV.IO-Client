@@ -32,6 +32,8 @@ let state: StateView = { fullGameState: {} };
 let lastMatchState: unknown;
 let packer = new SnapshotPacker();
 let mapUrl = "";
+let arrivedAt = 0;
+const arrival = { gapMax: 0, gaps100: 0 };
 let localId: string | null = null;
 let postBodies = false;
 const stats = { connections: 0, packets: 0, scansStopped: 0, notState: 0, decodeErrors: 0, projectilesMax: 0, lastFault: "" };
@@ -95,6 +97,10 @@ function onTap(e: TapEvent) {
     return;
   }
   // M4 step 4.1: anything we cannot fully read gives the game back while we play
+  // arrival (M4 4.4): the longest gap between two state packets since the last report, and gaps over 100 ms
+  const at = performance.now();
+  if (arrivedAt) { const gap = at - arrivedAt; arrival.gapMax = Math.max(arrival.gapMax, Math.round(gap)); if (gap > 100) arrival.gaps100++; }
+  arrivedAt = at;
   const read = readStatePacket(decoder, state, new Uint8Array(e.data));
   if (!read.ok) {
     if (read.result) stats.scansStopped++; else if (read.reason.startsWith("a message of a shape")) stats.notState++; else stats.decodeErrors++;
@@ -122,7 +128,7 @@ function onTap(e: TapEvent) {
   updateHud();
   // the match state when it changes (step 3.7b: the end of a match), else every 40 packets
   const matchChanged = g.matchState !== lastMatchState; lastMatchState = g.matchState;
-  if (matchChanged || stats.packets % 40 === 0) post({ type: "live", ...stats, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState, matchState: g.matchState ?? 0, takeoverTick: takeover.stats.localTick, takeoverSent: takeover.stats.packetsSent, takeoverActive: takeover.active, serverTick: g.tick ?? state.tick });
+  if (matchChanged || stats.packets % 40 === 0) { post({ type: "live", ...stats, arrivalGapMax: arrival.gapMax, arrivalGaps100: arrival.gaps100, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState, matchState: g.matchState ?? 0, takeoverTick: takeover.stats.localTick, takeoverSent: takeover.stats.packetsSent, takeoverActive: takeover.active, serverTick: g.tick ?? state.tick }); arrival.gapMax = 0; arrival.gaps100 = 0; }
 }
 
 self.onmessage = (ev: MessageEvent) => {

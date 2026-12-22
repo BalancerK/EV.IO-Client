@@ -34,10 +34,12 @@ export function recorderScript(heavy: boolean): string {
     const rec = (g.__evioRec = { out: [] as any[], last: null as any, n: 0 });
     g.__evioRecDiff = (e: any, a: any[], apply: (e: any, a: any[]) => any) => {
       const chained = e != null && e === rec.last;
-      const item: any = { body: a.slice() };
+      const item: any = { body: a.slice(), at: Math.round(performance.now()) }; // at: arrival, for replaying official timing
       if (!chained || heavy) { item.start = norm(e); rec.n = 0; }
+      const check = heavy || ++rec.n % every === 0;
+      if (check && !item.start) item.before = norm(e); // ev.io's state as it stood before this packet (it may change it between packets)
       const n = apply(e, a);
-      if (heavy || ++rec.n % every === 0) item.next = norm(n);
+      if (check) item.next = norm(n);
       if (rec.out.length < 40000) rec.out.push(item);
       rec.last = n;
       return n;
@@ -46,30 +48,43 @@ export function recorderScript(heavy: boolean): string {
 }
 
 /** Takes what the page recorded since the last pull. */
-export async function pullRecorder(page: Page): Promise<{ start?: StateView; body: unknown[]; next?: StateView }[]> {
+export interface RecItem { start?: StateView; before?: StateView; body: unknown[]; next?: StateView; at?: number }
+export async function pullRecorder(page: Page): Promise<RecItem[]> {
   return (await page.evaluate(() => { const r = (globalThis as any).__evioRec; if (!r) return []; const o = r.out; r.out = []; return o; }).catch(() => [])) as any;
 }
 
-export interface CompareReport { packets: number; chains: number; checkpoints: number; equal: number; scanStopped: number; unknownOps: Record<string, number>; mismatchPaths: Record<string, number>; mismatches: unknown[] }
+/** outside: what ev.io's client changed in its own state between packets (not the decoder's doing),
+ * counted apart from the decoder's differences */
+export interface CompareReport { packets: number; chains: number; checkpoints: number; equal: number; scanStopped: number; unknownOps: Record<string, number>; mismatchPaths: Record<string, number>; mismatches: unknown[]; outside: number; outsidePaths: Record<string, number>; outsideSamples: unknown[] }
 
 /** Our decoder against ev.io's, fed in order; keeps the chains for replay tests. */
 export class Comparer {
-  readonly report: CompareReport = { packets: 0, chains: 0, checkpoints: 0, equal: 0, scanStopped: 0, unknownOps: {}, mismatchPaths: {}, mismatches: [] };
-  readonly chains: { initial: StateView; bodies: unknown[][] }[] = [];
+  readonly report: CompareReport = { packets: 0, chains: 0, checkpoints: 0, equal: 0, scanStopped: 0, unknownOps: {}, mismatchPaths: {}, mismatches: [], outside: 0, outsidePaths: {}, outsideSamples: [] };
+  readonly chains: { initial: StateView; bodies: unknown[][]; at: number[] }[] = [];
   private state: StateView | null = null;
   private readonly decoder: StateDecoder;
   constructor(decoder: StateDecoder) { this.decoder = decoder; }
-  add(item: { start?: StateView; body: unknown[]; next?: StateView }) {
+  add(item: RecItem) {
     const r = this.report;
+    if (item.before !== undefined && this.state) {
+      const d: string[] = [];
+      diff(this.state, item.before, "", d);
+      if (d.length) {
+        r.outside++;
+        for (const x of d) { const k = x.replace(/\.\d+(?=\.|$)/g, ".#").replace(/: .*/, ""); r.outsidePaths[k] = (r.outsidePaths[k] ?? 0) + 1; }
+        if (r.outsideSamples.length < 10) r.outsideSamples.push({ packet: r.packets + 1, diffs: d.slice(0, 10) });
+      }
+      this.state = item.before; // decode this packet from ev.io's own state: what differs after it is the decoder's
+    }
     if (item.start !== undefined || !this.state) {
       this.state = item.start ?? { fullGameState: {} };
-      this.chains.push({ initial: this.state, bodies: [] }); r.chains++;
+      this.chains.push({ initial: this.state, bodies: [], at: [] }); r.chains++;
     }
     r.packets++;
     const ours = this.decoder.decode(this.state, item.body);
     if (ours.consumed !== item.body.length) { r.scanStopped++; const op = String(item.body[ours.consumed]); r.unknownOps[op] = (r.unknownOps[op] ?? 0) + 1; }
     this.state = ours.state;
-    this.chains.at(-1)!.bodies.push(item.body);
+    this.chains.at(-1)!.bodies.push(item.body); this.chains.at(-1)!.at.push(item.at ?? 0);
     if (item.next === undefined) return;
     r.checkpoints++;
     const diffs: string[] = [];

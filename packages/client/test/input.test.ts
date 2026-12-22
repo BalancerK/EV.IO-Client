@@ -16,6 +16,9 @@ test("ev.io's stored settings are read with its shortened names; lost actions ke
   assert.deepEqual(c.sensitivity, { x: 0.3, y: 0.2 });
   assert.equal(c.invertY, true);
   assert.deepEqual(readInputConfig("{not json").sensitivity, { x: 0.1, y: 0.1 });
+  // "High Precision Mouse Input" (a top-level setting, not in inputs)
+  assert.equal(readInputConfig(null).highPrecision, false);
+  assert.equal(readInputConfig('{"enableHighPrecisionMouseInput":true,"inputs":{}}').highPrecision, true);
 });
 
 test("a sample: held, presses and releases since the last one, look = -movement / 60 * sensitivity", () => {

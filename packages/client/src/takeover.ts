@@ -258,7 +258,7 @@ export class Takeover {
       else if (code === 4) this.fireWait = Number(p.get("switchWeaponCountdown")) / this.ticksPerSec;
       else if (code === 5) this.fireWait = Number(p.get("weaponReloadingCooldownCountdown")) / this.ticksPerSec;
     }
-    return { packets, rays, bullets, numbers, sounds: this.placeSounds(), pose: this.alive ? this.pose(t, held) : { type: "look", look: sample.look, held: [...new Set([...held, ...sample.pressed])] } }; // a press and release within one frame still counts
+    return { packets, rays, bullets, numbers, sounds: this.placeSounds(), pose: this.alive ? this.pose(t, held, period) : { type: "look", look: sample.look, held: [...new Set([...held, ...sample.pressed])] } }; // a press and release within one frame still counts
   }
 
   /**
@@ -581,12 +581,14 @@ export class Takeover {
   }
 
   /** ev.io draws lerp(previous tick, last tick, accumulated / 50); the look not yet in a tick is added. */
-  private pose(t: number, held: number[]): PoseMessage {
+  // at: when the last tick should have run (the frame that ran it came up to a frame later); period: the
+  // tick length in use (ev.io's 50 ms, stretched or shortened by the server's sync)
+  private pose(t: number, held: number[], period: number): PoseMessage {
     const cur = this.cur!;
     let yaw = cur.yaw, pitch = cur.pitch;
     for (const f of this.frames) { yaw += f.look[0]; pitch += f.look[1]; }
     pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitch));
-    return { type: "pose", tick: this.localTick, at: t - this.acc, period: TICK_MS, prev: this.prev ?? cur, cur, yaw, pitch, held, shots: this.stats.shots };
+    return { type: "pose", tick: this.localTick, at: t - this.acc, period, prev: this.prev ?? cur, cur, yaw, pitch, held, shots: this.stats.shots };
   }
 
   private copyStats() {

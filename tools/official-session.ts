@@ -53,9 +53,37 @@ await ctx.route(codeBase + "**", (route) => {
 const config = { codeBase, mode: "off", ...(takeover ? { physicsBase: codeBase + "sim/" } : {}) };
 await ctx.addInitScript({ content: `if (window.top === window) {\nglobalThis.__EVIO_CLIENT__ = ${JSON.stringify(config)};\n${built("overlay.js")}\n}` });
 await ctx.addInitScript({ content: recorderScript(false) });
+// stutter (M4 4.4): the page's own frame gaps (ev.io's frames while it plays; our input loop's while we do)
+await ctx.addInitScript(() => {
+  if (window.top !== window) return;
+  const w = globalThis as any; w.__pageGap = { max: 0, over50: 0, frames: 0 }; let t = 0;
+  const f = (now: number) => { const g = w.__pageGap; if (t) { const d = now - t; if (d > g.max) g.max = d; if (d > 50) g.over50++; } g.frames++; t = now; requestAnimationFrame(f); };
+  requestAnimationFrame(f);
+});
 
 const comparer = new Comparer(new StateDecoder(schema171 as Schema)), report = { started: stamp, takeover, ...comparer.report };
 let record: unknown = null;
+// once a second: who plays, both clients' frames, packet arrival, the takeover's state queue
+const timeline: Record<string, unknown>[] = [];
+let lastTake: any = null;
+const sample = async () => {
+  const p = ctx.pages()[0];
+  if (!p) return;
+  const s = await p.evaluate(() => {
+    const w = globalThis as any, c = w.__evioClient, g = w.__pageGap; if (!c || !g) return null;
+    const st = c.stats, out = { page: { ...g, max: Math.round(g.max) }, render: st.render && { fps: st.render.fps, gapMax: st.render.gapMax, workMax: st.render.workMax, slow: st.render.slowFrames, fetched: st.render.fetchedFiles, players: st.render.players }, live: st.live && { arrivalGapMax: st.live.arrivalGapMax, gaps100: st.live.arrivalGaps100 }, takeover: c.takeoverState?.on ? st.takeover : null };
+    w.__pageGap = { max: 0, over50: 0, frames: 0 };
+    return out;
+  }).catch(() => null);
+  if (!s) return;
+  const t = s.takeover;
+  const row: Record<string, unknown> = { t: Math.round((Date.now() - startedAt) / 1000), playing: t ? "ours" : "ev.io", page: s.page, render: t ? s.render : undefined, arrival: s.live };
+  if (t) row.queue = { starved: t.starved - (lastTake?.starved ?? t.starved), skipped: t.skipped - (lastTake?.skipped ?? t.skipped), corrections: t.corrections - (lastTake?.corrections ?? t.corrections) };
+  lastTake = t;
+  timeline.push(row);
+};
+const startedAt = Date.now();
+const sampler = setInterval(() => { sample().catch(() => {}); }, 1000);
 const page = ctx.pages()[0] ?? (await ctx.newPage());
 await page.goto("https://ev.io/", { waitUntil: "domcontentloaded", timeout: 90000 });
 console.log(`official session: play in the browser window${takeover ? " (F8: our client takes over, F7: save its record)" : " (our client only watches; F9 shows it)"}; close the window to save`);
@@ -80,12 +108,14 @@ while (!closed && ctx.pages().length && Date.now() < until) {
 }
 await pull().catch(() => {});
 if (until !== Infinity) console.log("smoke:", JSON.stringify(await ctx.pages()[0]?.evaluate(() => ({ client: !!(globalThis as any).__evioClient, recorder: !!(globalThis as any).__evioRec, compat: (globalThis as any).__EVIO_EXT_COMPAT__?.state, build: (globalThis as any).__evioClient?.record?.build, socket: (globalThis as any).__evioClient?.socket, cameraRefused: (() => { try { (globalThis as any).__evioClient.camera({ mode: "free" }); return false; } catch { return true; } })() })).catch((e) => String(e))));
-clearInterval(timer);
+clearInterval(timer); clearInterval(sampler);
 await ctx.close().catch(() => {});
 
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify(report, null, 1));
 fs.writeFileSync(path.join(outDir, "packets.json.gz"), zlib.gzipSync(JSON.stringify({ build: "1-7-1", source: "official servers, the user's own play (tools/official-session.ts)", chains: comparer.chains })));
 if (record) fs.writeFileSync(path.join(outDir, "record.json"), JSON.stringify(record, null, 1));
+fs.writeFileSync(path.join(outDir, "timeline.json"), JSON.stringify(timeline));
 console.log(`saved in ${outDir}: ${report.packets} packets (${report.chains} chains), ${report.equal} of ${report.checkpoints} checkpoints equal to ev.io's decoding, ${report.scanStopped} with data we do not know ${JSON.stringify(report.unknownOps)}`);
 console.log("paths that differ:", JSON.stringify(Object.entries(report.mismatchPaths).sort((a, b) => b[1] - a[1]).slice(0, 10)));
+console.log(`changed by ev.io's client between packets (not decoding) at ${report.outside} checkpoints:`, JSON.stringify(Object.entries(report.outsidePaths).sort((a, b) => b[1] - a[1]).slice(0, 10)));

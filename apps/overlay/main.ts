@@ -58,7 +58,7 @@ async function start() {
   if (config.debugBodies) net.postMessage({ type: "debug", bodies: true });
   for (const e of early.splice(0)) forward(e);
   let playersReply: ((list: unknown[]) => void) | null = null;
-  let probeReply: ((v: unknown) => void) | null = null;
+  let probeReply: ((v: unknown) => void) | null = null, traceReply: ((v: unknown) => void) | null = null;
   net.onmessage = (ev) => {
     if (ev.data.type === "body") bodies.push(ev.data.body);
     else if (ev.data.type === "players") { playersReply?.(ev.data.list); playersReply = null; }
@@ -227,7 +227,11 @@ async function start() {
     reader.down(-1 - e.button);
   }, true);
   addEventListener("mouseup", (e) => { if (own(e)) reader.up(-1 - e.button); }, true);
-  addEventListener("mousemove", (e) => { if (own(e) && locked()) reader.move(e.movementX, e.movementY); }, true);
+  // as ev.io's InputReader: with "High Precision Mouse Input" on, moves come from pointerrawupdate (every
+  // raw mouse report), else from mousemove; never both
+  const look = (e: MouseEvent, raw: boolean) => { if (own(e) && locked() && raw === reader.config.highPrecision) reader.move(e.movementX, e.movementY); };
+  addEventListener("mousemove", (e) => look(e, false), true);
+  addEventListener("pointerrawupdate" as "mousemove", (e) => look(e, true), true);
   addEventListener("wheel", (e) => { if (own(e)) reader.wheel(e.deltaY); }, { capture: true, passive: true });
   addEventListener("blur", () => reader.releaseAll());
   if (config.takeover) {
@@ -258,6 +262,7 @@ async function start() {
     if (ev.data.type === "stats") renderStats = ev.data;
     if (ev.data.type === "error") { g.__evioClientError = ev.data.message; if (gate.on) giveBack(ev.data.message); }
     if (ev.data.type === "probe") { probeReply?.(ev.data); probeReply = null; return; }
+    if (ev.data.type === "trace") { traceReply?.(ev.data.rows); traceReply = null; return; }
     if (ev.data.type === "crosshair") { crosshairView.update(ev.data.hide ? null : ev.data); return; }
     const s = renderStats, l = liveStats;
     label.textContent = `EV.IO Client · ${s ? `${s.backend} ${s.fps} fps ${s.frameMs} ms · ${s.map || "no map"} · ${s.players} players · ${s.status}` : "starting"}` +
@@ -289,6 +294,7 @@ async function start() {
     players: () => devOnly(() => new Promise((r) => { playersReply = r; net!.postMessage({ type: "players" }); })),
     camera(m: Omit<Extract<RenderIn, { type: "camera" }>, "type">) { devOnly(() => send({ type: "camera", ...m })); },
     probe: () => devOnly(() => new Promise((r) => { probeReply = r; send({ type: "probe" }); })),
+    trace: (frames: number) => devOnly(() => new Promise((r) => { traceReply = r; send({ type: "trace", frames }); })),
     // online only shadows (ev.io's own settings turn those off): hiding the map, effects (smoke), pickups,
     // name tags or skins' colours could show more than ev.io does
     perf(m: Omit<Extract<RenderIn, { type: "perf" }>, "type">) { if (gate.network && Object.keys(m).some((k) => k !== "shadows")) throw new Error("online only shadows can be set"); send({ type: "perf", ...m }); },

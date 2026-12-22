@@ -15,6 +15,8 @@ interface Sens { x: number; y: number }
 interface InputConfig {
   keyCodeToActionMap: Record<string, number>;
   sensitivity: Sens; adsMouseSensitivity: Sens; invertY: boolean;
+  /** ev.io's "High Precision Mouse Input": mouse moves read from pointerrawupdate events, not mousemove */
+  highPrecision: boolean;
   sensitivityByWpnId: Record<string, { sensitivity: Sens; adsSensitivity: Sens; active: boolean }>;
 }
 
@@ -24,11 +26,13 @@ const LOOK_SCALE = 1 / 60;
 
 /** The player's ev.io input settings (ev.io stores them with a few names shortened). */
 export function readInputConfig(stored: string | null): InputConfig {
-  const config: InputConfig = { keyCodeToActionMap: { ...DEFAULT_KEYS }, sensitivity: { x: 0.1, y: 0.1 }, adsMouseSensitivity: { x: 0.05, y: 0.05 }, invertY: false, sensitivityByWpnId: {} };
+  const config: InputConfig = { keyCodeToActionMap: { ...DEFAULT_KEYS }, sensitivity: { x: 0.1, y: 0.1 }, adsMouseSensitivity: { x: 0.05, y: 0.05 }, invertY: false, sensitivityByWpnId: {}, highPrecision: false };
   if (!stored) return config;
   try {
     const text = stored.replace(/Q103/g, "keyCodeToActionMap").replace(/QNR/g, "sensitivity").replace(/QUZ/g, "adsMouseSensitivity").replace(/Q13Q/g, "invertY");
-    const inputs = JSON.parse(text)?.inputs;
+    const all = JSON.parse(text);
+    config.highPrecision = !!all?.enableHighPrecisionMouseInput;
+    const inputs = all?.inputs;
     if (!inputs) return config;
     if (inputs.keyCodeToActionMap) {
       const map: Record<string, number> = {};

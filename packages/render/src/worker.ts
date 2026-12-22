@@ -58,9 +58,12 @@ export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolea
 export interface ViewMessage { type: "view"; settings: FovSettings & { lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean; disableBulletTracers: boolean; disableBulletImpactSmoke: boolean; disableBulletSparks: boolean } }
 /** Drawing on or off: off while our canvas is hidden (mode "off"), so a hidden client costs no frames. */
 export interface DrawMessage { type: "draw"; on: boolean }
-export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage;
+/** Smoothness check (harness): per drawn frame for n frames, the time, our camera's position and the
+ * drawn position of the first other visible player; answered with a "trace" message. */
+export interface TraceMessage { type: "trace"; frames: number }
+export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage | TraceMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
-export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number }; projectiles?: number; projectilesMax?: number }
+export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; gapMax?: number; workMax?: number; slowFrames?: number; fetchedFiles?: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number }; projectiles?: number; projectilesMax?: number }
 
 const DEFAULT_SKIN = "/sites/default/files/skins/default_2.evskin";
 const ZOMBIE_SKIN = "/sites/default/files/skins/zombiebot_0.evskin";
@@ -376,6 +379,7 @@ function updateViewWeapon(weaponId: number) {
 }
 let viewWeaponPath = "";
 let gunShown = false, fpFov = false, gunOn = true;
+let trace: { frames: number; rows: number[][] } | null = null;
 let crosshair: CrosshairMessage | null = null, nextCrosshair: CrosshairMessage | null = null;
 let drawPlayers = true;
 let drawWeapons = true;
@@ -396,6 +400,7 @@ function prefetch(path: string) {
   prefetched.set(path, p);
 }
 function fetchBytes(path: string): Promise<Uint8Array> {
+  fetchedFiles++;
   const p = prefetched.get(path);
   if (p) { prefetched.delete(path); return p; }
   return raw ? raw.bytes(path) : Promise.reject(new Error("not started"));
@@ -672,6 +677,9 @@ function playerAt(slot: number, t: number): PlayerFrame | null {
 }
 
 let last = performance.now(), frames = 0, frameMsSum = 0, renderMsSum = 0, gpuFrames = 0, statsAt = performance.now();
+// stutter (M4 4.4): per second, the longest time between two frames' starts, the longest frame's own
+// work, frames whose work took over 25 ms, and files fetched (new skins, weapons: their first draw compiles)
+let gapMax = 0, workMax = 0, slowFrames = 0, fetchedFiles = 0, frameStartAt = 0;
 let updateMsSum = 0;
 // perf: how often each character is posed. Players are not in the shadow map, so one off screen (or
 // hidden) needs no pose until it is seen again; on screen, far ones are posed less often.
@@ -856,7 +864,10 @@ function render() {
   } else if (mode === "first" && livePose && followed === local && performance.timeOrigin + performance.now() - livePoseAt < 250) {
     takingOver = true;
     // our own prediction, drawn one tick behind as ev.io draws it: lerp(previous tick, last tick)
-    const lp = livePose, lerp = Math.min(1, Math.max(0, (performance.timeOrigin + performance.now() - lp.at) / lp.period));
+    // past 1 (up to half a tick) the motion goes on at the tick's velocity: the next tick is computed on
+    // the page's frame and handed over between threads, so it comes a few ms after a frame of ours wanted
+    // it; capped at 1 the camera stood still for that frame and jumped the next (M4 4.4 stutter)
+    const lp = livePose, lerp = Math.min(1.5, Math.max(0, (performance.timeOrigin + performance.now() - lp.at) / lp.period));
     const newTick = lp.tick !== poseTick;
     poseTick = lp.tick;
     if (newTick && lp.cur.crouching !== lp.prev.crouching) crouchTick = lp.tick;
@@ -920,6 +931,12 @@ function render() {
   nextCrosshair = null;
   if (!fpFov && !fixedPose && camera.fov !== GAME.DEFAULT_FOV) { camera.fov = GAME.DEFAULT_FOV; camera.updateProjectionMatrix(); }
   fpFov = false;
+  if (trace) {
+    let other: number[] | null = null;
+    for (const r of roster) { const c = characters.get(r.slot); if (c && c.object.visible && r.id !== localId) { other = [r.id as unknown as number, c.object.position.x, c.object.position.y, c.object.position.z]; break; } }
+    trace.rows.push([now, camera.position.x, camera.position.y, camera.position.z, ...(other ?? [])]);
+    if (trace.rows.length >= trace.frames) { post({ type: "trace", rows: trace.rows } as any); trace = null; }
+  }
   renderer.render(scene, camera);
   if (gunShown) viewModel.render(renderer, camera); else viewModel.hide();
   gunShown = false;
@@ -932,6 +949,8 @@ function render() {
   viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   viewFrustum.setFromProjectionMatrix(viewMatrix, renderer.coordinateSystem);
   renderMsSum += r1 - r0; frameMsSum += r1 - now;
+  if (frameStartAt) gapMax = Math.max(gapMax, now - frameStartAt);
+  frameStartAt = now; workMax = Math.max(workMax, r1 - now); if (r1 - now > 25) slowFrames++;
   frames++; gpuFrames++;
   if (gpuTiming && !resolving && gpuFrames >= 10) {
     // r184 gives the GPU time of the last frame resolved (all its passes); sampled every 10 frames
@@ -942,6 +961,7 @@ function render() {
     const info = renderer.info.render;
     const s: RenderStats = {
       type: "stats", backend, fps: Math.round((frames * 1000) / (now - statsAt)), frameMs: +(frameMsSum / frames).toFixed(2),
+      gapMax: Math.round(gapMax), workMax: Math.round(workMax), slowFrames, fetchedFiles,
       renderMs: +(renderMsSum / frames).toFixed(2), updateMs: +(updateMsSum / frames).toFixed(2), mixerMs: +(CharacterInstance.mixerMs / frames).toFixed(2), gpuMs: gpuMs === undefined ? undefined : +gpuMs.toFixed(2),
       gpuTimer: gpuTiming ? ((renderer.backend as any).device?.features?.has("timestamp-query") ? "timestamp-query" : "unavailable") : undefined,
       drawCalls: info.drawCalls, triangles: info.triangles, players: characters.size, map: mapName, status, mapStats,
@@ -952,6 +972,7 @@ function render() {
     };
     post(s);
     frames = 0; frameMsSum = 0; renderMsSum = 0; updateMsSum = 0; CharacterInstance.mixerMs = 0; statsAt = now;
+    gapMax = 0; workMax = 0; slowFrames = 0; fetchedFiles = 0;
     if (gpuN) { gpuMs = gpuSum / gpuN; gpuSum = 0; gpuN = 0; }
   }
 }
@@ -1029,6 +1050,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
     if (m.ragdolls !== undefined) ragdollsOn = m.ragdolls;
     if (m.map !== undefined) for (const o of mapObjects) if (!(o as THREE.Light).isLight) o.visible = m.map;
   }
+  else if (m.type === "trace") trace = { frames: m.frames, rows: [] };
   else if (m.type === "probe") {
     const players: Record<string, { pos: number[]; visible: boolean }> = {};
     for (const r of roster) {

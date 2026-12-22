@@ -21,6 +21,28 @@ export const CAMERA_PATCH: BundlePatch = {
 /** A text replacement in one of the copied extension's own files (harness copy only). */
 export interface FilePatch { file: string; from: string; to: string }
 
+/** Harness only: the sim socket's messages held back in bursts, as an official server's arrive (M4 4.4:
+ * gaps up to 500 ms). globalThis.__evioJitter = [period ms, min stall ms, max stall ms]: about every
+ * period, delivery stalls for a random time between min and max, then all held messages arrive at once. */
+export const JITTER: FilePatch = {
+  file: "page-socket-hook.js",
+  from: "    LocalSimSocket.prototype._dispatch = function (type, evt) {\n",
+  to: `    LocalSimSocket.prototype._dispatch = function (type, evt) {
+        const j = globalThis.__evioJitter;
+        if (j && type === 'message' && !evt.__evioReleased) {
+            const s = this, now = performance.now();
+            s.__held = s.__held || [];
+            if (!s.__next) s.__next = now + j[0] * (0.5 + Math.random());
+            if (now >= s.__next && !s.__stallUntil) {
+                s.__stallUntil = now + j[1] + Math.random() * (j[2] - j[1]);
+                s.__next = s.__stallUntil + j[0] * (0.5 + Math.random());
+                setTimeout(() => { const h = s.__held; s.__held = []; s.__stallUntil = 0; for (const e of h) { e.__evioReleased = true; s._dispatch('message', e); } }, s.__stallUntil - now);
+            }
+            if (s.__stallUntil) { s.__held.push(evt); return; }
+        }
+`,
+};
+
 /**
  * Harness only: the lobby's bots aim and move but never fire (official lobbies' bots do not attack
  * unless shot at; the sim has no such setting). Keeps ev.io's camera free of hit shake and effects.

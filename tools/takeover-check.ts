@@ -21,7 +21,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pullRecorder, RECORDER_PATCH, recorderScript } from "./recorder.ts";
-import { HARMLESS_BOTS, type FilePatch, joinCustomLobby, launchWithExtension, makeHarnessExtension, openCustomLobby, root } from "./harness.ts";
+import { CAMERA_PATCH, HARMLESS_BOTS, JITTER, type FilePatch, joinCustomLobby, launchWithExtension, makeHarnessExtension, openCustomLobby, root } from "./harness.ts";
 
 const map = process.env.EVIO_MAP || "Winter-Evasion";
 const bots = Number(process.env.EVIO_BOTS ?? 2);
@@ -42,7 +42,9 @@ const BOT_DEBUG: FilePatch[] = process.env.EVIO_DEBUG_SIM ? [
 ] : [];
 // EVIO_RECORDER=heavy|light: the official session's recorder in ev.io's page (its cost: run with EVIO_BASELINE=1, EVIO_PHASES=fps)
 const recorder = process.env.EVIO_RECORDER as "heavy" | "light" | undefined;
-const ext = makeHarnessExtension("harness-ext-takeover", recorder ? [RECORDER_PATCH] : [], [...(Number(process.env.EVIO_BOT_DAMAGE) > 0 ? [] : [HARMLESS_BOTS]), ...BOT_DEBUG]);
+// EVIO_JITTER=period,min,max (ms): the sim's packets held back in bursts, as an official server's arrive
+const jitter = process.env.EVIO_JITTER ? process.env.EVIO_JITTER.split(",").map(Number) : null;
+const ext = makeHarnessExtension("harness-ext-takeover", [...(recorder ? [RECORDER_PATCH] : []), CAMERA_PATCH], [...(Number(process.env.EVIO_BOT_DAMAGE) > 0 ? [] : [HARMLESS_BOTS]), ...BOT_DEBUG, ...(jitter ? [JITTER] : [])]);
 const simFiles = new Set(["three.core.min.js", "three.module.min.js", "physics_extracted.js"]);
 const { ctx, profile } = await launchWithExtension(ext, false);
 await ctx.route(codeBase + "**", (route) => {
@@ -61,6 +63,9 @@ try {
   // EVIO_START_MODE: the game mode from the first join (EVIO_GAME_MODE changes it only from the next game,
   // which ev.io's client does not read: it takes the mode at join)
   if (recorder) await ctx.addInitScript({ content: recorderScript(recorder === "heavy") });
+  if (jitter) await ctx.addInitScript({ content: `globalThis.__evioJitter = ${JSON.stringify(jitter)};` });
+  // EVIO_SETTINGS: ev.io's stored settings (localStorage "ev_settings_k", ev.io's format) before ev.io loads
+  if (process.env.EVIO_SETTINGS) await ctx.addInitScript({ content: `if (location.hostname === "ev.io" && window.top === window && !sessionStorage.getItem("evioSettingsSet")) { localStorage.setItem("ev_settings_k", ${JSON.stringify(process.env.EVIO_SETTINGS)}); sessionStorage.setItem("evioSettingsSet", "1"); }` });
   const { page, worker } = await openCustomLobby(ctx, "evio-client-takeover", map, initScript, process.env.EVIO_START_MODE ? { gameMode: process.env.EVIO_START_MODE } : {});
   page.on("console", (m) => { if (/evio-client|error/i.test(m.text())) console.error("[page]", m.text().slice(0, 300)); });
   page.on("pageerror", (e) => console.error("[page error]", String(e.stack ?? e).slice(0, 600)));
@@ -245,6 +250,43 @@ try {
     }],
     ["walk", () => hold(["KeyW"], 3000)],
     ["walk + turn", () => hold(["KeyW"], 3000, 400)],
+    ["smooth", async () => {
+      // M4 4.4 stutter: walking straight, how evenly the camera (and another player) moves from frame to
+      // frame. Ours: our render worker's frames; baseline: ev.io's camera per page frame
+      const frames = 450;
+      await page.keyboard.down("KeyW");
+      await page.waitForTimeout(700);
+      const rows = (baseline
+        ? await page.evaluate((n) => new Promise((res) => { const g = globalThis as any, out: number[][] = []; const f = (t: number) => { const c = g.__evioCam; if (c) { const p = c.getWorldPosition(new c.position.constructor()); const row = [t, p.x, p.y, p.z]; const ac = g.__evioGame?._renderer?._playerModelRenderer?._animationControllers ?? {}; const id = Object.keys(ac).find((k) => !k.startsWith("local") && ac[k]._lastSetWorldPos); if (id) { const w = ac[id]._lastSetWorldPos; row.push(id as any, w.x, w.y, w.z); } out.push(row); } if (out.length < n) requestAnimationFrame(f); else res(out); }; requestAnimationFrame(f); }), frames)
+        : await page.evaluate((n) => (globalThis as any).__evioClient.trace(n), frames)) as number[][];
+      await page.keyboard.up("KeyW");
+      const judge = (pts: number[][]) => {
+        const v: number[] = [];
+        for (let i = 1; i < pts.length; i++) { const dt = (pts[i][0] - pts[i - 1][0]) / 1000; if (dt > 0) v.push(Math.hypot(pts[i][1] - pts[i - 1][1], pts[i][3] - pts[i - 1][3]) / dt); }
+        const med = [...v].sort((a, b) => a - b)[v.length >> 1] || 0;
+        const uneven = v.filter((x) => Math.abs(x - med) > 0.5 * med).length, stops = v.filter((x) => x < 0.2 * med).length, jumps = v.filter((x) => x > 2 * med).length;
+        return `median speed ${med.toFixed(2)} m/s, frames off by over 50 % ${uneven} of ${v.length} (stopped ${stops}, jumped ${jumps})`;
+      };
+      console.log(`smooth ${baseline ? "ev.io" : "ours"}${jitter ? ` (jitter ${jitter})` : ""}: camera: ${judge(rows)}`);
+      {
+        const id = rows.find((r) => r.length > 4)?.[4];
+        const other = rows.filter((r) => r.length > 4 && r[4] === id).map((r) => [r[0], r[5], r[6], r[7]]);
+        if (other.length > 50) console.log(`smooth ${baseline ? "ev.io" : "ours"}: another player (${id}): ${judge(other)}`);
+      }
+    }],
+    ["settings", async () => {
+      // the player's ev.io settings in our first person view: field of view, and turn per mouse pixel
+      const stored = await page.evaluate(() => localStorage.getItem("ev_settings_k"));
+      console.log("settings stored:", stored?.slice(0, 160));
+      const cam = async () => (await page.evaluate(async () => (await (globalThis as any).__evioClient.probe()).camera)) as any;
+      await page.evaluate(() => { const w = globalThis as any; w.__mv = { move: [0, 0], raw: [0, 0] }; addEventListener("mousemove", (e) => { w.__mv.move[0] += e.movementX; w.__mv.move[1]++; }, true); addEventListener("pointerrawupdate" as any, (e: any) => { w.__mv.raw[0] += e.movementX; w.__mv.raw[1]++; }, true); });
+      const a = await cam();
+      for (let i = 0; i < 6; i++) { await page.mouse.move(640 + 10 * (i + 1), 360); await page.waitForTimeout(30); }
+      await page.waitForTimeout(400);
+      const b = await cam();
+      console.log("settings: events (sum of movementX, count):", JSON.stringify(await page.evaluate(() => (globalThis as any).__mv)), "high precision:", await page.evaluate(() => (globalThis as any).__evioClient.keys && JSON.parse(localStorage.getItem("ev_settings_k") ?? "{}").enableHighPrecisionMouseInput));
+      console.log(`settings: fov ${a.fov.toFixed(1)}, aspect ${(a.aspect ?? 0).toFixed?.(2)}, turn for 60 px ${(b.rotation[1] - a.rotation[1]).toFixed(3)} rad (ev.io's: 60 x 1/60 x sensitivity.x)`);
+    }],
     ["sprint", async () => { await page.keyboard.down("Shift"); await page.keyboard.down("KeyW"); await page.waitForTimeout(1500); await shot("sprint"); await page.waitForTimeout(1500); await page.keyboard.up("KeyW"); await page.keyboard.up("Shift"); }],
     ["strafe", async () => { await hold(["KeyA"], 1500); await hold(["KeyD"], 1500); }],
     ["jumps", async () => { for (let i = 0; i < 4; i++) { await page.keyboard.down("KeyW"); await page.keyboard.press("Space"); await page.waitForTimeout(700); await page.keyboard.up("KeyW"); } }],
