@@ -11,6 +11,7 @@
 //               { type: "hud", port }               port to the HUD worker (HudPortIn)
 // Messages out: { type: "out", packet }            an input packet to send on the game socket
 //               { type: "takeover", started, stats }
+//               { type: "sounds", list }            sounds to play now (SoundPlay[], step 3.6)
 import { decode as msgpack } from "@msgpack/msgpack";
 import schema from "../../protocol/schema/1-7-1.json" with { type: "json" };
 import { StateDecoder, type Schema, type StateView } from "../../protocol/src/decode.ts";
@@ -110,6 +111,7 @@ function onTap(e: TapEvent) {
   const spawns = packer.spawns(g);
   if (spawns) send(spawns);
   const bullets = packer.bullets(g), numbers = packer.numbers(g, localId);
+  takeover.stateSounds(g, bullets, localId);
   send({ type: "tick", tick: buffer[0], buffer, sync: typeof packet[0] === "number" ? packet[0] : 0, ...(bullets.length ? { bullets } : {}), ...(numbers.length ? { numbers } : {}) }, [buffer.buffer]);
   updateHud();
   if (stats.packets % 40 === 0) post({ type: "live", ...stats, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState });
@@ -133,6 +135,7 @@ self.onmessage = (ev: MessageEvent) => {
       for (const ray of r.rays) post({ type: "ray", ray });
       if (r.bullets.length || r.numbers.length) send({ type: "shots", rays: r.bullets, ...(r.numbers.length ? { numbers: r.numbers } : {}) });
       for (const packet of r.packets) post({ type: "out", packet });
+      if (r.sounds.length) post({ type: "sounds", list: r.sounds });
       if (r.pose) send(r.pose);
       if (r.packets.length) updateHud(); // a new predicted tick
       if (r.packets.length && takeover.stats.packetsSent % 10 === 0) post({ type: "takeover", started: true, stats: takeover.stats });

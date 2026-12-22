@@ -26,6 +26,8 @@ import type { FpPlayer, PoseMessage } from "../../world/src/snapshot.ts";
 import { weaponSpread } from "./spread.ts";
 import { ENERGY_FIELDS, type HudPredicted } from "../../hud/src/state.ts";
 import { damageNumber, hitDamage, type DamageNumber } from "../../world/src/damage-numbers.ts";
+import { placeSound, playerSounds, weaponSounds, THIRD_PARTY_FIRE_VOLUME, type SoundCue, type SoundPlay, type SoundPlayer } from "../../world/src/sounds.ts";
+import type { NewBullet } from "../../world/src/snapshot.ts";
 
 export interface TakeoverStats {
   active: boolean; ready: string; localTick: number; evioTick: number; packetsSent: number; predicted: number;
@@ -80,7 +82,8 @@ interface QueuedState { tick: number; tickVer: number; sync: number; echo: numbe
 const CAMERA_HEIGHT = 1.8, CAMERA_HEIGHT_DUCKED = 1, HIT_WAIT_TICKS = 30;
 /** One frame's output: input packets, our shots' rays for the server (custom lobbies), the camera pose. */
 /** numbers: the damage numbers of this frame's predicted hits (step 3.5b) */
-export interface TakeoverFrame { packets: Uint8Array[]; rays: string[]; bullets: number[]; numbers: DamageNumber[]; pose: PoseMessage | null }
+/** sounds: to play now, placed from our camera (step 3.6) */
+export interface TakeoverFrame { packets: Uint8Array[]; rays: string[]; bullets: number[]; numbers: DamageNumber[]; sounds: SoundPlay[]; pose: PoseMessage | null }
 
 export class Takeover {
   active = false;
@@ -241,7 +244,7 @@ export class Takeover {
       else if (code === 4) this.fireWait = Number(p.get("switchWeaponCountdown")) / this.ticksPerSec;
       else if (code === 5) this.fireWait = Number(p.get("weaponReloadingCooldownCountdown")) / this.ticksPerSec;
     }
-    return { packets, rays, bullets, numbers, pose: this.alive ? this.pose(t, held) : null };
+    return { packets, rays, bullets, numbers, sounds: this.placeSounds(), pose: this.alive ? this.pose(t, held) : null };
   }
 
   /**
@@ -261,6 +264,9 @@ export class Takeover {
     const origin = { x: lerp(0), y: lerp(1) + h, z: lerp(2) };
     const weapon = (this.weapons.dataById as Record<number, Record<string, unknown>>)[cur.equippedWeaponId];
     if (!weapon) return;
+    // ev.io's renderFrame: the shot's sound (a primary weapon's "_me" one)
+    const ws = weaponSounds(weapon);
+    if (ws.shoot) this.sounds.push({ name: ws.shoot + (ws.primary ? "_me" : ""), volume: ws.shootVolume });
     const damage: { victim: any; damage: number; mult: number }[] = [];
     for (const r of shotRays(weapon, this.localId, this.view1.tick, origin, yaw, pitch, cur.spread, cur.zooming)) {
       rays.push(shotMessage(r));
@@ -273,6 +279,8 @@ export class Takeover {
       this.predictedHits.set(r.id, { tick: this.localTick, victim: hit.victimSid, note: `subtick ${c.toFixed(2)}, victim health ${victim.health}${hit.headshot ? ", head" : ""}${at}` });
       this.stats.hits.predicted++;
       damage.push({ victim, ...hitDamage(cur.equippedWeaponId, weapon, cur.zooming, hit.headshot, this.dmgMultiplier) });
+      // ev.io: each local hit's sound 200 ms later (critical for a headshot), at volume 3 (so 1)
+      this.sounds.push({ name: hit.headshot ? "enemyHitCritical" : "enemyHit", volume: 1, delayMs: 200 });
     }
     // ev.io's _handleMultipleEvents: more than one hit, one number per target, their sum, unmultiplied
     const byVictim = new Map<any, { damage: number; mult: number }>();
@@ -343,9 +351,92 @@ export class Takeover {
       this.stats.predicted++;
       this.prev = this.cur;
       this.cur = this.snapshot();
+      this.tickSounds(clientTick);
     }
     this.localTick = this.stats.localTick = clientTick;
     return packet;
+  }
+
+  /** The queued sounds, placed from our camera (its last tick: sounds are short). */
+  private placeSounds(): SoundPlay[] {
+    if (!this.sounds.length) return [];
+    const c = this.cur, cues = this.sounds.splice(0);
+    if (!c) return [];
+    const h = (c.crouching ? CAMERA_HEIGHT_DUCKED : CAMERA_HEIGHT) * (Number(this.predictor?.get("scale")) || 1);
+    const out: SoundPlay[] = [];
+    for (const cue of cues) { const s = placeSound(cue, c.position[0], c.position[1] + h, c.position[2], -Math.sin(c.yaw), -Math.cos(c.yaw)); if (s) out.push(s); }
+    return out;
+  }
+
+  /**
+   * ev.io's onTick for a new server state while we play: others' shots (their weapon's sound at the
+   * bullet's start, × 0.35, heard to 70 m; one per shot, not per pellet), others' steps, jumps and
+   * landings (playAllPlayerSounds), and our "got hit" (a damage event on us without a number).
+   */
+  stateSounds(state: Record<string, any>, bullets: NewBullet[], localId: string | null) {
+    if (!this.active || !this.alive) return;
+    const players = state.players ?? {}, data = this.weapons.dataById as Record<number, Record<string, unknown>>;
+    for (const b of bullets) {
+      if (b.owner === localId || b.index !== 0) continue;
+      const w = data[Number(players[b.owner]?.equippedWeaponId)], ws = w ? weaponSounds(w) : null;
+      if (ws?.shoot) this.sounds.push({ name: ws.shoot, volume: ws.shootVolume * THIRD_PARTY_FIRE_VOLUME, x: b.origin[0], y: b.origin[1], z: b.origin[2], falloff: 70 });
+    }
+    const tick = Number(state.tick) || 0;
+    if (tick !== this.soundTick) {
+      this.soundTick = tick;
+      for (const [id, q] of Object.entries<any>(players)) {
+        if (id === localId || !q?.position) continue;
+        const w = q.lastWallJumpAngle;
+        const cur: SoundPlayer = {
+          id, health: Number(q.health) || 0, joinState: Number(q.joinState) || 0, position: { x: q.position.x, y: q.position.y, z: q.position.z }, velocity: { y: Number(q.velocity?.y) || 0 },
+          grounded: !!q.grounded, sprinting: !!q.sprinting, crouching: !!q.crouching, zooming: !!q.zooming, justTeleported: !!q.justTeleported,
+          ticksSinceLastJump: q.ticksSinceLastJump === undefined ? -1 : Number(q.ticksSinceLastJump), lastWallJumpAngle: w ? { x: w.x, y: w.y, z: w.z } : undefined,
+        };
+        this.sounds.push(...playerSounds(this.othersPrev.get(id), cur, tick, false, this.timeScale, this.regenAt));
+        this.othersPrev.set(id, cur);
+      }
+      for (const id of this.othersPrev.keys()) if (!(id in players)) this.othersPrev.delete(id);
+    }
+    const all = state.events?.damageEvents ?? {};
+    for (const [key, e] of Object.entries<any>(all)) {
+      if (this.seenHurt.has(key)) continue;
+      this.seenHurt.add(key);
+      if (String(e?.targetId) === localId && !e.renderNumber) this.sounds.push({ name: "get_hit", volume: 1 });
+    }
+    if (this.seenHurt.size > 256) for (const k of this.seenHurt) if (!(k in all)) this.seenHurt.delete(k);
+  }
+
+  /**
+   * ev.io's playLocalPlayerSounds and playAllPlayerSounds for us after a predicted tick, and the
+   * HUD's reload sound: steps, jumps and landings; the weapon switch (a melee weapon's unsheathing at
+   * 5 ticks left); the shotgun's pump 9 ticks after a shot with rounds left; the reload's sound from
+   * its first tick, stopped when it ends.
+   */
+  private tickSounds(tick: number) {
+    const p = this.predictor!, num = (k: string) => Number(p.get(k)) || 0;
+    const pos = p.get("position"), vel = p.get("velocity"), wall = p.get("lastWallJumpAngle");
+    const me: SoundPlayer = {
+      id: this.localId ?? "", health: num("health"), joinState: 1, position: { x: pos.x, y: pos.y, z: pos.z }, velocity: { y: Number(vel?.y) || 0 },
+      grounded: !!p.get("grounded"), sprinting: !!p.get("sprinting"), crouching: !!p.get("crouching"), zooming: !!p.get("zooming"),
+      justTeleported: !!p.get("justTeleported"), ticksSinceLastJump: num("ticksSinceLastJump"), lastWallJumpAngle: wall ? { x: wall.x, y: wall.y, z: wall.z } : undefined,
+    };
+    for (const c of playerSounds(this.soundPrev, me, tick, true, this.timeScale, this.regenAt)) {
+      // ev.io plays regeneration at the player's place, even ours
+      this.sounds.push(c.name === "regen" ? { ...c, x: me.position.x, y: me.position.y, z: me.position.z } : c);
+    }
+    this.soundPrev = me;
+    const c = this.cur!, data = (this.weapons.dataById as Record<number, Record<string, unknown>>)[c.equippedWeaponId], ws = data ? weaponSounds(data) : null;
+    if (c.switchCountdown === c.switchDuration && c.switchDuration > 0 && !ws?.melee) this.sounds.push({ name: "switch_weapon", volume: 1, tag: "switch" });
+    else if (c.switchCountdown === 5 && ws?.melee) this.sounds.push({ name: "sword_unsheath", volume: 1, tag: "switch" });
+    if (Math.round(this.timeScale * c.ticksSinceLastShot) === 9 && ws?.pump && c.clip > 0) this.sounds.push({ name: "shotgun_reload_short", volume: 0.5 });
+    const left = Math.max(0, c.reloadCountdown);
+    if (!this.reloading && left === c.lastReloadDuration && left > 0 && c.health > 0) {
+      this.reloading = true;
+      if (ws?.reload) this.sounds.push({ name: ws.reload, volume: 1, tag: "reload" });
+    } else if (this.reloading && (left < 1 || !(c.health > 0))) {
+      this.reloading = false;
+      this.sounds.push({ name: "", volume: 0, tag: "reload", stop: true });
+    }
   }
 
   /**
@@ -383,6 +474,14 @@ export class Takeover {
 
   private timeScale = 1;
   private dmgMultiplier = 1;
+  // our sounds (step 3.6): queued by the ticks and shots of a frame; the last tick's player for steps
+  private sounds: SoundCue[] = [];
+  private soundPrev: SoundPlayer | undefined;
+  private reloading = false;
+  private readonly regenAt = new Map<string, number>();
+  private readonly othersPrev = new Map<string, SoundPlayer>();
+  private readonly seenHurt = new Set<string>();
+  private soundTick = -1;
 
   /** The predicted values the HUD shows while we play (null: not playing). */
   hud(): HudPredicted | null {

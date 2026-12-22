@@ -94,6 +94,19 @@ try {
     console.log(`taken over after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
     for (let i = 0; i < 10 && (await state(page)).lock !== "evio-client-canvas"; i++) { await page.mouse.click(640, 360); await page.waitForTimeout(300); }
     console.log("pointer lock:", (await state(page)).lock);
+    // the sounds ev.io plays while it sleeps (step 3.6): its Howl's play, counted by file
+    await page.evaluate(() => {
+      const w = globalThis as any, H = w.Howl?.prototype;
+      w.__evioSounds = {};
+      if (!H || H.__counted) return;
+      const play = H.play; H.__counted = true;
+      H.play = function (this: any, ...a: unknown[]) {
+        const src = String(Array.isArray(this._src) ? this._src[0] : this._src).split("/").pop() ?? "?";
+        if (typeof a[0] !== "number") w.__evioSounds[src] = (w.__evioSounds[src] ?? 0) + 1;
+        w.__evioSoundSrc ??= String(Array.isArray(this._src) ? this._src[0] : this._src);
+        return play.apply(this, a);
+      };
+    });
   } else {
     // ev.io plays: wait until it is in the match
     await page.waitForFunction(() => (globalThis as any).__evioClient.stats.live?.joinState === 1, null, { timeout: 60000 });
@@ -253,6 +266,14 @@ try {
     }
   }
   console.table(report);
+  if (!baseline) {
+    const snd = await page.evaluate(() => ({ evio: (globalThis as any).__evioSounds ?? {}, ours: (globalThis as any).__evioClient.stats.sounds ?? {}, howler: (globalThis as any).__evioClient.stats.howler, howl: (globalThis as any).__evioClient.stats.howl, err: (globalThis as any).__evioClient.stats.soundError, ctx: (globalThis as any).__evioClient.stats.audioState }));
+    console.log("ev.io's sound src:", await page.evaluate(() => (globalThis as any).__evioSoundSrc), "page:", page.url());
+    console.log("audio context:", snd.ctx, "last load error:", snd.err);
+    console.log("ev.io's Howler on the page:", snd.howler, "Howl:", snd.howl);
+    console.log("ev.io's sounds while asleep:", JSON.stringify(snd.evio));
+    console.log("our sounds:", JSON.stringify(snd.ours));
+  }
   if (baseline) {
     const sum = (k: string) => report.reduce((a, r) => a + (r[k] as number), 0);
     console.log(`baseline total: ev.io's client corrected ${sum("corrections")} times in ${sum("ticks")} ticks (${(100 * sum("corrections") / Math.max(1, sum("ticks"))).toFixed(2)} %)`);

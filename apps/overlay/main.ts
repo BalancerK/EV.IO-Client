@@ -20,6 +20,7 @@ import { installSocketTap, type TapEvent } from "../../packages/client/src/socke
 import { InputReader, readInputConfig, readViewSettings } from "../../packages/client/src/input.ts";
 import { CrosshairView } from "../../packages/client/src/crosshair.ts";
 import { installFrameThrottle } from "../../packages/client/src/frame-throttle.ts";
+import { GameAudio, silenceEvioDoubles, soundsBase } from "../../packages/client/src/audio.ts";
 import type { RenderIn, RenderStats } from "../../packages/render/src/worker.ts";
 import type { HudIn } from "../../packages/hud/src/worker.ts";
 import { ABILITIES } from "../../packages/hud/src/state.ts";
@@ -39,6 +40,8 @@ const raf = frames.native;
 
 const bodies: unknown[] = (g.__evioClientBodies = []);
 let renderStats: RenderStats | null = null, liveStats: any = null;
+// our sounds while we play (step 3.6), at ev.io's master volume (its default 0.5 if Howler is hidden)
+const audio = new GameAudio(() => soundsBase(document, location.href), () => { const v = g.Howler?.volume?.(); return typeof v === "number" ? (g.Howler._muted ? 0 : v) : 0.5; });
 
 async function workerFrom(name: string): Promise<Worker> {
   const code: string = config.workers?.[name] ?? (await (await fetch(config.codeBase + name)).text());
@@ -60,6 +63,7 @@ async function start() {
       else if (ev.data.type === "live") liveStats = ev.data;
     // a shot's ray: only a custom lobby's server reads it (the UI Enhancer marks those)
     else if (ev.data.type === "ray") { if (gate.on && g.__EVIO_EXT_CUSTOM__?.enabled) gate.sendOwn(ev.data.ray); }
+    else if (ev.data.type === "sounds") { if (gate.on) audio.play(ev.data.list); }
     else if (ev.data.type === "out") { if (gate.on && !gate.sendOwn(ev.data.packet)) giveBack("the game socket is closed"); }
     else if (ev.data.type === "takeover") onTakeover(ev.data);
     else if (ev.data.type === "error") { g.__evioClientError = ev.data.message; if (gate.on) giveBack(ev.data.message); }
@@ -128,6 +132,7 @@ async function start() {
       modeBefore = mode; mode = "full"; layout();
       hudCanvas.style.display = "block"; sendHud({ type: "show", on: true });
       document.head?.append(raise);
+      audio.start(); silenceEvioDoubles(g, () => gate.on);
       canvas.style.pointerEvents = "auto";
       send({ type: "camera", mode: "first", pose: null });
       if (document.pointerLockElement) document.exitPointerLock();
@@ -146,7 +151,7 @@ async function start() {
     if (document.pointerLockElement === canvas) document.exitPointerLock();
     mode = modeBefore; layout();
     hudCanvas.style.display = "none"; sendHud({ type: "show", on: false });
-    raise.remove(); scoreboard(false);
+    raise.remove(); scoreboard(false); audio.stop();
     send({ type: "camera", mode: "follow" });
   }
   // one input sample per drawn frame, as ev.io samples
@@ -232,7 +237,7 @@ async function start() {
     raf(tick);
   }
   g.__evioClient = {
-    get stats() { return { render: renderStats, live: liveStats, pageFrames }; },
+    get stats() { return { render: renderStats, live: liveStats, pageFrames, sounds: audio.stats, soundError: audio.lastError, audioState: (audio as any).ctx?.state ?? "none", howler: !!g.Howler, howl: !!g.Howl }; },
     setMode(m: Mode) { mode = m; layout(); },
     players: () => new Promise((r) => { playersReply = r; net!.postMessage({ type: "players" }); }),
     camera(m: Omit<Extract<RenderIn, { type: "camera" }>, "type">) { send({ type: "camera", ...m }); },
