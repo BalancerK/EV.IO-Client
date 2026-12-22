@@ -28,6 +28,11 @@ export interface SocketGate {
   on: boolean;
   /** send on the current game socket (bypasses the gate); false when there is none open */
   sendOwn(data: ArrayBuffer | Uint8Array | string): boolean;
+  /** the current game socket is no network socket (the UI Enhancer's in-page sim, a custom lobby). Only
+   * there may we send what ev.io's client never sends (the shot ray): never to an official server */
+  readonly local: boolean;
+  /** the current game socket is a network socket (an official server, or a hosted custom server) */
+  readonly network: boolean;
 }
 
 const copy = (d: unknown): ArrayBuffer | null =>
@@ -40,6 +45,17 @@ export function installSocketTap(emit: (e: TapEvent) => void): SocketGate {
   // of the router: tap each socket once.
   const tapped = new WeakSet<object>();
   let current: any = null, ownSend: ((d: unknown) => void) | null = null;
+  // A network socket: the browser's native WebSocket "url" getter (found up the socket's own prototype
+  // chain, as wrappers may replace WebSocket.prototype) reads it. The UI Enhancer's in-page sim socket is
+  // a plain object: no such getter, or it throws
+  const network = (sock: object) => {
+    for (let o = Object.getPrototypeOf(sock); o; o = Object.getPrototypeOf(o)) {
+      const get = Object.getOwnPropertyDescriptor(o, "url")?.get;
+      if (!get || !/\[native code\]/.test(Function.prototype.toString.call(get))) continue;
+      try { get.call(sock); return true; } catch { return false; }
+    }
+    return false;
+  };
   const gate: SocketGate = {
     on: false,
     sendOwn(data) {
@@ -47,6 +63,8 @@ export function installSocketTap(emit: (e: TapEvent) => void): SocketGate {
       ownSend(data);
       return true;
     },
+    get local() { return !!current && !network(current); },
+    get network() { return !!current && network(current); },
   };
   const wrap = (Ctor: any): any => {
     if (typeof Ctor !== "function" || wrapped.has(Ctor)) return Ctor;

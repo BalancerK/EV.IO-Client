@@ -101,6 +101,8 @@ export class Takeover {
   private evioTick = -1;
   /** ev.io's lobby signals waiting for our next packet */
   private readonly lobbyEvents = new Set<number>();
+  /** ev.io's idleKeepAlive (InputReader): a new random 0-255 at each mouse move, sent in every frame's event map slot 4 */
+  private keepAlive = 0;
   // ev.io's NetSyncClientSession fields
   private prevTime = 0;
   private acc = 0;
@@ -326,10 +328,15 @@ export class Takeover {
     const frames = this.frames;
     const clientTick = this.localTick + 1;
     combineEventlessFrames(frames);
-    const wire: unknown[][] = frames.map((f) => [f.subtick, [f.held, f.pressed, f.released, f.look, null, null]]);
+    // each frame as ev.io's: [held, pressed, released, look, analog values (none: []), event map {4: idleKeepAlive, ...}]
+    const wire: unknown[][] = frames.map((f) => {
+      if (f.look[0] || f.look[1]) this.keepAlive = Math.floor(256 * Math.random());
+      return [f.subtick, [f.held, f.pressed, f.released, f.look, [], { 4: this.keepAlive }]];
+    });
     if (this.lobbyEvents.size) {
-      const events = Object.fromEntries([...this.lobbyEvents].map((k) => [k, true]));
-      if (wire.length) (wire[0][1] as unknown[])[5] = events; else wire.push([1, [[], [], [], [0, 0], null, events]]);
+      if (!wire.length) wire.push([1, [[], [], [], [0, 0], [], { 4: this.keepAlive }]]);
+      const events = (wire[0][1] as unknown[])[5] as Record<number, unknown>;
+      for (const k of this.lobbyEvents) events[k] = true;
       this.lobbyEvents.clear();
     }
     const packet = pack([this.view0.tick, this.view0.tickVer, this.view1.tick, this.view1.tickVer, clientTick, wire]);

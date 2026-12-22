@@ -49,7 +49,8 @@ test("one packet per tick, with the tick's frames and their subtick times; ev.io
   assert.deepEqual(p.slice(0, 5), [100, 0, 100, 0, 42]);
   // as ev.io: frames without a fire pulse are merged into the later one; W pressed in the first
   assert.deepEqual(p[5].map((f: any[]) => f[0]), [0.6]);
-  assert.deepEqual(p[5][0][1], [[0], [0], [], [0, 0], null, null]);
+  // shaped as ev.io's frames: no analog values ([]), the event map with the idle keep-alive in slot 4
+  assert.deepEqual(p[5][0][1], [[0], [0], [], [0, 0], [], { 4: 0 }]);
   assert.equal(tk.stats.predicted, 1);
   assert.deepEqual(pose!.cur.position, [1, 0, 0]);
   assert.deepEqual([pose!.prev.position, pose!.tick, pose!.held], [[0, 0, 0], 42, [0]]);

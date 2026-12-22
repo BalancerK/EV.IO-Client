@@ -108,6 +108,7 @@ try {
     }
     if (!s.on) throw new Error("no takeover: " + JSON.stringify(s));
     console.log(`taken over after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    console.log("socket:", await page.evaluate(() => (globalThis as any).__evioClient.socket));
     for (let i = 0; i < 10 && (await state(page)).lock !== "evio-client-canvas"; i++) { await page.mouse.click(640, 360); await page.waitForTimeout(300); }
     console.log("pointer lock:", (await state(page)).lock);
     // the sounds ev.io plays while it sleeps (step 3.6): its Howl's play, counted by file
@@ -327,6 +328,30 @@ try {
         const probe = (await page.evaluate(() => (globalThis as any).__evioClient.probe())) as any;
         if (firstLap) { await shot("killed-" + ms + "ms"); console.log(`killed ${ms}ms: cam ${probe?.camBranch} ${JSON.stringify([probe?.camera?.position, probe?.camera?.rotation, probe?.deathTarget?.map((v: number) => +v.toFixed(2))])}`); }
       }
+    }],
+    ["packets", async () => {
+      // M4 step 4.3: our input packets against ev.io's own, as sent. The live worker sees both: ev.io's
+      // (a "sent" tap event: its client still sends while asleep, held back by the gate) and ours ("out").
+      const { decode } = await import("@msgpack/msgpack");
+      let live: import("playwright").Worker | null = null;
+      for (const w of page.workers()) if ((await w.evaluate(() => (self as any).name).catch(() => "")).startsWith("live")) live = w;
+      if (!live) throw new Error("no live worker");
+      await live.evaluate(() => {
+        const g = self as any; g.__cap = { evio: [], ours: [] };
+        const on = g.onmessage; g.onmessage = (ev: any) => { const m = ev.data; if (m?.type === "tap" && m.event?.kind === "sent" && g.__cap.evio.length < 40) g.__cap.evio.push([...new Uint8Array(m.event.data.slice(0))]); return on(ev); };
+        const post = g.postMessage.bind(g); g.postMessage = (m: any, t?: any) => { if (m?.type === "out" && g.__cap.ours.length < 40) g.__cap.ours.push([...m.packet]); return post(m, t); };
+      });
+      await hold(["KeyW"], 1500, 200);
+      await page.mouse.down(); await page.waitForTimeout(400); await page.mouse.up();
+      await page.waitForTimeout(1500);
+      const cap = await live.evaluate(() => (self as any).__cap) as { evio: number[][]; ours: number[][] };
+      const shape = (v: unknown): string => Array.isArray(v) ? "[" + v.map(shape).join(",") + "]" : v === null ? "null" : typeof v === "object" ? "{" + Object.keys(v as object).map((k) => k + ":" + shape((v as any)[k])).join(",") + "}" : typeof v === "number" ? (Number.isInteger(v) ? "int" : "float") : typeof v;
+      const shapes = (list: number[][]) => { const out: Record<string, number> = {}; for (const b of list) { const p = decode(new Uint8Array(b)) as unknown[]; const frames = (p[5] as unknown[][]) ?? []; for (const f of frames) { const k = shape([p.slice(0, 5).map(() => 0), f]).replace(/\[(int,){4}int\]/, "hdr"); out[k] = (out[k] ?? 0) + 1; } out["packet " + shape(p.slice(0, 5))] = (out["packet " + shape(p.slice(0, 5))] ?? 0) + 1; } return out; };
+      console.log("packets ev.io:", cap.evio.length, JSON.stringify(shapes(cap.evio)));
+      console.log("packets ours:", cap.ours.length, JSON.stringify(shapes(cap.ours)));
+      const sample = (list: number[][]) => list.length ? JSON.stringify(decode(new Uint8Array(list.at(-1)!))).slice(0, 400) : "-";
+      console.log("packets ev.io last:", sample(cap.evio)); console.log("packets ours last:", sample(cap.ours));
+      console.log("packets bytes: ev.io", cap.evio.slice(-1)[0]?.slice(0, 60).join(" "), "| ours", cap.ours.slice(-1)[0]?.slice(0, 60).join(" "));
     }],
     ["fault", async () => {
       // M4 step 4.1: a game packet our schema does not know (opcode 9999), given to our live worker as

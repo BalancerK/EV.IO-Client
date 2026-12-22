@@ -35,7 +35,8 @@ let net: Worker | null = null;
 const rawCacheOn = () => { try { return localStorage.getItem("evioAssetCache") !== "0"; } catch { return true; } };
 const early: TapEvent[] = [];
 const forward = (e: TapEvent) => net!.postMessage({ type: "tap", event: e }, e.kind === "binary" || e.kind === "sent" ? [e.data] : []);
-const gate = installSocketTap((e) => (net ? forward(e) : early.push(e)));
+const gate = installSocketTap((e) => { if (e.kind === "open" || e.kind === "close") queueMicrotask(() => onSocket()); return net ? forward(e) : early.push(e); });
+let onSocket = () => {};
 const frames = installFrameThrottle();
 const raf = frames.native;
 
@@ -62,8 +63,8 @@ async function start() {
     if (ev.data.type === "body") bodies.push(ev.data.body);
     else if (ev.data.type === "players") { playersReply?.(ev.data.list); playersReply = null; }
       else if (ev.data.type === "live") liveStats = ev.data;
-    // a shot's ray: only a custom lobby's server reads it (the UI Enhancer marks those)
-    else if (ev.data.type === "ray") { if (gate.on && g.__EVIO_EXT_CUSTOM__?.enabled) gate.sendOwn(ev.data.ray); }
+    // a shot's ray: only a custom lobby's server reads it: sent only on the in-page sim's socket, never to a network server (M4 4.3)
+    else if (ev.data.type === "ray") { if (gate.on && gate.local && g.__EVIO_EXT_CUSTOM__?.enabled) gate.sendOwn(ev.data.ray); }
     else if (ev.data.type === "sounds") { if (gate.on) audio.play(ev.data.list); }
     else if (ev.data.type === "out") { if (gate.on && !gate.sendOwn(ev.data.packet)) giveBack("the game socket is closed"); }
     else if (ev.data.type === "takeover") onTakeover(ev.data);
@@ -184,8 +185,11 @@ async function start() {
     mode = modeBefore; layout();
     hudCanvas.style.display = "none"; sendHud({ type: "show", on: false });
     raise.remove(); hideEvio.remove(); scoreboard(false); audio.stop();
-    send({ type: "camera", mode: "follow" });
+    passiveCamera();
   }
+  // M4 4.3: watching while ev.io plays, our view is ev.io's own (first person) in an online game: the
+  // third-person camera, behind and above the player, sees over cover. Custom lobbies keep it
+  function passiveCamera() { if (!gate.on) send({ type: "camera", mode: gate.network ? "first" : "follow" }); }
   // one input sample per drawn frame, as ev.io samples
   let pageFrames = 0;
   const sample = () => {
@@ -232,6 +236,7 @@ async function start() {
 
   const send = (m: RenderIn, t: Transferable[] = []) => render.postMessage(m, t);
   const sendHud = (m: HudIn, t: Transferable[] = []) => hud?.postMessage(m, t);
+  onSocket = passiveCamera; passiveCamera();
   // damage numbers: placed by the render worker, drawn by the HUD worker
   const numbersChannel = hud ? new MessageChannel() : null;
   if (hud) {
@@ -273,16 +278,23 @@ async function start() {
     };
     raf(tick);
   }
+  // M4 4.3: what could show more than ev.io does (other players' positions, a camera off our own
+  // player) is refused while the game is on a network socket (an official server); custom lobbies and
+  // the harness keep it
+  function devOnly<T>(f: () => T): T { if (gate.network) throw new Error("not in an online game"); return f(); }
   g.__evioClient = {
     get record() { return { ...record, build: build() }; },
     get stats() { return { render: renderStats, live: liveStats, takeover: takeoverStats, pageFrames, sounds: audio.stats, soundError: audio.lastError, audioState: (audio as any).ctx?.state ?? "none", howler: !!g.Howler, howl: !!g.Howl }; },
     setMode(m: Mode) { mode = m; layout(); },
-    players: () => new Promise((r) => { playersReply = r; net!.postMessage({ type: "players" }); }),
-    camera(m: Omit<Extract<RenderIn, { type: "camera" }>, "type">) { send({ type: "camera", ...m }); },
-    probe: () => new Promise((r) => { probeReply = r; send({ type: "probe" }); }),
-    perf(m: Omit<Extract<RenderIn, { type: "perf" }>, "type">) { send({ type: "perf", ...m }); },
+    players: () => devOnly(() => new Promise((r) => { playersReply = r; net!.postMessage({ type: "players" }); })),
+    camera(m: Omit<Extract<RenderIn, { type: "camera" }>, "type">) { devOnly(() => send({ type: "camera", ...m })); },
+    probe: () => devOnly(() => new Promise((r) => { probeReply = r; send({ type: "probe" }); })),
+    // online only shadows (ev.io's own settings turn those off): hiding the map, effects (smoke), pickups,
+    // name tags or skins' colours could show more than ev.io does
+    perf(m: Omit<Extract<RenderIn, { type: "perf" }>, "type">) { if (gate.network && Object.keys(m).some((k) => k !== "shadows")) throw new Error("online only shadows can be set"); send({ type: "perf", ...m }); },
     keys: () => ({ ...reader.config.keyCodeToActionMap }),
     takeover(on: boolean) { if (on) askTakeover(); else giveBack("asked"); },
+    get socket() { return gate.network ? "network" : gate.local ? "local" : "none"; },
     get takeoverState() { return { on: gate.on, note: takeoverNote, stats: takeoverStats }; },
   };
 }

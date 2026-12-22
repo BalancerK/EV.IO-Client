@@ -79,7 +79,7 @@ while (!closed && ctx.pages().length && Date.now() < until) {
   if (line !== lastLine) { console.log(line); lastLine = line; }
 }
 await pull().catch(() => {});
-if (until !== Infinity) console.log("smoke:", JSON.stringify(await ctx.pages()[0]?.evaluate(() => ({ client: !!(globalThis as any).__evioClient, recorder: !!(globalThis as any).__evioRec, compat: (globalThis as any).__EVIO_EXT_COMPAT__?.state, build: (globalThis as any).__evioClient?.record?.build })).catch((e) => String(e))));
+if (until !== Infinity) console.log("smoke:", JSON.stringify(await ctx.pages()[0]?.evaluate(() => ({ client: !!(globalThis as any).__evioClient, recorder: !!(globalThis as any).__evioRec, compat: (globalThis as any).__EVIO_EXT_COMPAT__?.state, build: (globalThis as any).__evioClient?.record?.build, socket: (globalThis as any).__evioClient?.socket, cameraRefused: (() => { try { (globalThis as any).__evioClient.camera({ mode: "free" }); return false; } catch { return true; } })() })).catch((e) => String(e))));
 clearInterval(timer);
 await ctx.close().catch(() => {});
 
