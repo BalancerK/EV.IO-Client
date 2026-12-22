@@ -16,7 +16,7 @@ const fake: Physics = {
   makeGameSettings: () => ({}),
   classifyGeometry: () => null,
   buildPhysicsWorld: () => null,
-  tickRecoilPitch: () => {},
+  tickRecoilPitch: (ps) => { ps.Qezh4wz = Number.isFinite(ps.Qezh4wz) ? ps.Qezh4wz + 1 : 9999; }, // as physics_extracted: the shot counter
   tickMovement: (_s, ps, frames) => { if ((frames as { held: Set<number> }[])[0].held.has(0)) ps.Qdsukt4.x += 1; },
 };
 const player = (x: number) => ({ id: "a", joinState: 1, position: { x, y: 0, z: 0 }, yaw: 0, pitch: 0, grounded: true });
@@ -46,8 +46,9 @@ test("one packet per tick, with the tick's frames and their subtick times; ev.io
   assert.equal(packets.length, 1);
   const p = decode(packets[0]) as any[];
   assert.deepEqual(p.slice(0, 5), [100, 0, 100, 0, 42]);
-  assert.deepEqual(p[5].map((f: any[]) => f[0]), [0, 0.6]);
-  assert.deepEqual(p[5][0][1], [[0], [], [], [0, 0], null, null]);
+  // as ev.io: frames without a fire pulse are merged into the later one; W pressed in the first
+  assert.deepEqual(p[5].map((f: any[]) => f[0]), [0.6]);
+  assert.deepEqual(p[5][0][1], [[0], [0], [], [0, 0], null, null]);
   assert.equal(tk.stats.predicted, 1);
   assert.deepEqual(pose!.cur.position, [1, 0, 0]);
   assert.deepEqual([pose!.prev.position, pose!.tick, pose!.held], [[0, 0, 0], 42, [0]]);
@@ -72,4 +73,31 @@ test("a frame that runs two ticks sends its frames with both; states are consume
   tk.onState(view(102, 9), 43, 0, "a"); // the server disagrees: corrected
   at(230); tk.frame(walk);
   assert.equal(tk.stats.corrections, 1);
+});
+
+test("fire: held fire makes ev.io's pulse (18) once per cooldown; the shot lands on the next tick", async () => {
+  let t = 1000;
+  const tk = new Takeover(names.names, () => t);
+  await tk.usePhysics(fake);
+  tk.useWorld("map", { Qcw4fab() {} });
+  tk.setWeapons({ data: [{ type: "node--weapon", attributes: { drupal_internal__nid: 4, field_weapon_data: '{"cooldown":"3","clipSize":"30","cooldown2":"40"}' } }] });
+  tk.onEvioSent(encode([99, 0, 100, 0, 41, []]).slice().buffer);
+  const armed = { ...player(0), health: 100, equippedWeaponId: 4, weapons: { 4: { ammo: 90, clip: 2, tier: 0 } } };
+  assert.equal(tk.start({ tick: 100, tickVer: 0, fullGameState: { players: { a: armed } } }, "a"), true);
+  const fire = { held: [5], pressed: [], released: [], look: [0, 0] as [number, number] };
+  const frame = (ms: number, f = fire) => { t = 1000 + ms; return tk.frame(f)!; };
+  frame(0); // the pulse: allowed, the shot waits for the tick
+  assert.equal(tk.stats.shots, 1);
+  frame(20);
+  const sent = decode(frame(60).packets[0]) as any[];
+  // the pulse's frame and the next (which releases 18) are not merged: [held, pressed, released]
+  assert.deepEqual(sent[5].map((f: any[]) => f[1].slice(0, 3)), [[[5, 18], [5, 18], []], [[5], [], [18]]]);
+  // the tick applied it: one round gone, the shot counter at 0, reloading not started (1 left)
+  const pose = frame(61).pose!;
+  assert.equal(pose.cur.ticksSinceLastShot, 0);
+  // the pulse comes back after the cooldown (3 ticks = 150 ms); in between none
+  for (let ms = 70; ms < 150; ms += 10) frame(ms);
+  assert.equal(tk.stats.shots, 1);
+  frame(160);
+  assert.equal(tk.stats.shots, 2);
 });

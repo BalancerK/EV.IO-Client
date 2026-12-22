@@ -19,6 +19,7 @@ import { readMapFile } from "../../assets/src/evformat.ts";
 import { physicsGeometry } from "../../physics/src/geometry.ts";
 import { Predictor, type InputFrame, type Physics } from "../../physics/src/predictor.ts";
 import { weaponDataById } from "../../physics/src/weapon-data.ts";
+import { cooldownTicks } from "../../physics/src/weapon-rules.ts";
 import type { InputSample } from "./input.ts";
 import type { FpPlayer, PoseMessage } from "../../world/src/snapshot.ts";
 import { weaponSpread } from "./spread.ts";
@@ -27,6 +28,8 @@ export interface TakeoverStats {
   active: boolean; ready: string; localTick: number; evioTick: number; packetsSent: number; predicted: number;
   checked: number; corrections: number; noMatch: number; maxError: number; lastDiff: string;
   resets: number; skipped: number; starved: number; joinState: unknown;
+  /** shots our prediction fired (fire pulses that canPlayerFire allowed) */
+  shots: number;
   /** the last corrections: "echo tick: difference" */
   diffs: string[];
 }
@@ -39,6 +42,23 @@ export async function loadPhysics(src: Record<string, string>): Promise<Physics>
   const mod = blob(swap(src["three.module.min.js"], "three.core.min.js", core));
   const phys = blob(swap(src["physics_extracted.js"], "three.module.min.js", mod));
   return (await import(/* @vite-ignore */ phys)).default as Physics;
+}
+
+/**
+ * ev.io's combineEventlessInputFrames: a tick's frames are merged into the next one (held, pressed
+ * and released joined, look summed; the later frame's time kept) unless either presses or releases
+ * a frame-perfect action (the fire pulse, 18), whose frame time the server uses for the shot.
+ */
+export function combineEventlessFrames(frames: InputFrame[]) {
+  const marks = (f: InputFrame) => f.pressed.includes(18) || f.released.includes(18);
+  for (let a = 1; a < frames.length;) {
+    if (marks(frames[a - 1]) || marks(frames[a])) { a += 2; continue; }
+    const prev = frames[a - 1], next = frames[a];
+    const join = (x: number[], y: number[]) => [...new Set([...y, ...x])];
+    frames[a] = { subtick: next.subtick, held: join(prev.held, next.held), pressed: join(prev.pressed, next.pressed), released: join(prev.released, next.released), look: [next.look[0] + prev.look[0], next.look[1] + prev.look[1]] };
+    frames.splice(a - 1, 1);
+    a += 1;
+  }
 }
 
 const TICK_MS = 50, SYNC_ADJUST = 2, SKIP_AFTER = 5, SKIP_QUEUE = 2;
@@ -68,10 +88,19 @@ export class Takeover {
   private view1 = { tick: 0, tickVer: 0 };
   private queue: QueuedState[] = [];
   private frames: InputFrame[] = [];
+  // ev.io's InputReader fire pulse (action 18 while fire is held, one per time between shots) and
+  // LocalWeaponHandler (a frame's shot lands on the next tick)
+  private fireWait = 0;
+  private autoFire = 0;
+  private forceFire = false;
+  private lastHeld = new Set<number>();
+  private firedThisTick = false;
+  private ticksPerSec = 20;
+  private noShooting = false;
   private alive = false;
   private prev: FpPlayer | null = null;
   private cur: FpPlayer | null = null;
-  readonly stats: TakeoverStats = { active: false, ready: "no movement code", localTick: -1, evioTick: -1, packetsSent: 0, predicted: 0, checked: 0, corrections: 0, noMatch: 0, maxError: 0, lastDiff: "", resets: 0, skipped: 0, starved: 0, joinState: null, diffs: [] };
+  readonly stats: TakeoverStats = { active: false, ready: "no movement code", localTick: -1, evioTick: -1, packetsSent: 0, predicted: 0, checked: 0, corrections: 0, noMatch: 0, maxError: 0, lastDiff: "", resets: 0, skipped: 0, starved: 0, joinState: null, shots: 0, diffs: [] };
 
   private readonly now: () => number;
   /** clock: ms since the epoch (tests pass their own) */
@@ -130,6 +159,7 @@ export class Takeover {
     this.updateReady(players);
     if (this.stats.ready !== "ready" || !localId || !this.phys) return false;
     this.predictor ??= new Predictor(this.phys, this.world, this.weapons, this.names);
+    this.predictor.timeScale = this.timeScale;
     this.localTick = this.evioTick;
     this.prevTime = 0;
     this.acc = 0;
@@ -148,8 +178,10 @@ export class Takeover {
 
   /** A decoded state packet: queued, consumed one per tick. */
   onState(view: View, echo: number, sync: number, localId: string | null) {
-    const ts = view.fullGameState.roomParams?.timeScale;
-    if (typeof ts === "number" && ts > 0) this.timeScale = ts;
+    const room = view.fullGameState.roomParams;
+    if (typeof room?.timeScale === "number" && room.timeScale > 0) { this.timeScale = room.timeScale; if (this.predictor) this.predictor.timeScale = room.timeScale; }
+    if (typeof room?.ticksPerSec === "number" && room.ticksPerSec > 0) this.ticksPerSec = room.ticksPerSec;
+    if (room && "noShooting" in room) this.noShooting = !!room.noShooting;
     this.localId = localId;
     const players = view.fullGameState.players ?? {};
     this.stats.joinState = localId ? players[localId]?.joinState ?? "absent" : "no id";
@@ -162,7 +194,8 @@ export class Takeover {
     if (!this.active || !this.predictor) return null;
     const t = this.now();
     if (this.prevTime === 0) this.prevTime = t;
-    this.acc += t - this.prevTime;
+    const dt = t - this.prevTime;
+    this.acc += dt;
     this.prevTime = t;
     if (this.acc > 1000) this.acc = TICK_MS * 2; // a stall (tab in the background): do not replay seconds
     const period = TICK_MS + this.serverSync * SYNC_ADJUST;
@@ -171,14 +204,29 @@ export class Takeover {
       this.acc -= period;
       packets.push(this.tick(this.acc > period));
     }
-    this.frames.push({ subtick: this.acc / TICK_MS, held: sample.held, pressed: sample.pressed, released: sample.released, look: sample.look });
-    return { packets, pose: this.alive ? this.pose(t, sample.held) : null };
+    // ev.io's sampleGameInputs: the fire pulse; extendInputSample: pressed and released are the held
+    // actions against the previous frame's
+    if (this.fireWait > 0 && (this.fireWait -= dt / 1000) <= 0) this.fireWait = 0;
+    const held = sample.held.slice();
+    if ((held.includes(5) || this.forceFire) && this.fireWait === 0) { this.fireWait = this.autoFire; held.push(18); }
+    const pressed = held.filter((a) => !this.lastHeld.has(a)), released = [...this.lastHeld].filter((a) => !held.includes(a));
+    this.lastHeld = new Set(held);
+    this.frames.push({ subtick: this.acc / TICK_MS, held, pressed, released, look: sample.look });
+    // ev.io's LocalWeaponHandler.onFrame: the pulse fires if the predicted player can
+    if (this.alive && pressed.includes(18)) {
+      const p = this.predictor!, code = p.canFire(this.noShooting);
+      if (code === 0) { this.firedThisTick = true; this.stats.shots++; }
+      else if (code === 4) this.fireWait = Number(p.get("switchWeaponCountdown")) / this.ticksPerSec;
+      else if (code === 5) this.fireWait = Number(p.get("weaponReloadingCooldownCountdown")) / this.ticksPerSec;
+    }
+    return { packets, pose: this.alive ? this.pose(t, held) : null };
   }
 
   private tick(more: boolean): Uint8Array {
     const p = this.predictor!;
     const frames = this.frames;
     const clientTick = this.localTick + 1;
+    combineEventlessFrames(frames);
     const wire = frames.map((f) => [f.subtick, [f.held, f.pressed, f.released, f.look, null, null]]);
     const packet = pack([this.view0.tick, this.view0.tickVer, this.view1.tick, this.view1.tickVer, clientTick, wire]);
     if (!more) this.frames = [];
@@ -194,7 +242,7 @@ export class Takeover {
       this.follow(s.players);
       const me = this.localId ? s.players[this.localId] : undefined;
       if (this.alive && me && this.serverSync >= 0 && s.echo >= 0) {
-        const diff = p.reconcile(s.echo, me);
+        const diff = p.reconcile(s.echo, me) && p.stats.lastDiff;
         if (diff) { this.stats.diffs.push(`${s.echo} (${clientTick - s.echo} behind): ${diff}`); if (this.stats.diffs.length > 40) this.stats.diffs.shift(); }
         this.aheadOfServer = Math.max(0, clientTick - 1 - s.echo);
       }
@@ -207,13 +255,33 @@ export class Takeover {
     if (this.alive) {
       // ev.io runs a tick with no frame on an empty input
       const input = frames.length ? frames : [{ subtick: 1, held: [], pressed: [], released: [], look: [0, 0] as [number, number] }];
-      p.step(clientTick, input, this.view1.tick + this.aheadOfServer + 1);
+      const switchBefore = Number(p.get("switchWeaponCountdown"));
+      p.step(clientTick, input, this.view1.tick + this.aheadOfServer + 1, this.firedThisTick);
+      this.firedThisTick = false;
+      this.fireTiming(switchBefore);
       this.stats.predicted++;
       this.prev = this.cur;
       this.cur = this.snapshot();
     }
     this.localTick = this.stats.localTick = clientTick;
     return packet;
+  }
+
+  /**
+   * ev.io's game frame after a predicted tick: a switch that just started holds the fire pulse back;
+   * the time between pulses is the weapon's cooldown (a burst weapon's burst cooldown, and its burst
+   * forces the pulse until done).
+   */
+  private fireTiming(switchBefore: number) {
+    const p = this.predictor!, sw = Number(p.get("switchWeaponCountdown"));
+    if (sw > switchBefore) this.fireWait = sw / this.ticksPerSec;
+    const w = (this.weapons.dataById as Record<number, Record<string, unknown>>)[Number(p.get("equippedWeaponId"))];
+    if (!w) return;
+    let between = cooldownTicks(w, this.timeScale, !!p.get("zooming")) / this.ticksPerSec;
+    const bq = w.burstQuantity, bc = w.burstCooldown, burst = typeof bq === "number" && typeof bc === "number";
+    if (burst) between = bc / this.timeScale / this.ticksPerSec;
+    this.forceFire = burst && Number(p.get("ticksSinceLastBurst")) < ((bq as number) * (bc as number)) / this.timeScale;
+    this.autoFire = between;
   }
 
   /** Deaths and respawns: predict from the server's player when it (re)enters the match. */
@@ -226,6 +294,8 @@ export class Takeover {
       p.reset(me);
       this.stats.resets++;
       this.prev = this.cur = this.snapshot();
+      this.fireTiming(Infinity); // the time between pulses from the first frame (ev.io sets it every tick)
+      this.firedThisTick = false;
     }
     this.alive = alive;
   }
@@ -239,6 +309,9 @@ export class Takeover {
     const spread = weaponSpread(this.timeScale, weapon, { zooming, grounded, ticksSinceLastMove: num("ticksSinceLastMove"), ticksSinceLastShot: num("ticksSinceLastShot") }, Number(p.heldSlot("tier")) || 0);
     return {
       spread, examining: !!p.get("isExamining"),
+      switchCountdown: num("switchWeaponCountdown"), oldEquippedWeaponId: num("oldEquippedWeaponId"),
+      switchDuration: Math.floor((Number(p.get("attributes")?.[this.names.weaponSwitchDurationTicks]) || 0) / this.timeScale),
+      reloadCountdown: num("weaponReloadingCooldownCountdown"), lastReloadDuration: num("lastWeaponReloadDuration"), clip: Number(p.heldSlot("clip")) || 0,
       position: [pos.x, pos.y, pos.z], yaw: num("yaw"), pitch: num("pitch"),
       crouching: !!p.get("crouching"), sprinting: !!p.get("sprinting"), grounded: !!p.get("grounded"), zooming: !!p.get("zooming"), justTeleported: !!p.get("justTeleported"),
       ticksSinceSwitchedZoom: num("ticksSinceSwitchedZoom"), ticksSinceBounceGround: num("ticksSinceBounceGround"), lastBounceGroundStrength: num("lastBounceGroundStrength"),
@@ -252,7 +325,7 @@ export class Takeover {
     let yaw = cur.yaw, pitch = cur.pitch;
     for (const f of this.frames) { yaw += f.look[0]; pitch += f.look[1]; }
     pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitch));
-    return { type: "pose", tick: this.localTick, at: t - this.acc, period: TICK_MS, prev: this.prev ?? cur, cur, yaw, pitch, held };
+    return { type: "pose", tick: this.localTick, at: t - this.acc, period: TICK_MS, prev: this.prev ?? cur, cur, yaw, pitch, held, shots: this.stats.shots };
   }
 
   private copyStats() {

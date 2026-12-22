@@ -4,8 +4,11 @@
 // runtime (`Physics`); nothing of it is in this repository. The steps around it mirror the sim's
 // per-tick player update (sim/game_server.js _integrateWithExtractedPhysics), so the client predicts
 // what the sim computes:
-//   counters advance -> look folded into yaw/pitch -> weapon onto the physics state -> the tick's
-//   frames merged (held, pressed: union) -> recoil curve -> ONE movement step.
+//   the tick's frames merged (held, pressed: union) -> counters -> zoom -> look folded into
+//   yaw/pitch -> recoil curve -> weapon switch -> ONE movement step -> the shot decided in a frame
+//   of the tick (applied here, as ev.io's LocalWeaponHandler.tick) -> reloading -> recoil arm.
+// The weapon rules are ev.io's own (weapon-rules.ts): physics_extracted.js has movement and the
+// recoil curve only.
 //
 // Reconciliation as ev.io's client (handleStateDivergence): each state echoes one of our ticks; the
 // prediction for that tick is compared with the server's on the 14 reconciler fields at 1e-4. On a
@@ -13,6 +16,8 @@
 //
 // The prediction state is a physics player (obfuscated names, as the movement code wants). Decoded
 // players (readable names) convert through the name table (names/<build>.json).
+
+import { applyShot, armRecoil, canFire, handleReloading, switchWeapons, tickWeaponCounters, type WeaponTable } from "./weapon-rules.ts";
 
 /** The parts of the sim's physics_extracted.js module used here. */
 export interface Physics {
@@ -41,7 +46,7 @@ const RING = 20;
 const VECTORS = new Set(["position", "velocity", "lastWallJumpAngle", "lastHitOrigin", "lastHitVec", "lastHitMyPosition", "lastHitPosition"]);
 const NESTED = new Set(["attributes", "lastDamageActor"]);
 
-interface Entry { tick: number; serverTick: number; frames: InputFrame[]; after: Record<string, unknown> }
+interface Entry { tick: number; serverTick: number; frames: InputFrame[]; fired: boolean; after: Record<string, unknown> }
 
 /** maxError: the largest distance between our position and the server's for the same tick */
 export interface PredictorStats { ticks: number; checked: number; corrections: number; noMatch: number; replayed: number; lastDiff: string; maxError: number }
@@ -61,6 +66,9 @@ export class Predictor {
   /** reused per tick (the sim pools these too) */
   private readonly held = new Set<number>();
   private readonly pressed = new Set<number>();
+
+  /** the room's time scale (roomParams.timeScale): weapon timings are in ticks at scale 1 */
+  timeScale = 1;
 
   /** A newer weapon list (the movement code reads weapons' speed, jump and zoom data). */
   setWeapons(weapons: { dataById: Record<number, unknown> }) { this.weapons = weapons; }
@@ -117,11 +125,11 @@ export class Predictor {
    * Predict one client tick from its frames. serverTick: the server tick that will simulate it
    * (the game state's tick, which movement uses for the slide boost cooldown).
    */
-  step(tick: number, frames: InputFrame[], serverTick: number): void {
+  step(tick: number, frames: InputFrame[], serverTick: number, fired = false): void {
     if (!this.ps) return;
-    this.simulate(this.ps, frames, serverTick);
+    this.simulate(this.ps, frames, serverTick, fired);
     this.stats.ticks++;
-    this.ring.push({ tick, serverTick, frames, after: this.snapshot(this.ps) });
+    this.ring.push({ tick, serverTick, frames, fired, after: this.snapshot(this.ps) });
     if (this.ring.length > RING) this.ring.shift();
   }
 
@@ -139,13 +147,15 @@ export class Predictor {
     const diff = this.compare(this.ring[i].after, server);
     if (!diff) return "";
     this.stats.corrections++;
-    this.stats.lastDiff = diff;
+    this.stats.lastDiff = diff.startsWith("pitchOffset")
+      ? `${diff} (shot counter ${this.ring[i].after.ticksSinceLastShot} vs ${server.ticksSinceLastShot}, recoil max ${this.ring[i].after.camKnockbackMax} vs ${server.camKnockbackMax})`
+      : diff;
     // ev.io: take the server's player wholesale, then replay the inputs after the echoed tick
     this.ps = this.fromDecoded(server);
     this.ring[i].after = this.snapshot(this.ps);
     for (let j = i + 1; j < this.ring.length; j++) {
       const e = this.ring[j];
-      this.simulate(this.ps, e.frames, e.serverTick);
+      this.simulate(this.ps, e.frames, e.serverTick, e.fired);
       e.after = this.snapshot(this.ps);
       this.stats.replayed++;
     }
@@ -172,6 +182,9 @@ export class Predictor {
       const v = ps[this.toQ[k]];
       out[k] = v && typeof v === "object" ? { x: v.x, y: v.y, z: v.z } : v;
     }
+    // not compared: shown with a pitchOffset correction (the recoil's state)
+    out.ticksSinceLastShot = ps[this.toQ.ticksSinceLastShot];
+    out.camKnockbackMax = ps[this.toQ.camKnockbackMax];
     return out;
   }
 
@@ -189,10 +202,12 @@ export class Predictor {
   }
 
   /** One tick of the sim's player update, on `ps`. */
-  private simulate(ps: Ps, frames: InputFrame[], serverTick: number): void {
+  private simulate(ps: Ps, frames: InputFrame[], serverTick: number, fired: boolean): void {
     const held = this.held, pressed = this.pressed;
     held.clear(); pressed.clear();
     for (const f of frames) { for (const k of f.held) held.add(k); for (const k of f.pressed) pressed.add(k); }
+    const weapons = this.weapons as WeaponTable;
+    tickWeaponCounters(ps); // switch and reload countdowns (ev.io: first in the tick, before zoom)
     // zoom (ev.io's PlayerState.tick; sim preTickFire), before movement, which slows a zooming player:
     // alive, aim held, a weapon that zooms, not reloading. ticksSinceSwitchedZoom steps, then restarts
     // on a change; zooming ends dancing and examining.
@@ -221,6 +236,13 @@ export class Predictor {
     const sync = { Qa7phk3: all, Qbu40n9: 1 };
     (this.world as { Qcw4fab(s: unknown[], t: number, id: unknown): void }).Qcw4fab([sync, sync], 0, ps.Q7q6byi);
     this.phys.tickRecoilPitch(ps, gs);
+    switchWeapons(ps, held, pressed, weapons, this.timeScale);
     this.phys.tickMovement(this.settings, ps, this.phys.makeRawFrames([{ held, pressed }]), this.world, gs, undefined, this.weapons);
+    if (fired) applyShot(ps, weapons, this.timeScale);
+    handleReloading(ps, weapons, this.timeScale, held.has(30));
+    armRecoil(ps, weapons);
   }
+
+  /** ev.io's canPlayerFire for the predicted player now (0: a shot). */
+  canFire(noShooting = false): number { return this.ps ? canFire(this.ps, this.weapons as WeaponTable, this.timeScale, noShooting) : 9; }
 }

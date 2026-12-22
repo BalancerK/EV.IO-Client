@@ -14,8 +14,14 @@
 // Lit by copies of the map's lights without shadow maps. ev.io's gun lights share the map's shadow,
 // so its gun darkens in shade; ours casts one ray a tick from the eye towards the sun through the
 // collision world and eases the sun down to the map's shade (1 - shadowStrength) when it is blocked.
-// Not yet (step 3.4): firing (recoil kick, muzzle flash, shells), reload and weapon switch motion,
-// the roll when hit, the single-handed weapon's left copy.
+// Firing (step 3.4, ev.io's _onFire, _setWeaponPos): on our shot the gun kicks back and up for 16
+// ticks (the weapon's recoil; a melee weapon swings), a muzzle flash shows at BIND_BULLET for 0.7
+// ticks, a shell flies out (spawnShells) and the caller puffs gun smoke. A switch dips the gun out
+// and the new one in (the old weapon shows for the first half); a reload dips it; a pump weapon
+// (playReloadAnimation) moves the left arm after each shot. ev.io's shells move by velocity × age
+// every frame (so further at higher frame rates); ours take that step at 60 fps whatever the rate.
+// ev.io's white light sprite is off (ENABLE_WHITE_LIGHT_SPRITE false). Not yet: the roll when hit,
+// the single-handed weapon's left copy.
 import * as THREE from "three/webgpu";
 import type { FpPlayer } from "../../world/src/snapshot.ts";
 import type { FirstPersonData } from "../../world/src/weapons.ts";
@@ -77,6 +83,21 @@ export function placeEye(camera: THREE.Camera, f: FpFrame, crouchTick: number): 
   camera.rotation.set(f.pitch, f.yaw, 0);
 }
 
+/** What the gun does this frame besides moving: a shot, and the player's options. */
+export interface GunOptions {
+  hideWhenAiming: boolean;
+  /** whether a segment is clear (the sun ray), or null before the map */
+  sees: ((a: THREE.Vector3, b: THREE.Vector3) => boolean) | null;
+  /** our shot fired this frame */
+  shot: boolean;
+  melee: boolean;
+  muzzleFlash: boolean; shells: boolean;
+}
+const SHELL_GEOMETRY = new THREE.CylinderGeometry(0.012, 0.012, 0.052, 10);
+const SHELL_MATERIAL = new THREE.MeshToonMaterial({ color: 0x664a00 });
+interface Shell { mesh: THREE.Mesh; until: number; born: number; vec: THREE.Vector3; spin: THREE.Vector3 }
+const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+
 export class ViewModel {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(GUN_FOV, 1, 0.1, GAME.DEFAULT_CAMERA_FAR);
@@ -108,12 +129,28 @@ export class ViewModel {
   private readonly lookYHistory: number[] = [];
   private lastSprintState = false;
   private lastTickSprintSwitch = -9999;
+  // firing
+  private bullet: THREE.Object3D | null = null;
+  private lastShootingTick = -9999;
+  private flashUntil = -9999;
+  private rndX = 0; private rndY = 0;
+  private readonly flash: THREE.Sprite;
+  private readonly shells: Shell[] = [];
+  /** set by frame() on a shot: where to puff gun smoke (world), and the gun's forward */
+  readonly smoke = { pending: false, at: new THREE.Vector3(), forward: new THREE.Vector3() };
 
   constructor() {
     this.scene.add(this.group);
     this.group.add(this.group2);
     this.group.visible = false;
+    this.flash = new THREE.Sprite(new THREE.SpriteMaterial({ depthWrite: false, transparent: true, color: 0xffffff }));
+    this.flash.visible = false;
+    this.flash.renderOrder = 1000;
+    this.scene.add(this.flash);
   }
+
+  /** ev.io's muzzleflash.png (loaded from ev.io at runtime). */
+  setFlashTexture(t: THREE.Texture) { (this.flash.material as THREE.SpriteMaterial).map = t; this.flash.material.needsUpdate = true; }
 
   /** The map's lights, copied without shadows (ev.io's gun lights); inShade: the sun's share in shade. */
   setLights(lights: THREE.Light[], inShade: number) {
@@ -155,6 +192,8 @@ export class ViewModel {
     this.group2.add(m);
     this.base.set(...WEAPON_POV_BASE);
     if (firstPersonOffset) this.base.add(firstPersonOffset as THREE.Vector3);
+    this.bullet = m.getObjectByName("BIND_BULLET") ?? null;
+    for (const s of this.shells) s.mesh.visible = false;
     const r = m.getObjectByName("BIND_RETICLE");
     if (r) { this.reticle.copy(r.position).negate(); this.reticle.x *= -1; } else this.reticle.set(0, 0, 0);
     this.attachArms();
@@ -189,7 +228,8 @@ export class ViewModel {
   private readonly sunEnd = new THREE.Vector3();
 
   /** Places the gun for this frame (after the eye); false when there is none to draw. */
-  frame(f: FpFrame, eye: THREE.Camera, zoom: number, hideWhenAiming: boolean, sees: ((a: THREE.Vector3, b: THREE.Vector3) => boolean) | null): boolean {
+  frame(f: FpFrame, eye: THREE.Camera, zoom: number, o: GunOptions, frameMs: number): boolean {
+    const { hideWhenAiming, sees } = o;
     const { cur, prev, timeScale: ts } = f;
     const d = this.data;
     if (!this.model || cur.health <= 0) { this.group.visible = false; return false; }
@@ -273,12 +313,25 @@ export class ViewModel {
     const g = this.group2;
     g.position.set(b.x + this.zoomShiftX + this.posX - 0.3 * this.lookY, b.y + this.zoomShiftY, b.z + this.zoomShiftZ + this.posZ - 0.3 * this.lookX);
     g.rotation.set(this.rotX + this.lookX + this.walkRotation, this.rotY + this.lookY, this.rotZ + this.strafeRotation);
+    if (o.shot) this.onFire(tickExact, ts, cur.zooming, o);
+    this.kick(tickExact, ts, cur.zooming, o.melee);
     // the weapon's own offsets, from hip to aimed
     const hip = 1 - zoom;
     g.position.x += (d?.positionX ?? 0) * hip + (d?.zoomPositionX ?? 0) * zoom;
     g.position.y += (d?.positionY ?? 0) * hip + (d?.zoomPositionY ?? 0) * zoom;
     g.position.z += (d?.positionZ ?? 0) * hip + (d?.zoomPositionZ ?? 0) * zoom;
     g.position.y += lagY;
+    // switching: the gun drops out, then the new one comes up (ev.io's _applyWeaponSwitchOffset)
+    if (cur.switchCountdown > 0) {
+      const end = f.tick + cur.switchCountdown, dur = cur.switchDuration;
+      const i = cur.switchCountdown > 0.5 * dur ? 0.2 * (tickExact - (end - dur)) * ts : 0.2 * (end - tickExact) * ts, i4 = i ** 4;
+      g.position.y -= i4; g.rotation.x += 0.5 * i4; g.rotation.y += 1.3 * i4;
+    }
+    // reloading: down and back up (ev.io's _applyReloadOffset)
+    if (cur.reloadCountdown > 0) {
+      const end = f.tick + cur.reloadCountdown;
+      g.position.y += Math.max(end - cur.lastReloadDuration - tickExact, tickExact - end) * ts * 0.16;
+    }
 
     // a scope hides the gun once half aimed
     let scoped = 0;
@@ -301,7 +354,99 @@ export class ViewModel {
     g.position.x += (d?.sprintPosX ?? SPRINT_POS[0]) * u;
     g.position.y += (d?.sprintPosY ?? SPRINT_POS[1]) * u;
     g.position.z += (d?.sprintPosZ ?? SPRINT_POS[2]) * u;
+    // a pump weapon's left arm after a shot (ev.io's _updateReloadAnimation)
+    if (this.leftArm?.parent) {
+      const n = Math.max(Math.min(0.27 * (ts * (tickExact - this.lastShootingTick) - 12), 1), -1);
+      this.leftArm.position.z = d?.playReloadAnimation && cur.clip > 0 ? 0.24 * Math.cos((Math.PI * n) / 2) ** 2.5 : 0;
+    }
+    this.moveShells(tickExact, ts, frameMs, o.shells);
+    // the flash follows the muzzle while it shows (ev.io: 0.3 m in front of BIND_BULLET)
+    this.flash.visible = this.flash.visible && this.flashUntil >= tickExact;
+    if (this.flash.visible || this.smoke.pending) {
+      this.group.updateMatrixWorld(true);
+      const fwd = this.group.getWorldDirection(this.smoke.forward).multiplyScalar(-1);
+      const at = (this.bullet ?? this.group2).getWorldPosition(this.smoke.at).add(fwd.clone().setLength(0.3));
+      this.flash.position.copy(at);
+    }
     return true;
+  }
+
+  /** ev.io's _onFire: recoil starts, the flash and a shell; smoke for the caller. */
+  private onFire(tickExact: number, ts: number, zooming: boolean, o: GunOptions) {
+    const d = this.data;
+    if (d?.spawnShells && o.shells) this.spawnShell(tickExact);
+    this.lastShootingTick = tickExact;
+    this.rndX = rnd(-0.1, 0.1); this.rndY = rnd(-0.1, 0.1);
+    this.flashUntil = tickExact + 0.7 / ts;
+    if (o.melee) return;
+    if (o.muzzleFlash && !d?.disableMuzzleFlash) {
+      const m = this.flash.material as THREE.SpriteMaterial;
+      m.rotation = rnd(0, 2 * Math.PI);
+      m.opacity = rnd(0.8, 1);
+      const r = zooming ? 0.5 : 0.7;
+      this.flash.scale.setScalar(rnd(0.7 * r, 0.9 * r) * (d?.muzzleFlashScale ?? 1));
+      this.flash.visible = true;
+    }
+    this.smoke.pending = true;
+  }
+
+  /** ev.io's _setWeaponPos: the kick after a shot (16 ticks; a melee weapon's swing), or a small bounce. */
+  private kick(tickExact: number, ts: number, zooming: boolean, melee: boolean) {
+    const d = this.data, g = this.group2, b = this.base;
+    const since = tickExact - this.lastShootingTick;
+    if (this.flashUntil + 16 / ts > tickExact && typeof d?.recoil === "number") {
+      const r = (ts * since) / 7;
+      const o = 0.5 * Math.cos(-(Math.max(Math.min((ts * since) / 16, 1), 0.6) + 0.5) * Math.PI * 2) + 0.5;
+      const i = r < 0.3 ? 1 - (r / 0.3 - 1) ** 4 : 0.5 * Math.cos(Math.min(0.7 * (r - 0.3) * Math.PI, Math.PI)) + 0.5;
+      const s = i * d.recoil;
+      let l = 0.2, u = 0.2, c = 0.5, dz = 0.5, h = 0;
+      if (melee) {
+        if (d.singleHand) {
+          const p = Math.min(Math.max(0.5 * r, 0), 1);
+          h = -(8 - (1.8 * p - 1.28) ** 9) / ((1.8 * p - 1.88) ** 2 + 3) + 2.65;
+          u = 0.4 * (1 - p) - 0.5 * h + (1.5 * (1 - p) - 1.15 * h);
+          c = -h;
+        } else { l = 0.3; u = -2.5; c = -2.2; dz = -0.5; }
+      }
+      g.position.x = b.x + this.posX + this.zoomShiftX - 0.3 * this.lookY + (zooming ? s * l : 0) * o;
+      g.position.y = b.y + u * s * o + this.zoomShiftY * (1 - o);
+      g.position.z = b.z + (this.posZ + dz * i) * o + (this.zoomShiftZ + this.posZ - 0.3 * this.lookX) * (1 - o);
+      g.rotation.x = this.rotX + this.lookX + this.walkRotation + (0.12 * this.rndX + s * c) * o;
+      g.rotation.y = this.rotY + this.lookY + 0.12 * this.rndY * o;
+      if (melee && d.singleHand) { g.position.z -= 0.5 * h; g.position.x += 0.3 * h; }
+    } else if (this.flashUntil + 10 / ts > tickExact) {
+      const t = since * ts;
+      const m = t < 1.3 ? 1.1 * (-1 / (Math.min(1.2 * t, 6) + 0.7) + 1.4) : 0.5 * Math.sin(0.7 * Math.min(1.2 * t, 6) + 0.4) + 0.5;
+      g.position.y += 0.02 * m;
+    }
+  }
+
+  private spawnShell(tickExact: number) {
+    let s = this.shells.find((x) => !x.mesh.visible);
+    if (!s) {
+      s = { mesh: new THREE.Mesh(SHELL_GEOMETRY, SHELL_MATERIAL), until: 0, born: 0, vec: new THREE.Vector3(), spin: new THREE.Vector3() };
+      this.group2.add(s.mesh);
+      this.shells.push(s);
+    }
+    s.mesh.visible = true;
+    s.mesh.position.set(0, 0, -0.25);
+    s.until = tickExact + 10;
+    s.born = tickExact;
+    s.vec.set(1 + rnd(-0.1, 0.1), 0.55 + rnd(-0.1, 0.1), rnd(-0.1, 0.1)).setLength(0.03);
+    s.spin.set(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).setLength(0.1);
+  }
+
+  /** ev.io's _updateShells, its per-frame step taken at 60 fps. */
+  private moveShells(tickExact: number, ts: number, frameMs: number, on: boolean) {
+    const frames = Math.min(frameMs, 100) / (1000 / 60);
+    for (const s of this.shells) {
+      if (!s.mesh.visible) continue;
+      if (!on || s.until < tickExact) { s.mesh.visible = false; continue; }
+      const n = (tickExact - s.born) * ts * frames;
+      s.mesh.position.addScaledVector(s.vec, n);
+      s.vec.y -= 35e-5 * n;
+      s.mesh.rotation.x += s.spin.x * n; s.mesh.rotation.y += s.spin.y * n; s.mesh.rotation.z += s.spin.z * n;
+    }
   }
 
   /** Draws the gun over the world (depth cleared), with the eye's pose. */

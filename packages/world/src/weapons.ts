@@ -13,16 +13,18 @@ export interface FirstPersonData {
   /** the player setting holding the zoomed field of view (zoomAr, zoomSniper...) */
   customZoomSetting?: string;
   fpModelScale?: number; singleHand: boolean; zoomImg: boolean; recoil?: number; spawnShells: boolean; playReloadAnimation: boolean; noDefaultCrosshair: boolean;
+  /** firing: the muzzle flash's size, or none */
+  muzzleFlashScale?: number; disableMuzzleFlash: boolean;
   positionX?: number; positionY?: number; positionZ?: number;
   zoomPositionX?: number; zoomPositionY?: number; zoomPositionZ?: number;
   sprintRotX?: number; sprintRotY?: number; sprintRotZ?: number;
   sprintPosX?: number; sprintPosY?: number; sprintPosZ?: number;
   sprintMoveModPosX?: number; sprintMoveModPosZ?: number; sprintMoveModRotX?: number; sprintMoveModRotY?: number;
 }
-const FP_NUMBERS = ["zoom", "fpModelScale", "recoil", "positionX", "positionY", "positionZ", "zoomPositionX", "zoomPositionY", "zoomPositionZ", "sprintRotX", "sprintRotY", "sprintRotZ", "sprintPosX", "sprintPosY", "sprintPosZ", "sprintMoveModPosX", "sprintMoveModPosZ", "sprintMoveModRotX", "sprintMoveModRotY"] as const;
+const FP_NUMBERS = ["zoom", "fpModelScale", "recoil", "muzzleFlashScale", "positionX", "positionY", "positionZ", "zoomPositionX", "zoomPositionY", "zoomPositionZ", "sprintRotX", "sprintRotY", "sprintRotZ", "sprintPosX", "sprintPosY", "sprintPosZ", "sprintMoveModPosX", "sprintMoveModPosZ", "sprintMoveModRotX", "sprintMoveModRotY"] as const;
 export function firstPersonData(data: Record<string, unknown>): FirstPersonData {
   const flag = (v: unknown) => v === true || v === "true" || v === 1 || v === "1";
-  const fp: FirstPersonData = { singleHand: flag(data.singleHand), zoomImg: flag(data.zoomImg), spawnShells: flag(data.spawnShells), playReloadAnimation: flag(data.playReloadAnimation), noDefaultCrosshair: flag(data.noDefaultCrosshair) };
+  const fp: FirstPersonData = { singleHand: flag(data.singleHand), zoomImg: flag(data.zoomImg), spawnShells: flag(data.spawnShells), playReloadAnimation: flag(data.playReloadAnimation), noDefaultCrosshair: flag(data.noDefaultCrosshair), disableMuzzleFlash: flag(data.disableMuzzleFlash) };
   for (const k of FP_NUMBERS) {
     const v = data[k];
     if (v === undefined || v === null || v === "") continue;

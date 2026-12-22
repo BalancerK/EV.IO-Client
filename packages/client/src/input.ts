@@ -50,10 +50,10 @@ export function readInputConfig(stored: string | null): InputConfig {
  * or horizontal when horizontalFOV is set), the zoomed field of view per weapon class (a weapon names
  * its setting in customZoomSetting), low-detail weapons, and hiding the gun while aiming.
  */
-export interface ViewSettings { fov: number; horizontalFOV: boolean; zooms: Record<string, number>; lowDetailWeapons: boolean; disableGunVisibilityADS: boolean }
+export interface ViewSettings { fov: number; horizontalFOV: boolean; zooms: Record<string, number>; lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean }
 const DEFAULT_ZOOMS = { zoomDEagle: 30, zoomSMG: 30, zoomAr: 30, zoomHandgun: 30, zoomLaser: 30, zoomShotgun: 30, zoomSniper: 40, zoomBR: 30 };
 export function readViewSettings(stored: string | null): ViewSettings {
-  const v: ViewSettings = { fov: 90, horizontalFOV: false, zooms: { ...DEFAULT_ZOOMS }, lowDetailWeapons: false, disableGunVisibilityADS: false };
+  const v: ViewSettings = { fov: 90, horizontalFOV: false, zooms: { ...DEFAULT_ZOOMS }, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false };
   if (!stored) return v;
   try {
     const s = JSON.parse(stored) ?? {};
@@ -61,6 +61,9 @@ export function readViewSettings(stored: string | null): ViewSettings {
     v.horizontalFOV = !!s.horizontalFOV;
     v.lowDetailWeapons = !!s.lowDetailWeapons;
     v.disableGunVisibilityADS = !!s.disableGunVisibilityADS;
+    v.disableMuzzleFlash = !!s.disableMuzzleFlash;
+    v.disableBulletShells = !!s.disableBulletShells;
+    v.disableGunSmoke = !!s.disableGunSmoke;
     for (const [k, n] of Object.entries(s)) if (/^zoom[A-Z]/.test(k) && Number.isFinite(n)) v.zooms[k] = n as number;
   } catch { /* corrupted: defaults */ }
   return v;
@@ -95,11 +98,12 @@ export class InputReader {
     return true;
   }
 
-  /** the wheel: a press and release in the same sample */
+  /** the wheel: its action is held for the next sample only (ev.io releases -10/-11 after sampling) */
   wheel(deltaY: number) {
-    const code = deltaY < 0 ? -10 : -11;
-    if (this.down(code)) this.up(code);
+    const a = this.config.keyCodeToActionMap[String(deltaY < 0 ? -10 : -11)];
+    if (a !== undefined) this.wheeled.add(a);
   }
+  private wheeled = new Set<number>();
 
   move(mx: number, my: number) {
     if ((Math.abs(mx) > 100 && mx * this.lastX < 0) || (Math.abs(my) > 100 && my * this.lastY < 0)) return;
@@ -116,8 +120,10 @@ export class InputReader {
     const ads = this.held.has(6);
     const s = w?.active ? (ads ? w.adsSensitivity : w.sensitivity) : ads ? c.adsMouseSensitivity : c.sensitivity;
     const look: [number, number] = [this.dx * LOOK_SCALE * s.x, this.dy * LOOK_SCALE * s.y * (c.invertY ? -1 : 1)];
-    const out = { held: [...this.held], pressed: [...this.pressed], released: [...this.released], look };
+    const held = new Set([...this.held, ...this.wheeled]);
+    const out = { held: [...held], pressed: [...this.pressed, ...this.wheeled], released: [...this.released], look };
     this.pressed = new Set(); this.released = new Set(); this.dx = 0; this.dy = 0;
+    this.wheeled.clear();
     return out;
   }
 }

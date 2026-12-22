@@ -21,8 +21,8 @@ export async function loadPublicTexture(fetchBytes: (path: string) => Promise<Ui
   return t;
 }
 
-type Img = "smoke" | "feet" | "fullCircleThick";
-const FILES: Record<Img, string> = { smoke: "smoke.png", feet: "feet_propulsor.png", fullCircleThick: "fullCircleThick.png" };
+type Img = "smoke" | "feet" | "fullCircleThick" | "gunSmoke";
+const FILES: Record<Img, string> = { smoke: "smoke.png", feet: "feet_propulsor.png", fullCircleThick: "fullCircleThick.png", gunSmoke: "gun_smoke.png" };
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 const ringMove = (n: number) => 1.5 * (-1 / (8 * n + 1) + 1);
 const ringAlpha = (n: number) => Math.min(Math.max(0.3 - 0.6 * n, 0), 5 * n);
@@ -32,7 +32,7 @@ const ringAlpha = (n: number) => Math.min(Math.max(0.3 - 0.6 * n, 0), 5 * n);
 // and stay meshes.
 interface Puff {
   origin: THREE.Vector3; velocity: THREE.Vector3; born: number; timeScale: number; ttl: number; size: number; rotation: number;
-  move: (n: number) => number; alpha: (n: number) => number;
+  move: (n: number) => number; alpha: (n: number) => number; grow?: (n: number) => number;
 }
 interface Circle { mesh: THREE.Mesh; born: number }
 
@@ -49,7 +49,9 @@ export class PlayerEffects {
   private readonly tex: Partial<Record<Img, THREE.Texture>> = {};
   private smoke: SpriteBatch | null = null;
   private jetBatch: SpriteBatch | null = null;
+  private gunSmokeBatch: SpriteBatch | null = null;
   private readonly puffs: Puff[] = [];
+  private readonly gunPuffs: Puff[] = [];
   private readonly circles: Circle[] = [];
   /** jets to draw this frame: x, y, z, size, opacity (filled by feet(), drawn by render()) */
   private jets: number[] = [];
@@ -62,6 +64,7 @@ export class PlayerEffects {
       loadPublicTexture(fetchBytes, FILES[k], k === "feet").then((t) => {
         if (k === "feet") { t.repeat.set(1 / 3, 1 / 3); this.jetBatch = new SpriteBatch(t, 32, "jump jets"); this.group.add(this.jetBatch.sprite); }
         if (k === "smoke") { this.smoke = new SpriteBatch(t, 128, "smoke"); this.group.add(this.smoke.sprite); }
+        if (k === "gunSmoke") { this.gunSmokeBatch = new SpriteBatch(t, 32, "gun smoke"); this.group.add(this.gunSmokeBatch.sprite); }
         this.tex[k] = t;
       }).catch(() => { /* no texture, no effect (ev.io would show nothing either) */ });
     }
@@ -70,6 +73,18 @@ export class PlayerEffects {
   private puff(pos: THREE.Vector3, velocity: THREE.Vector3, size: number, rotation: number, now: number, timeScale: number, move: Puff["move"], alpha: Puff["alpha"]) {
     if (!this.smoke) return;
     this.puffs.push({ origin: pos.clone(), velocity, born: now, timeScale, ttl: 1.2, size, rotation, move, alpha });
+  }
+
+  /**
+   * The local player's shot (ev.io's FirstPersonRenderer._onFire): a puff of gun smoke from the
+   * muzzle, drifting forward and up, growing, gone in 2.5 s. now: local tick + subtick.
+   */
+  gunSmoke(pos: THREE.Vector3, forward: THREE.Vector3, now: number, timeScale: number): void {
+    if (!this.gunSmokeBatch) return;
+    const velocity = forward.clone().setLength(2.5);
+    velocity.y += 2.6;
+    this.gunPuffs.push({ origin: pos.clone(), velocity, born: now, timeScale, ttl: 2.5, size: rand(0.3, 0.38), rotation: rand(0, 2 * Math.PI),
+      move: (n) => 0.02 * (-1 / (10 * n + 1) + 1), alpha: (n) => 0.45 * Math.max(1 - 2.65 * n, 0), grow: (n) => 1 + 0.2 * n });
   }
 
   /** ev.io sets each puff's rotation on a material the ring shares, so the whole ring has the last one. */
@@ -141,6 +156,17 @@ export class PlayerEffects {
 
   /** Every frame, after feet(). now: local tick + subtick. */
   render(now: number): void {
+    if (this.gunSmokeBatch) {
+      const b = this.gunSmokeBatch;
+      b.begin();
+      for (let i = 0; i < this.gunPuffs.length; i++) {
+        const p = this.gunPuffs[i], n = (p.timeScale * (now - p.born)) / 20;
+        if (n >= p.ttl) { this.gunPuffs.splice(i--, 1); continue; }
+        const k = p.move(n);
+        b.add(p.origin.x + k * p.velocity.x, p.origin.y + k * p.velocity.y, p.origin.z + k * p.velocity.z, p.size * p.grow!(n), p.rotation, p.alpha(n));
+      }
+      b.end();
+    }
     if (this.smoke) {
       this.smoke.begin();
       for (let i = 0; i < this.puffs.length; i++) {

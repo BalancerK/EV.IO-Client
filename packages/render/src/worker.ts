@@ -43,7 +43,7 @@ export interface ProbeMessage { type: "probe" }
 /** colorShaders (checks): an "allColorShaders" value for every player; null: back to their own. */
 export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean; tags?: boolean; ragdolls?: boolean; colorShaders?: string | null; gun?: boolean }
 /** The player's ev.io view settings (first person): field of view, zoomed fields of view, gun options. */
-export interface ViewMessage { type: "view"; settings: FovSettings & { lowDetailWeapons: boolean; disableGunVisibilityADS: boolean } }
+export interface ViewMessage { type: "view"; settings: FovSettings & { lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean } }
 export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
 export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number } }
@@ -185,7 +185,8 @@ let fixedPose: CameraPose | null = null;
 let livePose: PoseMessage | null = null, livePoseAt = 0;
 // first person (M3 step 3.3): the gun in hand, the eye's crouch easing, the player's view settings
 const viewModel = new ViewModel();
-let viewSettings: ViewMessage["settings"] = { fov: GAME.DEFAULT_FOV, horizontalFOV: false, zooms: {}, lowDetailWeapons: false, disableGunVisibilityADS: false };
+let viewSettings: ViewMessage["settings"] = { fov: GAME.DEFAULT_FOV, horizontalFOV: false, zooms: {}, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false };
+let lastShots = -1;
 let crouchTick = -1e9, poseTick = -1;
 let armsAsked = false;
 function loadArms() {
@@ -585,9 +586,20 @@ function render() {
     const zoom = zoomLevel(lp.cur, lerp, timeScale), weapon = weapons[lp.cur.equippedWeaponId]?.fp;
     const fov = fieldOfView(viewSettings, weapon, zoom, camera.aspect);
     if (fov !== camera.fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
-    updateViewWeapon(lp.cur.equippedWeaponId);
+    // a switch shows the old weapon until half way (ev.io's FirstPersonRenderer)
+    const c0 = lp.cur, shown = c0.switchCountdown > 0.5 * c0.switchDuration ? c0.oldEquippedWeaponId : c0.equippedWeaponId;
+    updateViewWeapon(shown);
     camera.updateMatrixWorld();
-    gunShown = gunOn && viewModel.frame(f, camera, zoom, viewSettings.disableGunVisibilityADS, collision ? (a, b) => collision!.visible(a, b) : null);
+    const shot = lastShots >= 0 && lp.shots > lastShots;
+    lastShots = lp.shots;
+    gunShown = gunOn && viewModel.frame(f, camera, zoom, {
+      hideWhenAiming: viewSettings.disableGunVisibilityADS, sees: collision ? (a, b) => collision!.visible(a, b) : null,
+      shot, melee: !!weapons[shown]?.melee, muzzleFlash: !viewSettings.disableMuzzleFlash, shells: !viewSettings.disableBulletShells,
+    }, dt * 1000);
+    if (viewModel.smoke.pending) {
+      viewModel.smoke.pending = false;
+      if (!viewSettings.disableGunSmoke) effects?.gunSmoke(viewModel.smoke.at, viewModel.smoke.forward, localNow, timeScale);
+    }
     fpFov = true;
     const c = lp.cur;
     nextCrosshair = crosshairState({ health: c.health, examining: c.examining, spread: c.spread, zoomImg: !!weapon?.zoomImg, zooming: c.zooming, scopeLerp: Math.max(0, Math.min(0.3 * (lerp + c.ticksSinceSwitchedZoom), 1)), noDefault: !!weapon?.noDefaultCrosshair, fov: camera.fov });
@@ -681,6 +693,7 @@ async function init(m: InitMessage) {
   renderer.info.autoReset = false;
   resize(m.width, m.height, m.dpr);
   effects = new PlayerEffects(scene, fetchBytes);
+  loadPublicTexture(fetchBytes, "muzzleflash.png").then((t) => viewModel.setFlashTexture(t)).catch(() => { /* no flash */ });
   tags = new NameTags(scene);
   flashes = new MuzzleFlashes(scene, Promise.all([loadPublicTexture(fetchBytes, "enemy_muzzle_flash.png"), loadPublicTexture(fetchBytes, "enemy_muzzle_flash_side.png")]).catch(() => null));
   pickups = new Pickups(scene, weaponTemplate, GAME.PUBLIC_DIR, pathOf, loadPublicTexture(fetchBytes, "white_light.png").catch(() => null));

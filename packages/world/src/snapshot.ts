@@ -54,14 +54,17 @@ export interface FpPlayer {
   health: number; equippedWeaponId: number;
   /** ev.io's weapon spread now (its crosshair's gap: 312 px per unit); examining hides the crosshair */
   spread: number; examining: boolean;
+  /** weapons: a switch counting down (the old weapon shows for its first half), a reload counting down, rounds in the clip */
+  switchCountdown: number; switchDuration: number; oldEquippedWeaponId: number;
+  reloadCountdown: number; lastReloadDuration: number; clip: number;
 }
 /**
  * The predicted local player during a takeover (M3), for first person: the last two predicted ticks
  * (tick = cur's), drawn at lerp(prev, cur, (now - at) / period) with times in ms since the epoch
  * (performance.timeOrigin + now). yaw and pitch include the look not yet in a tick; held: the
- * actions held in the latest frame.
+ * actions held in the latest frame; shots: our shots so far (a new one: the gun fires this frame).
  */
-export interface PoseMessage { type: "pose"; tick: number; at: number; period: number; prev: FpPlayer; cur: FpPlayer; yaw: number; pitch: number; held: number[] }
+export interface PoseMessage { type: "pose"; tick: number; at: number; period: number; prev: FpPlayer; cur: FpPlayer; yaw: number; pitch: number; held: number[]; shots: number }
 export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | WeaponsMessage | SpawnsMessage | PoseMessage;
 
 /** Packs ev.io's fullGameState.players into a snapshot. Slots are kept per id across calls. */

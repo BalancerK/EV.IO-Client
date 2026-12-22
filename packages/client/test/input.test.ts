@@ -45,7 +45,8 @@ test("ADS sensitivity while aiming; a jump over 100 px against the last directio
   assert.deepEqual(r.sample().look, [0, 0]);
   r.wheel(-1);
   const s = r.sample();
-  assert.deepEqual([s.pressed, s.released], [[10], [10]]);
+  assert.ok(s.held.includes(10), "the wheel is held for one sample (ev.io's next-weapon reads held)");
+  assert.ok(!r.sample().held.includes(10), "and let go after it");
 });
 
 test("view settings: field of view, its kind and the zoomed fields of view, ev.io's defaults otherwise", () => {

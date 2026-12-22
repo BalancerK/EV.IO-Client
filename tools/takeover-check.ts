@@ -64,7 +64,7 @@ try {
   let evioDiverged = 0;
   page.on("console", (m) => { if (m.text().startsWith("Prediction diverged")) evioDiverged++; });
   const evioTick = () => page.evaluate(() => (globalThis as any).__evioClient.stats.live?.evioTick ?? -1);
-  type Counts = { localTick: number; corrections: number; checked: number; packetsSent: number; starved: number };
+  type Counts = { localTick: number; corrections: number; checked: number; packetsSent: number; starved: number; shots?: number };
   const counts = async (): Promise<Counts & { on: boolean; fps: number; note: string; error: string }> => {
     const s = await state(page);
     if (!baseline) return { ...s.stats, on: s.on, fps: s.fps, note: s.note, error: s.error };
@@ -150,6 +150,13 @@ try {
     ["jumps", async () => { for (let i = 0; i < 4; i++) { await page.keyboard.down("KeyW"); await page.keyboard.press("Space"); await page.waitForTimeout(700); await page.keyboard.up("KeyW"); } }],
     ["slide", async () => { await page.keyboard.down("Shift"); await page.keyboard.down("KeyW"); await page.waitForTimeout(800); await page.keyboard.down("KeyC"); await page.waitForTimeout(1200); await page.keyboard.up("KeyC"); await page.keyboard.up("KeyW"); await page.keyboard.up("Shift"); }],
     ["back + turn", () => hold(["KeyS"], 2000, -300)],
+    // firing (step 3.4): held fire, moving and aimed; reload; switching by keys and wheel; the sword
+    ["fire", async () => { await page.mouse.down(); await page.waitForTimeout(2000); await page.mouse.up(); }],
+    ["fire + walk", async () => { await page.keyboard.down("KeyW"); await page.mouse.down(); await page.waitForTimeout(1500); await shot("fire"); await page.waitForTimeout(500); await page.mouse.up(); await page.keyboard.up("KeyW"); }],
+    ["aim + fire", async () => { await page.mouse.down({ button: "right" }); await page.waitForTimeout(400); await page.mouse.down(); await page.waitForTimeout(1500); await page.mouse.up(); await page.mouse.up({ button: "right" }); }],
+    ["reload", async () => { await page.keyboard.press("KeyR"); await page.waitForTimeout(2500); }],
+    ["switch", async () => { for (const k of ["KeyZ", "Digit1"]) { await page.keyboard.press(k); await page.waitForTimeout(800); } await page.mouse.wheel(0, 100); await page.waitForTimeout(800); await page.mouse.wheel(0, -100); await page.waitForTimeout(800); }],
+    ["sword", async () => { await page.keyboard.press("KeyZ"); await page.waitForTimeout(700); await page.mouse.down(); await page.waitForTimeout(1500); await page.mouse.up(); await page.keyboard.press("Digit1"); await page.waitForTimeout(700); }],
     ["aim + walk", async () => { await page.mouse.down({ button: "right" }); await page.waitForTimeout(600); await shot("aim"); if (firstLap) console.log("aiming:", JSON.stringify((await page.evaluate(() => (globalThis as any).__evioClient.probe())).camera)); await hold(["KeyW"], 1500); await hold(["KeyA"], 1000, 150); await page.mouse.up({ button: "right" }); }],
   ];
   const report: Record<string, unknown>[] = [];
@@ -161,7 +168,7 @@ try {
       await run();
       const after = await counts();
       if (!after.on) throw new Error("given back during play: " + after.note + (after.error ? " · " + after.error : ""));
-      report.push({ lap, phase: name, from: before.localTick, fps: after.fps, sent: after.packetsSent - before.packetsSent, starved: after.starved - before.starved, corrections: after.corrections - before.corrections, ticks: after.checked - before.checked });
+      report.push({ lap, phase: name, from: before.localTick, fps: after.fps, sent: after.packetsSent - before.packetsSent, starved: after.starved - before.starved, corrections: after.corrections - before.corrections, ticks: after.checked - before.checked, shots: (after.shots ?? 0) - (before.shots ?? 0) });
     }
     firstLap = false;
     if (lap === 0) {
