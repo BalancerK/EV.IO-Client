@@ -49,3 +49,21 @@ test("a matching server state is no correction; a diverging one is taken and the
   assert.equal(p.reconcile(99, server(0)), ""); // no such tick in the ring
   assert.equal(p.stats.noMatch, 1);
 });
+
+test("zoom: aim held with a weapon that zooms, alive and not reloading; the switch restarts its counter", () => {
+  const p = new Predictor(fake, world, { dataById: { 1: { zoom: 30 }, 2: {} } }, names.names);
+  const me = (weapon: number, reload = -1) => ({ id: "a", position: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0, grounded: true, health: 100, equippedWeaponId: weapon, weaponReloadingCooldownCountdown: reload, ticksSinceSwitchedZoom: 50, isDancing: true });
+  p.reset(me(1));
+  p.step(0, [frame([6])], 10);
+  assert.equal(p.get("zooming"), true);
+  assert.equal(p.get("ticksSinceSwitchedZoom"), 0);
+  assert.equal(p.get("isDancing"), false);
+  p.step(1, [frame([6])], 11);
+  assert.equal(p.get("ticksSinceSwitchedZoom"), 1);
+  p.reset(me(2)); // no zoom on this weapon
+  p.step(2, [frame([6])], 12);
+  assert.equal(p.get("zooming"), false);
+  p.reset(me(1, 5)); // reloading
+  p.step(3, [frame([6])], 13);
+  assert.equal(p.get("zooming"), false);
+});

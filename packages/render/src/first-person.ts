@@ -1,0 +1,320 @@
+// First person (M3 step 3.3): the camera and the gun in hand, as ev.io 1-7-1 draws them.
+//
+// Camera (ev.io's setFPCam): the eye lerps between the last two predicted ticks; a crouch change
+// eases the eye height over 10 ticks; a hard landing dips it (ticksSinceBounceGround,
+// lastBounceGroundStrength). Field of view: the player's setting, moved towards the weapon's zoomed
+// field of view by the zoom level (ZOOM_DURATION .35 per tick), optionally horizontal.
+//
+// Gun (ev.io's FirstPersonRenderer): the weapon model with the arm models on its BIND_LEFTHAND /
+// BIND_RIGHTHAND nodes, in a scene of its own drawn after the world with the depth cleared and a 70°
+// camera at the eye (GUN_FOV), so it never sinks into walls. It sways as ev.io's does: walk bob
+// (stronger when sprinting, per-weapon multipliers), strafe and walk tilt from the held keys, a
+// lag behind turning (17 weighted ticks), a lag behind vertical movement (12 frames), the aim shift
+// that brings BIND_RETICLE to the eye, the sprint pose, and the scope hiding the gun (zoomImg).
+// Lit by copies of the map's lights without shadow maps. ev.io's gun lights share the map's shadow,
+// so its gun darkens in shade; ours casts one ray a tick from the eye towards the sun through the
+// collision world and eases the sun down to the map's shade (1 - shadowStrength) when it is blocked.
+// Not yet (step 3.4): firing (recoil kick, muzzle flash, shells), reload and weapon switch motion,
+// the roll when hit, the single-handed weapon's left copy.
+import * as THREE from "three/webgpu";
+import type { FpPlayer } from "../../world/src/snapshot.ts";
+import type { FirstPersonData } from "../../world/src/weapons.ts";
+import { GAME } from "./look.ts";
+
+const GUN_FOV = 70, ZOOM_DURATION = 0.35;
+const WEAPON_POV_BASE = [0.22, -0.3, -0.57] as const;
+/** the look lag's weights, oldest first (ev.io's s) */
+const LOOK_WEIGHTS = [0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.4, 0.6, 1, 1, 1, 0.6, 0.3];
+/** ev.io's sprint pose when the weapon names none */
+const SPRINT_ROT = [0.2, 1.1, 0] as const, SPRINT_POS = [-0.4, 0, 0] as const;
+
+/** ev.io's Fd.pushDirection: towards `to` by at most `step`. */
+export const push = (from: number, to: number, step: number) => (to > from ? from + Math.min(to - from, step) : from - Math.min(from - to, step));
+
+/** One frame of first person: the predicted ticks and the time between them. */
+export interface FpFrame {
+  cur: FpPlayer; prev: FpPlayer;
+  /** cur's tick and the frame's place after it (ev.io: localTick, lerpTime; localTickExact = tick + lerp) */
+  tick: number; lerp: number; newTick: boolean;
+  timeScale: number;
+  /** look including the frame's own input */
+  yaw: number; pitch: number;
+  held: ReadonlySet<number>;
+}
+
+/** ev.io's getCurrentZoomLvl: 0 unzoomed .. 1 zoomed, moving over 1/.35 ticks after a switch. */
+export function zoomLevel(p: FpPlayer, lerp: number, timeScale: number): number {
+  const from = p.zooming ? 0 : 1, to = p.zooming ? 1 : 0;
+  return from + (to - from) * Math.min((lerp + p.ticksSinceSwitchedZoom) * ZOOM_DURATION * timeScale, 1);
+}
+
+export interface FovSettings { fov: number; horizontalFOV: boolean; zooms: Record<string, number> }
+/** ev.io's camera field of view (vertical, as three wants it). */
+export function fieldOfView(s: FovSettings, weapon: FirstPersonData | undefined, zoom: number, aspect: number): number {
+  const key = weapon?.customZoomSetting;
+  const zoomed = key && typeof s.zooms[key] === "number" ? Math.min(s.zooms[key], s.fov) : s.fov;
+  const fov = s.fov + (zoomed - s.fov) * zoom;
+  return s.horizontalFOV ? (2 * Math.atan(Math.tan((0.5 * fov * Math.PI) / 180) / aspect) * 180) / Math.PI : fov;
+}
+
+/** ev.io's setFPCam. crouchTick: the tick crouching last changed (kept by the caller). */
+export function placeEye(camera: THREE.Camera, f: FpFrame, crouchTick: number): void {
+  const { cur, prev, lerp } = f;
+  const tickExact = f.tick + lerp;
+  if (cur.justTeleported) camera.position.set(...cur.position);
+  else camera.position.set(prev.position[0] + (cur.position[0] - prev.position[0]) * lerp, prev.position[1] + (cur.position[1] - prev.position[1]) * lerp, prev.position[2] + (cur.position[2] - prev.position[2]) * lerp);
+  const H = GAME.PLAYER_HEIGHT_CAMERA, HD = GAME.PLAYER_HEIGHT_DUCKED_CAMERA;
+  const s = (tickExact - crouchTick) * f.timeScale;
+  if (s <= 10) {
+    const l = Math.sin(Math.min(s / Math.PI, 0.5 * Math.PI));
+    camera.position.y += cur.crouching ? H - l * (H - HD) : HD + l * (H - HD);
+  } else camera.position.y += cur.crouching ? HD : H;
+  const c = ((cur.ticksSinceBounceGround + lerp) / 20) * 2 * f.timeScale;
+  if (c < 0.6) {
+    const u = c < 0.25 ? -Math.sin(2 * Math.PI * c) * cur.lastBounceGroundStrength : (0.5 * -Math.sin(3 * Math.PI * (c - 0.1)) - 0.5) * cur.lastBounceGroundStrength;
+    camera.position.y -= u;
+  }
+  camera.rotation.set(f.pitch, f.yaw, 0);
+}
+
+export class ViewModel {
+  readonly scene = new THREE.Scene();
+  readonly camera = new THREE.PerspectiveCamera(GUN_FOV, 1, 0.1, GAME.DEFAULT_CAMERA_FAR);
+  private readonly group = new THREE.Group();
+  private readonly group2 = new THREE.Group();
+  private model: THREE.Object3D | null = null;
+  private modelKey = "";
+  private leftArm: THREE.Object3D | null = null;
+  private rightArm: THREE.Object3D | null = null;
+  private lights: THREE.Object3D[] = [];
+  private sun: THREE.DirectionalLight | null = null;
+  private sunIntensity = 0;
+  private shade = 1;
+  private readonly sunDir = new THREE.Vector3();
+  private sunLit = 1;
+  private sunTick = -1;
+  private data: FirstPersonData | undefined;
+  private readonly base = new THREE.Vector3(...WEAPON_POV_BASE);
+  private readonly reticle = new THREE.Vector3();
+  // ev.io's motion state
+  private lastFrameTick = 0;
+  private strafeRotation = 0; private walkRotation = 0;
+  private posX = 0; private posZ = 0; private rotX = 0; private rotY = 0; private rotZ = 0;
+  private zoomShiftX = 0; private zoomShiftY = 0; private zoomShiftZ = 0;
+  private lookX = 0; private lookY = 0;
+  private lastTickStartedMoving = -1;
+  private readonly yHistory: number[] = [];
+  private readonly lookXHistory: number[] = [];
+  private readonly lookYHistory: number[] = [];
+  private lastSprintState = false;
+  private lastTickSprintSwitch = -9999;
+
+  constructor() {
+    this.scene.add(this.group);
+    this.group.add(this.group2);
+    this.group.visible = false;
+  }
+
+  /** The map's lights, copied without shadows (ev.io's gun lights); inShade: the sun's share in shade. */
+  setLights(lights: THREE.Light[], inShade: number) {
+    for (const l of this.lights) this.scene.remove(l);
+    this.lights = [];
+    this.sun = null;
+    this.shade = inShade;
+    this.sunLit = 1;
+    for (const l of lights) {
+      let c: THREE.Light;
+      if (l instanceof THREE.DirectionalLight) {
+        // only the direction matters at the eye
+        const d = new THREE.DirectionalLight(l.color, l.intensity);
+        d.position.copy(l.position).sub(l.target.position);
+        if (l.castShadow && !this.sun) { this.sun = d; this.sunIntensity = l.intensity; this.sunDir.copy(d.position).normalize(); }
+        c = d;
+      } else c = l.clone();
+      c.castShadow = false;
+      this.scene.add(c);
+      this.lights.push(c);
+    }
+  }
+
+  setArms(left: THREE.Object3D, right: THREE.Object3D) {
+    this.leftArm = left; this.rightArm = right;
+    if (this.model) this.attachArms();
+  }
+
+  /** The weapon to hold (a copy of its model); key: the model with its colour shader. */
+  setWeapon(key: string, template: THREE.Object3D, firstPersonOffset: { x: number; y: number; z: number } | undefined, data: FirstPersonData | undefined) {
+    if (key === this.modelKey) return;
+    this.modelKey = key;
+    if (this.model) this.group2.remove(this.model);
+    const m = template.clone();
+    const s = data?.fpModelScale ?? 1;
+    m.scale.set(-s, s, s);
+    this.model = m;
+    this.data = data;
+    this.group2.add(m);
+    this.base.set(...WEAPON_POV_BASE);
+    if (firstPersonOffset) this.base.add(firstPersonOffset as THREE.Vector3);
+    const r = m.getObjectByName("BIND_RETICLE");
+    if (r) { this.reticle.copy(r.position).negate(); this.reticle.x *= -1; } else this.reticle.set(0, 0, 0);
+    this.attachArms();
+  }
+
+  private attachArms() {
+    for (const [arm, bind] of [[this.leftArm, "BIND_LEFTHAND"], [this.rightArm, "BIND_RIGHTHAND"]] as const) {
+      if (!arm || !this.model) continue;
+      const node = this.model.getObjectByName(bind);
+      if (!node) { arm.removeFromParent(); continue; }
+      node.add(arm);
+      arm.position.set(0, 0, 0); arm.quaternion.set(0, 0, 0, 1); arm.scale.set(1, 1, 1);
+    }
+  }
+
+  hide() { this.group.visible = false; }
+
+  /**
+   * Shade at the eye: once a tick, whether the sun is hidden within 60 m (the gun's lights then dim
+   * as the world does in shadow), eased over about 4 ticks.
+   */
+  private shadeAt(f: FpFrame, eye: THREE.Vector3, v: number, sees: ((a: THREE.Vector3, b: THREE.Vector3) => boolean) | null) {
+    if (!this.sun) return;
+    if (sees && f.tick !== this.sunTick) {
+      this.sunTick = f.tick;
+      this.sunTarget = sees(eye, this.sunEnd.copy(this.sunDir).multiplyScalar(60).add(eye)) ? 1 : 0;
+    }
+    this.sunLit = push(this.sunLit, this.sunTarget, 0.25 * Math.max(v, 0));
+    this.sun.intensity = this.sunIntensity * (this.shade + (1 - this.shade) * this.sunLit);
+  }
+  private sunTarget = 1;
+  private readonly sunEnd = new THREE.Vector3();
+
+  /** Places the gun for this frame (after the eye); false when there is none to draw. */
+  frame(f: FpFrame, eye: THREE.Camera, zoom: number, hideWhenAiming: boolean, sees: ((a: THREE.Vector3, b: THREE.Vector3) => boolean) | null): boolean {
+    const { cur, prev, timeScale: ts } = f;
+    const d = this.data;
+    if (!this.model || cur.health <= 0) { this.group.visible = false; return false; }
+    this.group.visible = true;
+    const tickExact = f.tick + f.lerp;
+    const v = tickExact - this.lastFrameTick;
+    this.lastFrameTick = tickExact;
+    this.group.position.copy(eye.position);
+    this.group.quaternion.copy(eye.quaternion);
+    this.shadeAt(f, eye.position, v, sees);
+
+    // tilt from the held keys (0 forward, 1 back, 2 left, 3 right)
+    const h = f.held, fwdBack = h.has(1) || h.has(0), sideways = h.has(2) || h.has(3);
+    let strafe = 0, strafeStep = 0.0336;
+    if (h.has(2) && cur.grounded) strafe += fwdBack ? 0.08 : 0.16;
+    if (h.has(3) && cur.grounded) strafe += fwdBack ? -0.08 : -0.16;
+    if (cur.zooming) { strafe *= 0.08; strafeStep *= 0.13; }
+    this.strafeRotation = push(this.strafeRotation, strafe, strafeStep * ts * v);
+    let walk = 0;
+    if (h.has(0) && cur.grounded) walk += sideways ? -0.03 : -0.06;
+    if (h.has(1) && cur.grounded) walk += sideways ? 0.03 : 0.06;
+    this.walkRotation = push(this.walkRotation, walk, 0.0096 * ts * v);
+
+    // bob
+    const dx = cur.position[0] - prev.position[0], dy = cur.position[1] - prev.position[1], dz = cur.position[2] - prev.position[2];
+    const moving = Math.hypot(dx, dy, dz) > 1e-5;
+    if (moving) {
+      if (this.lastTickStartedMoving < 0) this.lastTickStartedMoving = f.tick;
+      if (cur.grounded && cur.sprinting) this.lastTickStartedMoving -= 0.4 * v;
+    } else this.lastTickStartedMoving = -1;
+    let step = 0.0048 * ts * v;
+    let A = tickExact - this.lastTickStartedMoving, k = A - 4;
+    if (cur.zooming || cur.crouching) { A = 0.6 * tickExact - this.lastTickStartedMoving; k = A - 4; }
+    A *= ts; k *= ts;
+    let px = 0, pz = 0, rx = 0, ry = 0;
+    if (cur.grounded && moving) {
+      px = 0.02 * Math.sin(0.5 * A); pz = 0.01 * Math.cos(0.5 * A); rx = 0.03 * Math.cos(k); ry = 0.011 * Math.cos(0.5 * k);
+      if (cur.sprinting && cur.ticksSinceLastShot > 2) {
+        px *= d?.sprintMoveModPosX ?? 4; pz *= d?.sprintMoveModPosZ ?? 1; rx *= d?.sprintMoveModRotX ?? 3; ry *= d?.sprintMoveModRotY ?? 3;
+      }
+      step = 0.144 * ts * v;
+    } else {
+      px = 0.01 * Math.sin(0.076 * A); rx = 0.02 * Math.cos(0.145 * k);
+    }
+    this.posX = push(this.posX, px, step); this.posZ = push(this.posZ, pz, step);
+    this.rotX = push(this.rotX, rx, step); this.rotY = push(this.rotY, ry, step); this.rotZ = push(this.rotZ, 0, step);
+
+    // lag behind turning: the last 17 ticks' turn, weighted
+    const clamp = (x: number) => Math.max(Math.min(x, 0.15), -0.15);
+    this.lookXHistory.push(clamp(0.5 * (cur.pitch - prev.pitch)));
+    this.lookYHistory.push(clamp(0.5 * (cur.yaw - prev.yaw)));
+    if (this.lookXHistory.length > LOOK_WEIGHTS.length) this.lookXHistory.splice(0, this.lookXHistory.length - LOOK_WEIGHTS.length);
+    if (this.lookYHistory.length > LOOK_WEIGHTS.length) this.lookYHistory.splice(0, this.lookYHistory.length - LOOK_WEIGHTS.length);
+    let lx = 0, ly = 0;
+    for (let i = 0; i < this.lookXHistory.length; i++) { lx += this.lookXHistory[i] * LOOK_WEIGHTS[i]; ly += this.lookYHistory[i] * LOOK_WEIGHTS[i]; }
+    lx /= 0.4 * LOOK_WEIGHTS.length; ly /= 0.4 * LOOK_WEIGHTS.length;
+    this.lookX = push(this.lookX, lx, 0.0384 * v * ts);
+    this.lookY = push(this.lookY, ly, 0.0384 * v * ts);
+
+    // aiming brings the reticle to the eye
+    const zs = ts * ZOOM_DURATION * v, b = this.base;
+    if (cur.zooming) {
+      this.zoomShiftX = push(this.zoomShiftX, -b.x + this.reticle.x, zs * Math.abs(b.x));
+      this.zoomShiftY = push(this.zoomShiftY, -b.y + this.reticle.y, zs * Math.abs(b.y));
+      this.zoomShiftZ = push(this.zoomShiftZ, -b.z + this.reticle.z, zs * Math.abs(b.z));
+      this.posX *= 0.04; this.posZ *= 0.08; this.rotX *= 0.05; this.rotY *= 0.1; this.rotZ *= 0.04;
+      this.lookX *= 0.6; this.lookY *= 0.6; this.strafeRotation *= 0.8; this.walkRotation *= 0.4;
+    } else {
+      this.zoomShiftX = push(this.zoomShiftX, 0, zs * Math.abs(b.x));
+      this.zoomShiftY = push(this.zoomShiftY, 0, zs * Math.abs(b.y));
+      this.zoomShiftZ = push(this.zoomShiftZ, 0, zs * Math.abs(b.z));
+    }
+
+    // lag behind vertical movement: the eye's height over the last 12 frames
+    this.yHistory.push(eye.position.y);
+    while (this.yHistory.length > 12) this.yHistory.shift();
+    const meanY = this.yHistory.reduce((a, y) => a + y, 0) / this.yHistory.length;
+    let lagY = 0.1 * Math.min(meanY - eye.position.y, 1);
+    if (cur.zooming) lagY = Math.max(-0.01, Math.min(0.01, lagY));
+
+    const g = this.group2;
+    g.position.set(b.x + this.zoomShiftX + this.posX - 0.3 * this.lookY, b.y + this.zoomShiftY, b.z + this.zoomShiftZ + this.posZ - 0.3 * this.lookX);
+    g.rotation.set(this.rotX + this.lookX + this.walkRotation, this.rotY + this.lookY, this.rotZ + this.strafeRotation);
+    // the weapon's own offsets, from hip to aimed
+    const hip = 1 - zoom;
+    g.position.x += (d?.positionX ?? 0) * hip + (d?.zoomPositionX ?? 0) * zoom;
+    g.position.y += (d?.positionY ?? 0) * hip + (d?.zoomPositionY ?? 0) * zoom;
+    g.position.z += (d?.positionZ ?? 0) * hip + (d?.zoomPositionZ ?? 0) * zoom;
+    g.position.y += lagY;
+
+    // a scope hides the gun once half aimed
+    let scoped = 0;
+    if (d?.zoomImg) {
+      const t = Math.max(Math.min(0.3 * (f.lerp + cur.ticksSinceSwitchedZoom) * ts, 1), 0);
+      scoped = cur.zooming ? t : 1 - t;
+    }
+    this.model.visible = scoped < 0.5 && !(cur.zooming && hideWhenAiming);
+
+    // sprint pose
+    const sprint = cur.sprinting && cur.ticksSinceLastShot > 7 / ts && cur.grounded && !d?.singleHand;
+    if (sprint !== this.lastSprintState) { this.lastSprintState = sprint; this.lastTickSprintSwitch = tickExact; }
+    const l = Math.min((tickExact - this.lastTickSprintSwitch) * (cur.ticksSinceLastShot < 3 ? 2 : 0.33) * ts, 1);
+    let u = 0.5 * Math.sin(l * Math.PI - 0.5 * Math.PI) + 0.5;
+    if (!sprint) u = 1 - u;
+    if (cur.ticksSinceLastShot < 3) u = 0;
+    g.rotation.x += (d?.sprintRotX ?? SPRINT_ROT[0]) * u;
+    g.rotation.y += (d?.sprintRotY ?? SPRINT_ROT[1]) * u;
+    g.rotation.z += (d?.sprintRotZ ?? SPRINT_ROT[2]) * u;
+    g.position.x += (d?.sprintPosX ?? SPRINT_POS[0]) * u;
+    g.position.y += (d?.sprintPosY ?? SPRINT_POS[1]) * u;
+    g.position.z += (d?.sprintPosZ ?? SPRINT_POS[2]) * u;
+    return true;
+  }
+
+  /** Draws the gun over the world (depth cleared), with the eye's pose. */
+  render(renderer: THREE.WebGPURenderer, eye: THREE.PerspectiveCamera) {
+    if (!this.group.visible) return;
+    const c = this.camera;
+    c.position.copy(eye.position);
+    c.quaternion.copy(eye.quaternion);
+    if (c.aspect !== eye.aspect || c.far !== eye.far) { c.aspect = eye.aspect; c.far = eye.far; c.updateProjectionMatrix(); }
+    const auto = renderer.autoClear;
+    renderer.autoClear = false;
+    renderer.clearDepth();
+    renderer.render(this.scene, c);
+    renderer.autoClear = auto;
+  }
+}

@@ -2,8 +2,39 @@
 // reply to the client's events "2" and "18" ({ rawWeaponsData, minigame }). We keep what drawing needs:
 // each weapon's model files and its invisible/melee flags.
 
+/**
+ * The weapon in first person (ev.io's FirstPersonRenderer and camera read these from
+ * field_weapon_data; numbers there are often strings). Missing offsets are undefined: ev.io then uses
+ * its defaults (sprint pose) or adds nothing.
+ */
+export interface FirstPersonData {
+  /** the weapon can aim (its zoom value itself is not the field of view) */
+  zoom?: number;
+  /** the player setting holding the zoomed field of view (zoomAr, zoomSniper...) */
+  customZoomSetting?: string;
+  fpModelScale?: number; singleHand: boolean; zoomImg: boolean; recoil?: number; spawnShells: boolean; playReloadAnimation: boolean; noDefaultCrosshair: boolean;
+  positionX?: number; positionY?: number; positionZ?: number;
+  zoomPositionX?: number; zoomPositionY?: number; zoomPositionZ?: number;
+  sprintRotX?: number; sprintRotY?: number; sprintRotZ?: number;
+  sprintPosX?: number; sprintPosY?: number; sprintPosZ?: number;
+  sprintMoveModPosX?: number; sprintMoveModPosZ?: number; sprintMoveModRotX?: number; sprintMoveModRotY?: number;
+}
+const FP_NUMBERS = ["zoom", "fpModelScale", "recoil", "positionX", "positionY", "positionZ", "zoomPositionX", "zoomPositionY", "zoomPositionZ", "sprintRotX", "sprintRotY", "sprintRotZ", "sprintPosX", "sprintPosY", "sprintPosZ", "sprintMoveModPosX", "sprintMoveModPosZ", "sprintMoveModRotX", "sprintMoveModRotY"] as const;
+export function firstPersonData(data: Record<string, unknown>): FirstPersonData {
+  const flag = (v: unknown) => v === true || v === "true" || v === 1 || v === "1";
+  const fp: FirstPersonData = { singleHand: flag(data.singleHand), zoomImg: flag(data.zoomImg), spawnShells: flag(data.spawnShells), playReloadAnimation: flag(data.playReloadAnimation), noDefaultCrosshair: flag(data.noDefaultCrosshair) };
+  for (const k of FP_NUMBERS) {
+    const v = data[k];
+    if (v === undefined || v === null || v === "") continue;
+    const n = Number(v);
+    if (Number.isFinite(n)) fp[k] = n;
+  }
+  if (typeof data.customZoomSetting === "string") fp.customZoomSetting = data.customZoomSetting;
+  return fp;
+}
+
 /** aoe: an area weapon (ev.io: data.aoe defined); shockDeath: kills with the electric death. */
-export interface WeaponModels { model: string; lod: string; invisible: boolean; melee: boolean; primary: boolean; aoe?: boolean; shockDeath?: boolean }
+export interface WeaponModels { model: string; lod: string; invisible: boolean; melee: boolean; primary: boolean; aoe?: boolean; shockDeath?: boolean; fp?: FirstPersonData }
 export type WeaponTable = Record<number, WeaponModels>;
 
 /** ev.io's cmsBaseURL; model paths in the list are relative to it. */
@@ -39,7 +70,7 @@ export function parseWeaponList(doc: any): WeaponTable {
     let data: any = {};
     try { data = JSON.parse(w.attributes.field_weapon_data ?? "{}"); } catch { /* keep defaults */ }
     const flag = (v: unknown) => v === true || v === "true" || v === 1 || v === "1";
-    out[id] = { model: CMS_BASE + model, lod: CMS_BASE + (file(w.relationships?.field_lod) ?? model), invisible: flag(data.invisible), melee: flag(data.melee), primary: flag(data.primaryWeapon), aoe: data.aoe !== undefined, shockDeath: flag(data.shockDeath) };
+    out[id] = { model: CMS_BASE + model, lod: CMS_BASE + (file(w.relationships?.field_lod) ?? model), invisible: flag(data.invisible), melee: flag(data.melee), primary: flag(data.primaryWeapon), aoe: data.aoe !== undefined, shockDeath: flag(data.shockDeath), fp: firstPersonData(data) };
   }
   return out;
 }

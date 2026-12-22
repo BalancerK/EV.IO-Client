@@ -28,6 +28,8 @@ async function started() {
   const tk = new Takeover(names.names, () => t);
   await tk.usePhysics(fake);
   tk.useWorld("map", { Qcw4fab() {} });
+  assert.equal(tk.start(view(100, 0), "a"), false); // no weapon list yet
+  tk.setWeapons({ data: [{ type: "node--weapon", attributes: { drupal_internal__nid: 4, field_weapon_data: "{}" } }] });
   assert.equal(tk.start(view(100, 0), "a"), false); // ev.io has sent nothing yet
   tk.onEvioSent(encode([99, 0, 100, 0, 41, []]).slice().buffer);
   assert.equal(tk.start({ tick: 100, tickVer: 0, fullGameState: { players: { a: { ...player(0), joinState: 0 } } } }, "a"), false); // not in the match
@@ -47,7 +49,8 @@ test("one packet per tick, with the tick's frames and their subtick times; ev.io
   assert.deepEqual(p[5].map((f: any[]) => f[0]), [0, 0.6]);
   assert.deepEqual(p[5][0][1], [[0], [], [], [0, 0], null, null]);
   assert.equal(tk.stats.predicted, 1);
-  assert.deepEqual(pose!.cur, [1, 0, 0]);
+  assert.deepEqual(pose!.cur.position, [1, 0, 0]);
+  assert.deepEqual([pose!.prev.position, pose!.tick, pose!.held], [[0, 0, 0], 42, [0]]);
   assert.equal(tk.stats.starved, 1); // no server state queued for that tick
 });
 

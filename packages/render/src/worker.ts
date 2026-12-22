@@ -20,6 +20,9 @@ import { heldWeaponModel, type WeaponTable } from "../../world/src/weapons.ts";
 import { ViewClock } from "../../world/src/view-clock.ts";
 import { PlayerEffects, loadPublicTexture, type EffectPlayer } from "./player-effects.ts";
 import { Pickups } from "./pickups.ts";
+import { fieldOfView, placeEye, ViewModel, zoomLevel, type FovSettings, type FpFrame } from "./first-person.ts";
+import { WEAPON_SKIN_FIELDS } from "../../world/src/weapons.ts";
+import { crosshairState, sameCrosshair, type CrosshairMessage } from "../../client/src/crosshair.ts";
 
 export interface InitMessage {
   type: "init"; canvas: OffscreenCanvas; width: number; height: number; dpr: number;
@@ -38,8 +41,10 @@ export interface CameraMessage { type: "camera"; mode?: "follow" | "first" | "fr
 export interface ProbeMessage { type: "probe" }
 /** Perf runs: switch parts of the drawing off to see what each costs. */
 /** colorShaders (checks): an "allColorShaders" value for every player; null: back to their own. */
-export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean; tags?: boolean; ragdolls?: boolean; colorShaders?: string | null }
-export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage;
+export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean; tags?: boolean; ragdolls?: boolean; colorShaders?: string | null; gun?: boolean }
+/** The player's ev.io view settings (first person): field of view, zoomed fields of view, gun options. */
+export interface ViewMessage { type: "view"; settings: FovSettings & { lowDetailWeapons: boolean; disableGunVisibilityADS: boolean } }
+export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
 export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number } }
 
@@ -178,6 +183,32 @@ let mode: "follow" | "first" | "free" = "follow";
 let fixedPose: CameraPose | null = null;
 // takeover (M3): the predicted local player, from the net worker; used while it keeps coming
 let livePose: PoseMessage | null = null, livePoseAt = 0;
+// first person (M3 step 3.3): the gun in hand, the eye's crouch easing, the player's view settings
+const viewModel = new ViewModel();
+let viewSettings: ViewMessage["settings"] = { fov: GAME.DEFAULT_FOV, horizontalFOV: false, zooms: {}, lowDetailWeapons: false, disableGunVisibilityADS: false };
+let crouchTick = -1e9, poseTick = -1;
+let armsAsked = false;
+function loadArms() {
+  if (armsAsked) return;
+  armsAsked = true;
+  const arm = (f: string) => fetchBytes(GAME.PUBLIC_DIR + "data/" + f).then((b) => buildWeaponTemplate(readObjectModel(b)));
+  Promise.all([arm("leftarm.evobj"), arm("rightarm.evobj")]).then(([l, r]) => viewModel.setArms(l.object, r.object)).catch(() => { /* no arms: the gun alone */ });
+}
+/** The gun the local player holds in first person: ev.io's full model (LOD on low detail), or their weapon skin. */
+function updateViewWeapon(weaponId: number) {
+  const w = weapons[weaponId];
+  if (!w || w.invisible || !localId) { viewWeaponPath = ""; viewModel.setWeapon("", new THREE.Group(), undefined, undefined); return; }
+  const skinField = WEAPON_SKIN_FIELDS[weaponId], skin = skinField ? profiles[localId]?.[skinField] : undefined;
+  const url = skin || (viewSettings.lowDetailWeapons ? w.lod : w.model);
+  const path = withShader(pathOf(url), shaderOf(localId, weaponId === SWORD_ID ? "sword" : "gun"));
+  if (viewWeaponPath === path) return;
+  viewWeaponPath = path;
+  loadArms();
+  weaponTemplate(path).then((t) => { if (t && viewWeaponPath === path) viewModel.setWeapon(path, t.object, t.file.firstPersonOffset, w.fp); });
+}
+let viewWeaponPath = "";
+let gunShown = false, fpFov = false, gunOn = true;
+let crosshair: CrosshairMessage | null = null, nextCrosshair: CrosshairMessage | null = null;
 let drawPlayers = true;
 let drawWeapons = true;
 let followIndex = 0;
@@ -248,6 +279,7 @@ async function loadMap(url: string, name: string) {
   mapObjects = [built.model, ...built.lights];
   sky = null;
   scene.add(built.model);
+  viewModel.setLights(built.lights, built.shading.inverseStrength);
   for (const l of built.lights) { scene.add(l); const t = (l as THREE.DirectionalLight).target; if (t) { scene.add(t); mapObjects.push(t); } }
   scene.fogNode = built.fogNode;
   scene.background = built.background;
@@ -471,6 +503,7 @@ function poseInterval(c: CharacterInstance, scale: number): number {
 }
 let gpuTiming = false, gpuMs: number | undefined, gpuSum = 0, gpuN = 0, resolving = false;
 function render() {
+  renderer.info.reset(); // counts the frame's passes together (world, then the gun)
   const now = performance.now(), dt = Math.min((now - last) / 1000, 0.1);
   last = now;
   clock.frame(now);
@@ -543,9 +576,21 @@ function render() {
     if (camera.fov !== fixedPose.fov) { camera.fov = fixedPose.fov; camera.updateProjectionMatrix(); }
   } else if (mode === "first" && livePose && followed === local && performance.timeOrigin + performance.now() - livePoseAt < 250) {
     // our own prediction, drawn one tick behind as ev.io draws it: lerp(previous tick, last tick)
-    const lp = livePose, k = Math.min(1, Math.max(0, (performance.timeOrigin + performance.now() - lp.at) / lp.period));
-    camera.position.set(lp.prev[0] + (lp.cur[0] - lp.prev[0]) * k, lp.prev[1] + (lp.cur[1] - lp.prev[1]) * k + (lp.crouching ? GAME.PLAYER_HEIGHT_DUCKED_CAMERA : GAME.PLAYER_HEIGHT_CAMERA), lp.prev[2] + (lp.cur[2] - lp.prev[2]) * k);
-    camera.rotation.set(lp.pitch, lp.yaw, 0);
+    const lp = livePose, lerp = Math.min(1, Math.max(0, (performance.timeOrigin + performance.now() - lp.at) / lp.period));
+    const newTick = lp.tick !== poseTick;
+    poseTick = lp.tick;
+    if (newTick && lp.cur.crouching !== lp.prev.crouching) crouchTick = lp.tick;
+    const f: FpFrame = { cur: lp.cur, prev: lp.prev, tick: lp.tick, lerp, newTick, timeScale, yaw: lp.yaw, pitch: lp.pitch, held: new Set(lp.held) };
+    placeEye(camera, f, crouchTick);
+    const zoom = zoomLevel(lp.cur, lerp, timeScale), weapon = weapons[lp.cur.equippedWeaponId]?.fp;
+    const fov = fieldOfView(viewSettings, weapon, zoom, camera.aspect);
+    if (fov !== camera.fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
+    updateViewWeapon(lp.cur.equippedWeaponId);
+    camera.updateMatrixWorld();
+    gunShown = gunOn && viewModel.frame(f, camera, zoom, viewSettings.disableGunVisibilityADS, collision ? (a, b) => collision!.visible(a, b) : null);
+    fpFov = true;
+    const c = lp.cur;
+    nextCrosshair = crosshairState({ health: c.health, examining: c.examining, spread: c.spread, zoomImg: !!weapon?.zoomImg, zooming: c.zooming, scopeLerp: Math.max(0, Math.min(0.3 * (lerp + c.ticksSinceSwitchedZoom), 1)), noDefault: !!weapon?.noDefaultCrosshair, fov: camera.fov });
   } else if (mode === "free" || !eye) {
     camera.position.copy(freePos);
     camera.rotation.set(orbitPitch, orbitYaw, 0);
@@ -565,7 +610,13 @@ function render() {
   const forced = warmGroup ? forceBatches() : null;
   // (forced: the batches drawn at zero size for the warm-up, and whether each was visible)
   const r0 = performance.now();
+  if (!sameCrosshair(crosshair, nextCrosshair)) { crosshair = nextCrosshair; post(crosshair ?? { type: "crosshair", hide: true }); }
+  nextCrosshair = null;
+  if (!fpFov && !fixedPose && camera.fov !== GAME.DEFAULT_FOV) { camera.fov = GAME.DEFAULT_FOV; camera.updateProjectionMatrix(); }
+  fpFov = false;
   renderer.render(scene, camera);
+  if (gunShown) viewModel.render(renderer, camera); else viewModel.hide();
+  gunShown = false;
   if (forced) for (const [o, visible] of forced) { o.count = 0; o.visible = visible; }
   if (warmGroup && ++warmFrames >= WARM_FRAMES) { warmGroup = null; warmDrawn?.(); warmDrawn = null; }
   const r1 = performance.now();
@@ -627,6 +678,7 @@ async function init(m: InitMessage) {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.VSMShadowMap;
   applyLegacyColour(renderer);
+  renderer.info.autoReset = false;
   resize(m.width, m.height, m.dpr);
   effects = new PlayerEffects(scene, fetchBytes);
   tags = new NameTags(scene);
@@ -656,6 +708,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
       if (l.userData.castsShadow) { l.castShadow = m.shadows; l.shadow.needsUpdate = true; }
     }
     if (m.pickups !== undefined && pickups) pickups.group.visible = m.pickups;
+    if (m.gun !== undefined) gunOn = m.gun;
     if (m.effects !== undefined) effectsOn = m.effects;
     if (m.colorShaders !== undefined) forcedShaders = m.colorShaders;
     if (m.tags !== undefined) tagsOn = m.tags;
@@ -668,8 +721,9 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
       const c = characters.get(r.slot);
       if (c) players[r.id] = { pos: c.object.position.toArray().map((v) => +v.toFixed(3)), visible: c.object.visible };
     }
-    post({ type: "probe", players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] }, camera: { position: camera.position.toArray().map((v) => +v.toFixed(3)), rotation: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)], mode, live: !!livePose } } as any);
+    post({ type: "probe", players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] }, camera: { position: camera.position.toArray().map((v) => +v.toFixed(3)), rotation: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)], fov: +camera.fov.toFixed(2), mode, live: !!livePose, zooming: livePose?.cur.zooming, weapon: livePose?.cur.equippedWeaponId, fp: livePose ? weapons[livePose.cur.equippedWeaponId]?.fp : undefined, zooms: viewSettings.zooms } } as any);
   }
+  else if (m.type === "view") { viewSettings = m.settings; viewWeaponPath = ""; }
   else if (m.type === "camera") {
     if (m.mode) { mode = m.mode; orbitYaw = 0; orbitPitch = mode === "free" ? -0.3 : 0; zoom = 1; }
     if (m.next) { followIndex += m.next; followLocal = false; }

@@ -45,6 +45,27 @@ export function readInputConfig(stored: string | null): InputConfig {
   return config;
 }
 
+/**
+ * What drawing reads from the player's ev.io settings (PlayerSettings): the field of view (vertical,
+ * or horizontal when horizontalFOV is set), the zoomed field of view per weapon class (a weapon names
+ * its setting in customZoomSetting), low-detail weapons, and hiding the gun while aiming.
+ */
+export interface ViewSettings { fov: number; horizontalFOV: boolean; zooms: Record<string, number>; lowDetailWeapons: boolean; disableGunVisibilityADS: boolean }
+const DEFAULT_ZOOMS = { zoomDEagle: 30, zoomSMG: 30, zoomAr: 30, zoomHandgun: 30, zoomLaser: 30, zoomShotgun: 30, zoomSniper: 40, zoomBR: 30 };
+export function readViewSettings(stored: string | null): ViewSettings {
+  const v: ViewSettings = { fov: 90, horizontalFOV: false, zooms: { ...DEFAULT_ZOOMS }, lowDetailWeapons: false, disableGunVisibilityADS: false };
+  if (!stored) return v;
+  try {
+    const s = JSON.parse(stored) ?? {};
+    if (Number.isFinite(s.fov)) v.fov = s.fov;
+    v.horizontalFOV = !!s.horizontalFOV;
+    v.lowDetailWeapons = !!s.lowDetailWeapons;
+    v.disableGunVisibilityADS = !!s.disableGunVisibilityADS;
+    for (const [k, n] of Object.entries(s)) if (/^zoom[A-Z]/.test(k) && Number.isFinite(n)) v.zooms[k] = n as number;
+  } catch { /* corrupted: defaults */ }
+  return v;
+}
+
 export class InputReader {
   private readonly held = new Set<number>();
   private pressed = new Set<number>();

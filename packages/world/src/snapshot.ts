@@ -46,11 +46,22 @@ export interface ProfilesMessage { type: "profiles"; profiles: Record<string, Re
 export interface WeaponsMessage { type: "weapons"; weapons: import("./weapons.ts").WeaponTable }
 /** The weapon spawns' state, by map spawn index, and the game mode; sent when it changes. */
 export interface SpawnsMessage { type: "spawns"; spawns: Record<number, import("./weapons.ts").SpawnState>; gameModeId: string }
+/** The predicted local player at the end of a tick: what the first-person camera and gun read. */
+export interface FpPlayer {
+  position: [number, number, number]; yaw: number; pitch: number;
+  crouching: boolean; sprinting: boolean; grounded: boolean; zooming: boolean; justTeleported: boolean;
+  ticksSinceSwitchedZoom: number; ticksSinceBounceGround: number; lastBounceGroundStrength: number; ticksSinceLastShot: number;
+  health: number; equippedWeaponId: number;
+  /** ev.io's weapon spread now (its crosshair's gap: 312 px per unit); examining hides the crosshair */
+  spread: number; examining: boolean;
+}
 /**
- * The predicted local player during a takeover (M3), for the first-person camera: drawn at
- * lerp(prev, cur, (now - at) / period), times in ms since the epoch (performance.timeOrigin + now).
+ * The predicted local player during a takeover (M3), for first person: the last two predicted ticks
+ * (tick = cur's), drawn at lerp(prev, cur, (now - at) / period) with times in ms since the epoch
+ * (performance.timeOrigin + now). yaw and pitch include the look not yet in a tick; held: the
+ * actions held in the latest frame.
  */
-export interface PoseMessage { type: "pose"; prev: [number, number, number]; cur: [number, number, number]; at: number; period: number; yaw: number; pitch: number; crouching: boolean }
+export interface PoseMessage { type: "pose"; tick: number; at: number; period: number; prev: FpPlayer; cur: FpPlayer; yaw: number; pitch: number; held: number[] }
 export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | WeaponsMessage | SpawnsMessage | PoseMessage;
 
 /** Packs ev.io's fullGameState.players into a snapshot. Slots are kept per id across calls. */

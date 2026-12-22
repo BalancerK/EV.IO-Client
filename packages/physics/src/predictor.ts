@@ -55,12 +55,15 @@ export class Predictor {
   private readonly settings: unknown;
   private readonly phys: Physics;
   private readonly world: unknown;
-  private readonly weapons: { dataById: Record<number, unknown> };
+  private weapons: { dataById: Record<number, unknown> };
   /** other players' capsules (physics players), as of the latest server state */
   private peers: Record<string, Ps> = {};
   /** reused per tick (the sim pools these too) */
   private readonly held = new Set<number>();
   private readonly pressed = new Set<number>();
+
+  /** A newer weapon list (the movement code reads weapons' speed, jump and zoom data). */
+  setWeapons(weapons: { dataById: Record<number, unknown> }) { this.weapons = weapons; }
 
   constructor(phys: Physics, world: unknown, weapons: { dataById: Record<number, unknown> }, names: Record<string, string>) {
     this.phys = phys; this.world = world; this.weapons = weapons; this.toQ = names;
@@ -149,6 +152,14 @@ export class Predictor {
     return diff;
   }
 
+  /** A field of the held weapon's slot (readable name), e.g. its battle-royale tier. */
+  heldSlot(field: string): unknown {
+    const ps = this.ps;
+    if (!ps) return undefined;
+    const slots = ps[this.toQ.weapons];
+    return slots?.[ps[this.toQ.equippedWeaponId]]?.[this.toQ[field]];
+  }
+
   /** The predicted value of a decoded-player field (readable name). */
   get(field: string): any {
     const v = this.ps?.[this.toQ[field]];
@@ -179,6 +190,18 @@ export class Predictor {
 
   /** One tick of the sim's player update, on `ps`. */
   private simulate(ps: Ps, frames: InputFrame[], serverTick: number): void {
+    const held = this.held, pressed = this.pressed;
+    held.clear(); pressed.clear();
+    for (const f of frames) { for (const k of f.held) held.add(k); for (const k of f.pressed) pressed.add(k); }
+    // zoom (ev.io's PlayerState.tick; sim preTickFire), before movement, which slows a zooming player:
+    // alive, aim held, a weapon that zooms, not reloading. ticksSinceSwitchedZoom steps, then restarts
+    // on a change; zooming ends dancing and examining.
+    const wasZoom = ps.Qgk2mcg;
+    const weapon = (this.weapons.dataById as Record<number, { zoom?: unknown }>)[ps.Qslw9vf];
+    ps.Qgk2mcg = !!(ps.Qq7zdfv > 0 && held.has(6) && Number.isFinite(weapon?.zoom) && !(ps.Qv7w1q0 >= 1));
+    if (Number.isFinite(ps.Qcqj5jb)) ps.Qcqj5jb = Math.min(9999, ps.Qcqj5jb + 1);
+    if (wasZoom !== ps.Qgk2mcg) ps.Qcqj5jb = 0;
+    if (ps.Qgk2mcg) { ps.Qcdx4mh = false; ps.Qkno30b = false; }
     // counters the full client tick advances before movement (sim: Qezbnmf, then the six it owns)
     if (Number.isFinite(ps.Qezbnmf)) ps.Qezbnmf++;
     if (Number.isFinite(ps.Qalaptp)) ps.Qalaptp--; // invincibleCountdown
@@ -197,9 +220,6 @@ export class Predictor {
     const all = { ...this.peers, [ps.Q7q6byi]: ps };
     const sync = { Qa7phk3: all, Qbu40n9: 1 };
     (this.world as { Qcw4fab(s: unknown[], t: number, id: unknown): void }).Qcw4fab([sync, sync], 0, ps.Q7q6byi);
-    const held = this.held, pressed = this.pressed;
-    held.clear(); pressed.clear();
-    for (const f of frames) { for (const k of f.held) held.add(k); for (const k of f.pressed) pressed.add(k); }
     this.phys.tickRecoilPitch(ps, gs);
     this.phys.tickMovement(this.settings, ps, this.phys.makeRawFrames([{ held, pressed }]), this.world, gs, undefined, this.weapons);
   }

@@ -17,7 +17,8 @@
 //   takeover:     take over as soon as it can (harness) }
 // Later the UI Enhancer 4.0 loads this from its own files instead of codeBase.
 import { installSocketTap, type TapEvent } from "../../packages/client/src/socket-tap.ts";
-import { InputReader, readInputConfig } from "../../packages/client/src/input.ts";
+import { InputReader, readInputConfig, readViewSettings } from "../../packages/client/src/input.ts";
+import { CrosshairView } from "../../packages/client/src/crosshair.ts";
 import { installFrameThrottle } from "../../packages/client/src/frame-throttle.ts";
 import type { RenderIn, RenderStats } from "../../packages/render/src/worker.ts";
 
@@ -96,7 +97,11 @@ async function start() {
   function askTakeover() {
     if (!physics) return;
     wantTakeover = true;
-    try { reader.config = readInputConfig(localStorage.getItem("ev_settings_k")); } catch { /* storage blocked: defaults */ }
+    let stored: string | null = null;
+    try { stored = localStorage.getItem("ev_settings_k"); } catch { /* storage blocked: defaults */ }
+    reader.config = readInputConfig(stored);
+    send({ type: "view", settings: readViewSettings(stored) });
+    crosshairView.copyFromPage();
     net!.postMessage({ type: "takeover", on: true });
   }
   function onTakeover(m: { started: boolean; stats: any }) {
@@ -125,9 +130,11 @@ async function start() {
     send({ type: "camera", mode: "follow" });
   }
   // one input sample per drawn frame, as ev.io samples
+  let pageFrames = 0;
   const sample = () => {
     if (!gate.on) return;
     net!.postMessage({ type: "input", sample: reader.sample() });
+    pageFrames++;
     raf(sample);
   };
   // our input: ev.io hears none of it while it sleeps (these run first: installed before ev.io's)
@@ -148,6 +155,9 @@ async function start() {
   }
 
   const send = (m: RenderIn, t: Transferable[] = []) => render.postMessage(m, t);
+  // over our canvas (same layer, added later), under the label: ev.io's scope image, from its own
+  // files (GAME.PUBLIC_DIR, written out here: look.ts would bring three into the page script)
+  const crosshairView = new CrosshairView("/dist/1-7-1/public/sniper-zoom.png", "2147483646");
   const size = () => ({ width: Math.max(1, canvas.clientWidth), height: Math.max(1, canvas.clientHeight), dpr: Math.min(devicePixelRatio, 2) });
   const offscreen = canvas.transferControlToOffscreen();
   send({ type: "init", canvas: offscreen, ...size(), assetBase: location.origin, world: channel.port1, forceWebGL: false, shadows: true, rawCache: rawCacheOn() }, [offscreen, channel.port1]);
@@ -156,6 +166,7 @@ async function start() {
     if (ev.data.type === "stats") renderStats = ev.data;
     if (ev.data.type === "error") { g.__evioClientError = ev.data.message; if (gate.on) giveBack(ev.data.message); }
     if (ev.data.type === "probe") { probeReply?.(ev.data); probeReply = null; return; }
+    if (ev.data.type === "crosshair") { crosshairView.update(ev.data.hide ? null : ev.data); return; }
     const s = renderStats, l = liveStats;
     label.textContent = `EV.IO Client · ${s ? `${s.backend} ${s.fps} fps ${s.frameMs} ms · ${s.map || "no map"} · ${s.players} players · ${s.status}` : "starting"}` +
       (l ? `\nlive: ${l.packets} packets · scans stopped ${l.scansStopped} · you ${l.localId ?? "?"}` : "\nlive: waiting for the game socket") + "   [F9]" +
@@ -176,11 +187,12 @@ async function start() {
     raf(tick);
   }
   g.__evioClient = {
-    get stats() { return { render: renderStats, live: liveStats }; },
+    get stats() { return { render: renderStats, live: liveStats, pageFrames }; },
     setMode(m: Mode) { mode = m; layout(); },
     players: () => new Promise((r) => { playersReply = r; net!.postMessage({ type: "players" }); }),
     camera(m: Omit<Extract<RenderIn, { type: "camera" }>, "type">) { send({ type: "camera", ...m }); },
     probe: () => new Promise((r) => { probeReply = r; send({ type: "probe" }); }),
+    perf(m: Omit<Extract<RenderIn, { type: "perf" }>, "type">) { send({ type: "perf", ...m }); },
     takeover(on: boolean) { if (on) askTakeover(); else giveBack("asked"); },
     get takeoverState() { return { on: gate.on, note: takeoverNote, stats: takeoverStats }; },
   };

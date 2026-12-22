@@ -31,7 +31,7 @@ const initScript = `if (window.top === window) {\nglobalThis.__EVIO_CLIENT__ = $
 
 const ext = makeHarnessExtension("harness-ext-takeover", [], [HARMLESS_BOTS]);
 const simFiles = new Set(["three.core.min.js", "three.module.min.js", "physics_extracted.js"]);
-const { ctx } = await launchWithExtension(ext, false);
+const { ctx, profile } = await launchWithExtension(ext, false);
 await ctx.route(codeBase + "**", (route) => {
   const parts = new URL(route.request().url()).pathname.split("/"), name = parts.pop()!;
   if (parts.at(-1) === "sim" && simFiles.has(name)) return route.fulfill({ status: 200, contentType: "text/javascript", body: fs.readFileSync(path.join(ext, "sim", name), "utf8") });
@@ -47,7 +47,7 @@ let exitCode = 0;
 try {
   const { page, worker } = await openCustomLobby(ctx, "evio-client-takeover", map, initScript);
   page.on("console", (m) => { if (/evio-client|error/i.test(m.text())) console.error("[page]", m.text().slice(0, 300)); });
-  page.on("pageerror", (e) => console.error("[page error]", String(e).slice(0, 300)));
+  page.on("pageerror", (e) => console.error("[page error]", String(e.stack ?? e).slice(0, 600)));
   await page.locator("#canvas").click();
   await page.waitForFunction(() => !!(globalThis as any).__EVIO_EXT_GAME_SOCKET__, null, { timeout: 60000 });
   for (let i = 0; i < 20 && !(await page.evaluate(() => !!document.pointerLockElement)); i++) {
@@ -88,6 +88,13 @@ try {
     // ev.io plays: wait until it is in the match
     await page.waitForFunction(() => (globalThis as any).__evioClient.stats.live?.joinState === 1, null, { timeout: 60000 });
     console.log("baseline: ev.io's own client plays");
+    await page.evaluate(() => (globalThis as any).__evioClient.setMode("off")); // the pictures show ev.io's drawing
+    console.log("ev.io's crosshair:", JSON.stringify(await page.evaluate(() => {
+      const c = document.getElementById("canvas_crosshair") as HTMLCanvasElement | null;
+      if (!c) return null;
+      const st = getComputedStyle(c), r = c.getBoundingClientRect();
+      return { width: c.width, height: c.height, css: [r.width, r.height], opacity: st.opacity, filter: st.filter, mix: st.mixBlendMode, dpr: devicePixelRatio };
+    })));
   }
 
   // play: a route of walking, sprinting, jumping, sliding and turning, with real input events
@@ -99,15 +106,51 @@ try {
     for (let i = 0; i < steps; i++) { if (turnPx) await turn(turnPx / steps); await page.waitForTimeout(ms / steps); }
     for (const k of [...keys].reverse()) await page.keyboard.up(k);
   };
+  // EVIO_PERF=1 (playing, standing): the render worker's CPU per frame with the gun drawn and not
+  // (A-B-B-A, 4 s each), then the same with the page's CPU slowed 4× (Chrome's throttling reaches the
+  // page, not workers): our page work is input, the crosshair and ev.io asleep
+  if (process.env.EVIO_PERF === "1" && !baseline) {
+    const cdp = await ctx.newCDPSession(page);
+    const measure = async () => {
+      // render stats come once a second; page frames counted by the page's own rAF
+      await page.waitForTimeout(1200);
+      // page frames: our input loop on the page's own frames (ev.io's are slowed while it sleeps)
+      const pageFrames = () => page.evaluate(() => (globalThis as any).__evioClient.stats.pageFrames as number);
+      const t0 = await state(page), f0 = await pageFrames(), at0 = Date.now(), ms: number[] = [], draws: number[] = [];
+      for (let i = 0; i < 3; i++) {
+        await page.waitForTimeout(1000);
+        const r = await page.evaluate(() => (globalThis as any).__evioClient.stats.render);
+        ms.push(r?.frameMs ?? NaN); draws.push(r?.drawCalls ?? NaN);
+      }
+      const t1 = await state(page), f1 = await pageFrames(), s = (Date.now() - at0) / 1000;
+      const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
+      return { frameMs: +mean(ms).toFixed(3), draws: Math.round(mean(draws)), workerFps: t1.fps, pageFps: Math.round((f1 - f0) / s), packetsPerS: +((t1.stats.packetsSent - t0.stats.packetsSent) / s).toFixed(1) };
+    };
+    const rows: Record<string, unknown>[] = [];
+    for (const rate of [1, 4]) {
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate });
+      for (const gun of [true, false, false, true]) {
+        await page.evaluate((g) => (globalThis as any).__evioClient.perf({ gun: g }), gun);
+        rows.push({ slowdown: rate + "×", gun, ...(await measure()) });
+      }
+    }
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+    await page.evaluate(() => (globalThis as any).__evioClient.perf({ gun: true }));
+    console.table(rows);
+  }
+  // first lap: pictures in the middle of some phases (work/shots/takeover-<name>.png)
+  let firstLap = true;
+  const shot = async (name: string) => { if (firstLap) await page.screenshot({ path: path.join(outDir, `takeover-${baseline ? "evio-" : ""}${name}.png`) }); };
   const phases: [string, () => Promise<void>][] = [
     ["stand", () => page.waitForTimeout(2000)],
     ["walk", () => hold(["KeyW"], 3000)],
     ["walk + turn", () => hold(["KeyW"], 3000, 400)],
-    ["sprint", () => hold(["Shift", "KeyW"], 3000)],
+    ["sprint", async () => { await page.keyboard.down("Shift"); await page.keyboard.down("KeyW"); await page.waitForTimeout(1500); await shot("sprint"); await page.waitForTimeout(1500); await page.keyboard.up("KeyW"); await page.keyboard.up("Shift"); }],
     ["strafe", async () => { await hold(["KeyA"], 1500); await hold(["KeyD"], 1500); }],
     ["jumps", async () => { for (let i = 0; i < 4; i++) { await page.keyboard.down("KeyW"); await page.keyboard.press("Space"); await page.waitForTimeout(700); await page.keyboard.up("KeyW"); } }],
     ["slide", async () => { await page.keyboard.down("Shift"); await page.keyboard.down("KeyW"); await page.waitForTimeout(800); await page.keyboard.down("KeyC"); await page.waitForTimeout(1200); await page.keyboard.up("KeyC"); await page.keyboard.up("KeyW"); await page.keyboard.up("Shift"); }],
     ["back + turn", () => hold(["KeyS"], 2000, -300)],
+    ["aim + walk", async () => { await page.mouse.down({ button: "right" }); await page.waitForTimeout(600); await shot("aim"); if (firstLap) console.log("aiming:", JSON.stringify((await page.evaluate(() => (globalThis as any).__evioClient.probe())).camera)); await hold(["KeyW"], 1500); await hold(["KeyA"], 1000, 150); await page.mouse.up({ button: "right" }); }],
   ];
   const report: Record<string, unknown>[] = [];
   const end = Date.now() + seconds * 1000;
@@ -120,6 +163,7 @@ try {
       if (!after.on) throw new Error("given back during play: " + after.note + (after.error ? " · " + after.error : ""));
       report.push({ lap, phase: name, from: before.localTick, fps: after.fps, sent: after.packetsSent - before.packetsSent, starved: after.starved - before.starved, corrections: after.corrections - before.corrections, ticks: after.checked - before.checked });
     }
+    firstLap = false;
     if (lap === 0) {
       await page.screenshot({ path: path.join(outDir, "takeover.png") });
       const probe = await page.evaluate(async () => { const g = globalThis as any; return { probe: await g.__evioClient.probe(), me: (await g.__evioClient.players()).find((p: any) => p.local) }; });
@@ -152,18 +196,26 @@ try {
   console.log(`after the give-back ev.io's ticks, once a second: ${ticks.join(" ")} (our last tick was ${st.localTick})`);
   // in the match with the pointer locked (a reload shows "click to play" again)
   for (let i = 0; i < 15 && !(await page.evaluate(() => !!document.pointerLockElement && (globalThis as any).__evioClient.stats.live?.joinState === 1)); i++) { await page.mouse.click(640, 360); await page.waitForTimeout(1000); }
-  // and moves under its own input
-  const pos0 = await page.evaluate(async () => (await (globalThis as any).__evioClient.players()).find((p: any) => p.local));
-  await page.keyboard.down("KeyW"); await page.waitForTimeout(1500); await page.keyboard.up("KeyW");
-  await page.waitForTimeout(300);
-  const pos1 = await page.evaluate(async () => (await (globalThis as any).__evioClient.players()).find((p: any) => p.local));
-  const moved = Math.hypot(pos1.x - pos0.x, pos1.z - pos0.z);
-  console.log(`ev.io's client walked ${moved.toFixed(2)} m on the server after the give-back`);
+  // and moves under its own input (each way in turn until one is open: a wall may be ahead)
+  const me = () => page.evaluate(async () => (await (globalThis as any).__evioClient.players()).find((p: any) => p.local));
+  let moved = 0;
+  const tried: string[] = [];
+  for (const key of ["KeyW", "KeyS", "KeyA", "KeyD"]) {
+    const pos0 = await me();
+    await page.keyboard.down(key); await page.waitForTimeout(1500); await page.keyboard.up(key);
+    await page.waitForTimeout(300);
+    const pos1 = await me();
+    moved = Math.hypot(pos1.x - pos0.x, pos1.z - pos0.z);
+    tried.push(`${key.slice(3)} ${moved.toFixed(2)} m`);
+    if (moved >= 1) break;
+  }
+  console.log(`ev.io's client walked on the server after the give-back: ${tried.join(", ")}`);
   if (moved < 1) exitCode = 1;
   if (back.on || sent < 10) exitCode = 1;
 } catch (e) {
   if (e !== "done") { console.error(e); exitCode = 1; }
 } finally {
   await ctx.close();
+  fs.rmSync(profile, { recursive: true, force: true }); // ~80 MB a run
 }
 process.exit(exitCode);

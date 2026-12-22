@@ -1,7 +1,7 @@
 // Keyboard and mouse -> ev.io's input actions, as ev.io's InputReader samples them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_KEYS, InputReader, readInputConfig } from "../src/input.ts";
+import { DEFAULT_KEYS, InputReader, readInputConfig, readViewSettings } from "../src/input.ts";
 
 test("ev.io's stored settings are read with its shortened names; lost actions keep their default key", () => {
   assert.deepEqual(readInputConfig(null).keyCodeToActionMap, DEFAULT_KEYS);
@@ -46,4 +46,10 @@ test("ADS sensitivity while aiming; a jump over 100 px against the last directio
   r.wheel(-1);
   const s = r.sample();
   assert.deepEqual([s.pressed, s.released], [[10], [10]]);
+});
+
+test("view settings: field of view, its kind and the zoomed fields of view, ev.io's defaults otherwise", () => {
+  assert.deepEqual(readViewSettings(null).zooms.zoomSniper, 40);
+  const v = readViewSettings(JSON.stringify({ fov: 105, horizontalFOV: true, zoomAr: 50, zoomSniper: "x", lowDetailWeapons: true, inputs: {} }));
+  assert.deepEqual([v.fov, v.horizontalFOV, v.zooms.zoomAr, v.zooms.zoomSniper, v.lowDetailWeapons], [105, true, 50, 40, true]);
 });

@@ -20,7 +20,8 @@ import { physicsGeometry } from "../../physics/src/geometry.ts";
 import { Predictor, type InputFrame, type Physics } from "../../physics/src/predictor.ts";
 import { weaponDataById } from "../../physics/src/weapon-data.ts";
 import type { InputSample } from "./input.ts";
-import type { PoseMessage } from "../../world/src/snapshot.ts";
+import type { FpPlayer, PoseMessage } from "../../world/src/snapshot.ts";
+import { weaponSpread } from "./spread.ts";
 
 export interface TakeoverStats {
   active: boolean; ready: string; localTick: number; evioTick: number; packetsSent: number; predicted: number;
@@ -68,8 +69,8 @@ export class Takeover {
   private queue: QueuedState[] = [];
   private frames: InputFrame[] = [];
   private alive = false;
-  private prev: [number, number, number] = [0, 0, 0];
-  private cur: [number, number, number] = [0, 0, 0];
+  private prev: FpPlayer | null = null;
+  private cur: FpPlayer | null = null;
   readonly stats: TakeoverStats = { active: false, ready: "no movement code", localTick: -1, evioTick: -1, packetsSent: 0, predicted: 0, checked: 0, corrections: 0, noMatch: 0, maxError: 0, lastDiff: "", resets: 0, skipped: 0, starved: 0, joinState: null, diffs: [] };
 
   private readonly now: () => number;
@@ -102,7 +103,7 @@ export class Takeover {
     this.updateReady();
   }
 
-  setWeapons(doc: unknown) { this.weapons = weaponDataById(doc); }
+  setWeapons(doc: unknown) { this.weapons = weaponDataById(doc); this.predictor?.setWeapons(this.weapons); this.updateReady(); }
 
   /** ev.io's own input packet (copied by the socket tap): its tick numbers. */
   onEvioSent(bytes: ArrayBuffer) {
@@ -115,6 +116,7 @@ export class Takeover {
   private updateReady(players?: Record<string, any>) {
     const me = players && this.localId ? players[this.localId] : undefined;
     this.stats.ready = !this.phys ? "no movement code" : !this.worldUrl ? "no map" : !this.world ? "building the map's collision world"
+      : !Object.keys(this.weapons.dataById).length ? "no weapon list yet"
       : this.evioTick < 0 ? "ev.io has sent no input yet" : players && me?.joinState !== 1 ? "not in the match yet (click to play)" : "ready";
   }
 
@@ -146,6 +148,8 @@ export class Takeover {
 
   /** A decoded state packet: queued, consumed one per tick. */
   onState(view: View, echo: number, sync: number, localId: string | null) {
+    const ts = view.fullGameState.roomParams?.timeScale;
+    if (typeof ts === "number" && ts > 0) this.timeScale = ts;
     this.localId = localId;
     const players = view.fullGameState.players ?? {};
     this.stats.joinState = localId ? players[localId]?.joinState ?? "absent" : "no id";
@@ -168,7 +172,7 @@ export class Takeover {
       packets.push(this.tick(this.acc > period));
     }
     this.frames.push({ subtick: this.acc / TICK_MS, held: sample.held, pressed: sample.pressed, released: sample.released, look: sample.look });
-    return { packets, pose: this.alive ? this.pose(t) : null };
+    return { packets, pose: this.alive ? this.pose(t, sample.held) : null };
   }
 
   private tick(more: boolean): Uint8Array {
@@ -205,9 +209,8 @@ export class Takeover {
       const input = frames.length ? frames : [{ subtick: 1, held: [], pressed: [], released: [], look: [0, 0] as [number, number] }];
       p.step(clientTick, input, this.view1.tick + this.aheadOfServer + 1);
       this.stats.predicted++;
-      const pos = p.get("position");
       this.prev = this.cur;
-      this.cur = [pos.x, pos.y, pos.z];
+      this.cur = this.snapshot();
     }
     this.localTick = this.stats.localTick = clientTick;
     return packet;
@@ -222,19 +225,34 @@ export class Takeover {
     if (alive && !this.alive) {
       p.reset(me);
       this.stats.resets++;
-      const pos = p.get("position");
-      this.prev = this.cur = [pos.x, pos.y, pos.z];
+      this.prev = this.cur = this.snapshot();
     }
     this.alive = alive;
   }
 
+  private timeScale = 1;
+
+  private snapshot(): FpPlayer {
+    const p = this.predictor!, pos = p.get("position"), num = (k: string) => Number(p.get(k)) || 0;
+    const zooming = !!p.get("zooming"), grounded = !!p.get("grounded");
+    const weapon = (this.weapons.dataById as Record<number, Record<string, unknown>>)[num("equippedWeaponId")] ?? {};
+    const spread = weaponSpread(this.timeScale, weapon, { zooming, grounded, ticksSinceLastMove: num("ticksSinceLastMove"), ticksSinceLastShot: num("ticksSinceLastShot") }, Number(p.heldSlot("tier")) || 0);
+    return {
+      spread, examining: !!p.get("isExamining"),
+      position: [pos.x, pos.y, pos.z], yaw: num("yaw"), pitch: num("pitch"),
+      crouching: !!p.get("crouching"), sprinting: !!p.get("sprinting"), grounded: !!p.get("grounded"), zooming: !!p.get("zooming"), justTeleported: !!p.get("justTeleported"),
+      ticksSinceSwitchedZoom: num("ticksSinceSwitchedZoom"), ticksSinceBounceGround: num("ticksSinceBounceGround"), lastBounceGroundStrength: num("lastBounceGroundStrength"),
+      ticksSinceLastShot: num("ticksSinceLastShot"), health: num("health"), equippedWeaponId: num("equippedWeaponId"),
+    };
+  }
+
   /** ev.io draws lerp(previous tick, last tick, accumulated / 50); the look not yet in a tick is added. */
-  private pose(t: number): PoseMessage {
-    const p = this.predictor!;
-    let yaw = p.get("yaw"), pitch = p.get("pitch");
+  private pose(t: number, held: number[]): PoseMessage {
+    const cur = this.cur!;
+    let yaw = cur.yaw, pitch = cur.pitch;
     for (const f of this.frames) { yaw += f.look[0]; pitch += f.look[1]; }
     pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitch));
-    return { type: "pose", prev: this.prev, cur: this.cur, at: t - this.acc, period: TICK_MS, yaw, pitch, crouching: !!p.get("crouching") };
+    return { type: "pose", tick: this.localTick, at: t - this.acc, period: TICK_MS, prev: this.prev ?? cur, cur, yaw, pitch, held };
   }
 
   private copyStats() {
