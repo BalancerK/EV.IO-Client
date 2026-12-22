@@ -9,6 +9,9 @@
 //   EVIO_BOT_DAMAGE (0: harmless bots), EVIO_BOT_LEVEL (1-10), EVIO_ROUND_TICKS (a short match), EVIO_GAME_MODE (from the next game)
 //   EVIO_BASELINE=1: no takeover: ev.io's own client plays the same route, and its corrections are
 //   counted from its console ("Prediction diverged ..."), for comparison
+//   EVIO_PHASES=fps (with EVIO_UNCAPPED=1): frames a second while walking and turning, ours (the render
+//   worker's) or, with EVIO_BASELINE=1, ev.io's (the page's frames; our hidden canvas does not draw).
+//   EVIO_CORES=n: the browser held to n CPU cores (a low-end PC; Chrome's CPU throttling misses workers)
 //   EVIO_BUFFER: the sim's inputBufferDepth for this lobby (its default 0 simulates a client tick on
 //   its first packet, carrying the tick's later frames to the next one; ev.io's client would see the
 //   same corrections)
@@ -205,6 +208,25 @@ try {
   const shot = async (name: string) => { if (firstLap) await page.screenshot({ path: path.join(outDir, `takeover-${baseline ? "evio-" : ""}${name}.png`) }); };
   const phases: [string, () => Promise<void>][] = [
     ["stand", () => page.waitForTimeout(2000)],
+    ["fps", async () => {
+      // the same walk and turns for both clients; readings once a second
+      // page frames: ev.io's (its requestAnimationFrame, counted alongside; while we play it sleeps)
+      await page.evaluate(() => { const w = globalThis as any; if (w.__fpsCount !== undefined) return; w.__fpsCount = 0; const f = () => { w.__fpsCount++; requestAnimationFrame(f); }; requestAnimationFrame(f); });
+      const frames = () => page.evaluate(() => { const g = globalThis as any, c = g.__evioClient.stats; return { page: g.__fpsCount as number, render: c.render as { fps: number; frameMs: number; drawCalls: number; status: string } | null }; });
+      const f0 = await frames(), t0 = Date.now(), fps: number[] = [], ms: number[] = [];
+      await page.keyboard.down("KeyW");
+      for (let i = 0; i < 8; i++) {
+        await turn(i % 2 ? -150 : 150);
+        await page.waitForTimeout(800);
+        const r = (await frames()).render;
+        if (r && i > 0) { fps.push(r.fps); ms.push(r.frameMs); }
+      }
+      await page.keyboard.up("KeyW");
+      const f1 = await frames(), s = (Date.now() - t0) / 1000;
+      const sorted = (a: number[]) => [...a].sort((x, y) => x - y), median = (a: number[]) => sorted(a)[a.length >> 1] ?? NaN;
+      console.log(`fps ${baseline ? "ev.io" : "ours"}${process.env.EVIO_CORES ? ` on ${process.env.EVIO_CORES} core(s)` : ""}: page ${((f1.page - f0.page) / s).toFixed(1)} frames/s` +
+        (baseline ? "" : `, render worker (${f1.render?.status}) ${median(fps)} fps (min ${sorted(fps)[0]}), ${median(ms).toFixed(2)} ms CPU a frame, ${f1.render?.drawCalls} draws`));
+    }],
     ["walk", () => hold(["KeyW"], 3000)],
     ["walk + turn", () => hold(["KeyW"], 3000, 400)],
     ["sprint", async () => { await page.keyboard.down("Shift"); await page.keyboard.down("KeyW"); await page.waitForTimeout(1500); await shot("sprint"); await page.waitForTimeout(1500); await page.keyboard.up("KeyW"); await page.keyboard.up("Shift"); }],
@@ -338,6 +360,14 @@ try {
     // (no mouse moves while the right button is held: Opera reads that as a mouse gesture, and its
     // down-then-right gesture closes the tab; the unexplained browser closes in 3.4b and 3.5)
   ];
+  if (process.env.EVIO_CORES) {
+    // the browser's processes (the one started with our profile, and its children) held to the first n cores
+    const mask = (1 << Number(process.env.EVIO_CORES)) - 1;
+    const ps = `$all = Get-CimInstance Win32_Process; $root = $all | Where-Object { $_.CommandLine -like '*${path.basename(profile)}*' -and $_.CommandLine -notlike '*--type=*' }; $ids = @($root.ProcessId); do { $n = $ids.Count; $ids = @($ids + @($all | Where-Object { $ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId } | ForEach-Object { $_.ProcessId })) } while ($ids.Count -gt $n); foreach ($i in $ids) { try { (Get-Process -Id $i -ErrorAction Stop).ProcessorAffinity = ${mask} } catch {} }; $ids.Count`;
+    const n = (await import("node:child_process")).execFileSync("powershell.exe", ["-NoProfile", "-Command", ps], { encoding: "utf8" }).trim();
+    console.log(`held to ${process.env.EVIO_CORES} core(s): ${n} processes`);
+    await page.waitForTimeout(2000);
+  }
   const report: Record<string, unknown>[] = [];
   const end = Date.now() + seconds * 1000;
   for (let lap = 0; Date.now() < end; lap++) {

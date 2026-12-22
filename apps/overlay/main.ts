@@ -95,6 +95,7 @@ async function start() {
       left: full ? "0" : "auto", top: full ? "0" : "auto", right: full ? "auto" : "12px", bottom: full ? "auto" : "12px",
       width: full ? "100vw" : "36vw", height: full ? "100vh" : "calc(36vw * 9 / 16)", border: full ? "none" : "1px solid rgba(255,255,255,.4)",
     });
+    render.postMessage({ type: "draw", on: mode !== "off" } satisfies RenderIn); // hidden: no drawing at all
     Object.assign(label.style, { display: mode === "off" ? "none" : "block", right: full ? "auto" : "12px", left: full ? "8px" : "auto", top: full ? "8px" : "auto", bottom: full ? "auto" : `calc(36vw * 9 / 16 + 16px)` });
   };
   layout();

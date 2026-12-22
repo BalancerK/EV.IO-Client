@@ -55,7 +55,9 @@ export interface ProbeMessage { type: "probe" }
 export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean; tags?: boolean; ragdolls?: boolean; colorShaders?: string | null; gun?: boolean }
 /** The player's ev.io view settings (first person): field of view, zoomed fields of view, gun options. */
 export interface ViewMessage { type: "view"; settings: FovSettings & { lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean; disableBulletTracers: boolean; disableBulletImpactSmoke: boolean; disableBulletSparks: boolean } }
-export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage;
+/** Drawing on or off: off while our canvas is hidden (mode "off"), so a hidden client costs no frames. */
+export interface DrawMessage { type: "draw"; on: boolean }
+export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
 export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number }; projectiles?: number; projectilesMax?: number }
 
@@ -506,7 +508,8 @@ async function warmCharacters() {
   warmDrawn?.(); warmGroup?.removeFromParent(); // a warm-up for an earlier map, still waiting
   warmGroup = group; warmFrames = 0;
   scene.add(group);
-  await new Promise<void>((r) => { warmDrawn = r; });
+  await new Promise<void>((r) => { warmDrawn = r; loop(); });
+  loop();
   group.removeFromParent();
   for (const c of made) c.dispose();
   timeline.warm = [made.length, Math.round(performance.now() - t0)];
@@ -750,6 +753,13 @@ function drawBullets(b: Bullets, now: number, timeScale: number, takingOver: boo
 }
 
 let gpuTiming = false, gpuMs: number | undefined, gpuSum = 0, gpuN = 0, resolving = false;
+// the draw loop: started by init, paused by a draw message
+let drawOn = true, looping = false, loopOn = false;
+// drawn while shown, and while a map's warm-up waits for its frames (hidden or not)
+function loop() {
+  const on = looping && (drawOn || !!warmDrawn);
+  if (on !== loopOn) { loopOn = on; renderer.setAnimationLoop(on ? render : null); }
+}
 function render() {
   renderer.info.reset(); // counts the frame's passes together (world, then the gun)
   const now = performance.now(), dt = Math.min((now - last) / 1000, 0.1);
@@ -982,7 +992,8 @@ async function init(m: InitMessage) {
   pickups = new Pickups(scene, weaponTemplate, GAME.PUBLIC_DIR, pathOf, loadPublicTexture(fetchBytes, "white_light.png").catch(() => null));
   m.world.onmessage = (e) => onWorld(e.data as WorldMessage);
   for (const w of early.splice(0)) onWorld(w);
-  renderer.setAnimationLoop(render);
+  looping = true;
+  loop();
   mark("loop");
 }
 
@@ -998,6 +1009,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
   const m = e.data;
   if (m.type === "init") init(m).catch((err) => post({ type: "error", message: String(err?.stack ?? err) }));
   else if (m.type === "resize") resize(m.width, m.height, m.dpr);
+  else if (m.type === "draw") { drawOn = m.on; loop(); }
   else if (m.type === "perf") {
     if (m.shadows !== undefined) for (const o of mapObjects) if ((o as THREE.DirectionalLight).isDirectionalLight && (o as any).userData.castsShadow !== false) {
       const l = o as THREE.DirectionalLight;
