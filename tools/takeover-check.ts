@@ -20,6 +20,7 @@
 // comes through https://ev.io/__evio_client/, answered inside the browser (no local network).
 import fs from "node:fs";
 import path from "node:path";
+import { pullRecorder, RECORDER_PATCH, recorderScript } from "./recorder.ts";
 import { HARMLESS_BOTS, type FilePatch, joinCustomLobby, launchWithExtension, makeHarnessExtension, openCustomLobby, root } from "./harness.ts";
 
 const map = process.env.EVIO_MAP || "Winter-Evasion";
@@ -39,7 +40,9 @@ const BOT_DEBUG: FilePatch[] = process.env.EVIO_DEBUG_SIM ? [
   { file: "sim/bundle.js", from: "      if (fire) held.push(5);\n      return [dtSeconds, [held, pressed, [], lookDelta]];", to: "      if (fire) held.push(5);\n      if (fire) { const d = (globalThis.__botDebug ??= { fire: 0, hits: 0, targets: {} }); d.fire++; d.targets[ai3.targetId] = (d.targets[ai3.targetId] || 0) + 1; }\n      return [dtSeconds, [held, pressed, [], lookDelta]];" },
   { file: "sim/bundle.js", from: "    if (!victim || victim.deathStateTimer > 0 || victim.healthPoints <= 0) return;\n    const baseDmg = WEAPON_DMG[shooter.equippedWeaponId];", to: "    if (!victim || victim.deathStateTimer > 0 || victim.healthPoints <= 0) return;\n    const baseDmg = WEAPON_DMG[shooter.equippedWeaponId];\n    { const d = (globalThis.__botDebug ??= { fire: 0, hits: 0, targets: {} }); if (sessions.get(shooter._ownerSid)?.isBot) d.hits++; }" },
 ] : [];
-const ext = makeHarnessExtension("harness-ext-takeover", [], [...(Number(process.env.EVIO_BOT_DAMAGE) > 0 ? [] : [HARMLESS_BOTS]), ...BOT_DEBUG]);
+// EVIO_RECORDER=heavy|light: the official session's recorder in ev.io's page (its cost: run with EVIO_BASELINE=1, EVIO_PHASES=fps)
+const recorder = process.env.EVIO_RECORDER as "heavy" | "light" | undefined;
+const ext = makeHarnessExtension("harness-ext-takeover", recorder ? [RECORDER_PATCH] : [], [...(Number(process.env.EVIO_BOT_DAMAGE) > 0 ? [] : [HARMLESS_BOTS]), ...BOT_DEBUG]);
 const simFiles = new Set(["three.core.min.js", "three.module.min.js", "physics_extracted.js"]);
 const { ctx, profile } = await launchWithExtension(ext, false);
 await ctx.route(codeBase + "**", (route) => {
@@ -57,6 +60,7 @@ let exitCode = 0;
 try {
   // EVIO_START_MODE: the game mode from the first join (EVIO_GAME_MODE changes it only from the next game,
   // which ev.io's client does not read: it takes the mode at join)
+  if (recorder) await ctx.addInitScript({ content: recorderScript(recorder === "heavy") });
   const { page, worker } = await openCustomLobby(ctx, "evio-client-takeover", map, initScript, process.env.EVIO_START_MODE ? { gameMode: process.env.EVIO_START_MODE } : {});
   page.on("console", (m) => { if (/evio-client|error/i.test(m.text())) console.error("[page]", m.text().slice(0, 300)); });
   page.on("pageerror", (e) => console.error("[page error]", String(e.stack ?? e).slice(0, 600)));
@@ -213,7 +217,8 @@ try {
     ["fps", async () => {
       // the same walk and turns for both clients; readings once a second
       // page frames: ev.io's (its requestAnimationFrame, counted alongside; while we play it sleeps)
-      await page.evaluate(() => { const w = globalThis as any; if (w.__fpsCount !== undefined) return; w.__fpsCount = 0; const f = () => { w.__fpsCount++; requestAnimationFrame(f); }; requestAnimationFrame(f); });
+      await page.evaluate(() => { const w = globalThis as any; if (w.__fpsCount !== undefined) return; w.__fpsCount = 0; w.__fpsLong = [0, 0, 0]; let t = 0; const f = (now: number) => { w.__fpsCount++; const d = t ? now - t : 0; t = now; if (d > 25) w.__fpsLong[0]++; if (d > 50) w.__fpsLong[1]++; if (d > w.__fpsLong[2]) w.__fpsLong[2] = d; requestAnimationFrame(f); }; requestAnimationFrame(f); });
+      await page.evaluate(() => { (globalThis as any).__fpsLong = [0, 0, 0]; });
       const frames = () => page.evaluate(() => { const g = globalThis as any, c = g.__evioClient.stats; return { page: g.__fpsCount as number, render: c.render as { fps: number; frameMs: number; drawCalls: number; status: string } | null }; });
       // EVIO_PERF_SET='{"shadows":false}': a part of our drawing switched off for the measurement
       if (process.env.EVIO_PERF_SET && !baseline) { await page.evaluate((m) => (globalThis as any).__evioClient.perf(m), JSON.parse(process.env.EVIO_PERF_SET)); await page.waitForTimeout(500); }
@@ -235,7 +240,7 @@ try {
       }
       const sorted = (a: number[]) => [...a].sort((x, y) => x - y), median = (a: number[]) => sorted(a)[a.length >> 1] ?? NaN;
       console.log(`fps ${baseline ? "ev.io" : "ours"}${process.env.EVIO_CORES ? ` on ${process.env.EVIO_CORES} core(s)` : ""}: page ${((f1.page - f0.page) / s).toFixed(1)} frames/s` +
-        (baseline ? "" : `, render worker (${f1.render?.status}) ${median(fps)} fps (min ${sorted(fps)[0]}), ${median(ms).toFixed(2)} ms CPU a frame, ${f1.render?.drawCalls} draws`));
+        (baseline ? `, frames over 25 ms ${(await page.evaluate(() => (globalThis as any).__fpsLong))[0]}, over 50 ms ${(await page.evaluate(() => (globalThis as any).__fpsLong))[1]}, longest ${Math.round((await page.evaluate(() => (globalThis as any).__fpsLong))[2])} ms${recorder ? ` (recorder ${recorder}, ${pulled} packets pulled)` : ""}` : `, render worker (${f1.render?.status}) ${median(fps)} fps (min ${sorted(fps)[0]}), ${median(ms).toFixed(2)} ms CPU a frame, ${f1.render?.drawCalls} draws`));
     }],
     ["walk", () => hold(["KeyW"], 3000)],
     ["walk + turn", () => hold(["KeyW"], 3000, 400)],
@@ -458,6 +463,9 @@ try {
     for (const line of out.trim().split(/\r?\n/)) { const [k, v] = line.split("="); if (k) by[k] = (by[k] ?? 0) + Number(v); }
     return by;
   };
+  // the recorder's pulls, as the session tool makes them (heavy: every 2 s, light: every 10 s)
+  let pulled = 0;
+  if (recorder) setInterval(() => { pullRecorder(page).then((o) => { pulled += o.length; }).catch(() => {}); }, recorder === "heavy" ? 2000 : 10000);
   const report: Record<string, unknown>[] = [];
   const end = Date.now() + seconds * 1000;
   for (let lap = 0; Date.now() < end; lap++) {
