@@ -38,7 +38,8 @@ async function start(m: Start) {
     if (roster) send({ type: "roster", roster });
     const spawns = packer.spawns(g);
     if (spawns) send(spawns);
-    send({ type: "tick", tick: buffer[0], buffer, sync: 0 }, [buffer.buffer]);
+    const bullets = packer.bullets(g);
+    send({ type: "tick", tick: buffer[0], buffer, sync: 0, ...(bullets.length ? { bullets } : {}) }, [buffer.buffer]);
     if (i % 100 === 0) (self as unknown as Worker).postMessage({ type: "replay", packet: i, of: fixture.bodies.length, scansStopped: stopped });
   };
   const loop = () => {

@@ -20,6 +20,8 @@ import { heldWeaponModel, type WeaponTable } from "../../world/src/weapons.ts";
 import { ViewClock } from "../../world/src/view-clock.ts";
 import { PlayerEffects, loadPublicTexture, type EffectPlayer } from "./player-effects.ts";
 import { Pickups } from "./pickups.ts";
+import { Bullets } from "./bullets.ts";
+import type { NewBullet } from "../../world/src/snapshot.ts";
 import { fieldOfView, placeEye, ViewModel, zoomLevel, type FovSettings, type FpFrame } from "./first-person.ts";
 import { WEAPON_SKIN_FIELDS } from "../../world/src/weapons.ts";
 import { crosshairState, sameCrosshair, type CrosshairMessage } from "../../client/src/crosshair.ts";
@@ -43,7 +45,7 @@ export interface ProbeMessage { type: "probe" }
 /** colorShaders (checks): an "allColorShaders" value for every player; null: back to their own. */
 export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean; tags?: boolean; ragdolls?: boolean; colorShaders?: string | null; gun?: boolean }
 /** The player's ev.io view settings (first person): field of view, zoomed fields of view, gun options. */
-export interface ViewMessage { type: "view"; settings: FovSettings & { lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean } }
+export interface ViewMessage { type: "view"; settings: FovSettings & { lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean; disableBulletTracers: boolean; disableBulletImpactSmoke: boolean; disableBulletSparks: boolean } }
 export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
 export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number } }
@@ -185,7 +187,12 @@ let fixedPose: CameraPose | null = null;
 let livePose: PoseMessage | null = null, livePoseAt = 0;
 // first person (M3 step 3.3): the gun in hand, the eye's crouch easing, the player's view settings
 const viewModel = new ViewModel();
-let viewSettings: ViewMessage["settings"] = { fov: GAME.DEFAULT_FOV, horizontalFOV: false, zooms: {}, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false };
+let viewSettings: ViewMessage["settings"] = { fov: GAME.DEFAULT_FOV, horizontalFOV: false, zooms: {}, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false, disableBulletTracers: false, disableBulletImpactSmoke: false, disableBulletSparks: false };
+// bullets: the server's, queued until the view reaches their state; ours (the takeover) this frame
+let bullets: Bullets | null = null;
+const pendingBullets: { tick: number; list: NewBullet[] }[] = [];
+const ownShots: number[] = [];
+const bulletFrom = new THREE.Vector3();
 let lastShots = -1;
 let crouchTick = -1e9, poseTick = -1;
 let armsAsked = false;
@@ -448,6 +455,7 @@ function ensureCharacter(slot: number, id: string, zombie: boolean) {
 function onWorld(m: WorldMessage) {
   if (m.type === "local") localId = m.id;
   if (m.type === "pose") { livePose = m; livePoseAt = performance.timeOrigin + performance.now(); return; }
+  if (m.type === "shots") { ownShots.push(...m.rays); return; }
   else if (m.type === "profiles") profiles = m.profiles;
   else if (m.type === "weapons") { weapons = m.weapons; pickups?.refresh(weapons); }
   else if (m.type === "spawns") pickups?.setSpawns(m.spawns, m.gameModeId, weapons);
@@ -459,7 +467,7 @@ function onWorld(m: WorldMessage) {
     for (const id of tagged) if (!roster.some((r) => r.id === id)) tagged.delete(id);
     const slots = new Set(roster.map((r) => r.slot));
     for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); held.delete(c); slotOf.delete(c); effects?.dropFeet(c); flashes?.drop(c); dropDeath(c); characters.delete(slot); characterSkin.delete(slot); }
-  } else if (m.type === "tick") clock.push(m.buffer, m.sync);
+  } else if (m.type === "tick") { clock.push(m.buffer, m.sync); if (m.bullets) { pendingBullets.push({ tick: m.tick, list: m.bullets }); if (pendingBullets.length > 40) pendingBullets.shift(); } }
 }
 
 const frame: PlayerFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, vx: 0, vz: 0, scale: 1, crouching: false, grounded: true, sprinting: false, ticksSinceLastShot: 99, bounceStrength: 0, zombie: false };
@@ -502,6 +510,41 @@ function poseInterval(c: CharacterInstance, scale: number): number {
   const d = bodySphere.center.distanceTo(camera.position);
   return d < POSE_NEAR ? 0 : d < POSE_MID ? 1 / 60 : 1 / 30;
 }
+/**
+ * ev.io's BulletRenderer.renderFrame: the server's new bullets once the view has their state (not our
+ * own while we play: ours come from our shots, as ev.io's own come from its predicted ones), drawn
+ * from the shooter's gun; then our shots this frame from the first-person gun; then every bullet moves.
+ */
+function drawBullets(b: Bullets, now: number, timeScale: number, takingOver: boolean, followedId: string | undefined) {
+  b.raycast = collision ? (o, d, max) => collision!.raycast(o, d, max) : null;
+  b.settings = { tracers: !viewSettings.disableBulletTracers, smoke: !viewSettings.disableBulletImpactSmoke, sparks: !viewSettings.disableBulletSparks };
+  const shown = cur ? cur[0] : -Infinity;
+  while (pendingBullets.length && pendingBullets[0].tick <= shown) {
+    for (const nb of pendingBullets.shift()!.list) {
+      if (takingOver && nb.owner === localId) continue;
+      const r = rosterById.get(nb.owner);
+      if (!r || !cur) continue;
+      const o = HEADER + r.slot * PLAYER_STRIDE;
+      const look = weapons[cur[o + P.EQUIPPED_WEAPON]]?.bullet;
+      if (!look) continue;
+      const c = characters.get(r.slot);
+      const gun = c?.object.visible ? held.get(c)?.object?.getObjectByName("BIND_BULLET") : undefined;
+      const eye = { x: nb.origin[0], y: nb.origin[1], z: nb.origin[2] }, dir = { x: nb.direction[0], y: nb.direction[1], z: nb.direction[2] };
+      const from = gun ? gun.getWorldPosition(bulletFrom) : mode === "first" && nb.owner === followedId && gunShown ? viewModel.muzzle(bulletFrom) : null;
+      b.fire(look, eye, dir, from, now, timeScale);
+    }
+  }
+  if (ownShots.length) {
+    const look = livePose ? weapons[livePose.cur.equippedWeaponId]?.bullet : undefined;
+    const from = takingOver && gunShown ? viewModel.muzzle(bulletFrom) : null;
+    if (look) for (let i = 0; i + 5 < ownShots.length; i += 6)
+      b.fire(look, { x: ownShots[i], y: ownShots[i + 1], z: ownShots[i + 2] }, { x: ownShots[i + 3], y: ownShots[i + 4], z: ownShots[i + 5] }, from, now, timeScale);
+    ownShots.length = 0;
+  }
+  b.group.visible = effectsOn; // world effects: not hidden with the players
+  b.render(now, camera.position, timeScale);
+}
+
 let gpuTiming = false, gpuMs: number | undefined, gpuSum = 0, gpuN = 0, resolving = false;
 function render() {
   renderer.info.reset(); // counts the frame's passes together (world, then the gun)
@@ -514,6 +557,7 @@ function render() {
   const newTick = clock.ticks !== effectsTick;
   effectsTick = clock.ticks;
   const timeScale = cur ? cur[1] || 1 : 1;
+  let takingOver = false;
   const f = localNow; // ev.io's localTickExact: keeps counting when no packet comes (ViewClock)
   const local = followLocal && localId !== null ? roster.find((r) => r.id === localId) : undefined;
   const followed = local ?? (roster.length ? roster[((followIndex % roster.length) + roster.length) % roster.length] : undefined);
@@ -576,6 +620,7 @@ function render() {
     camera.quaternion.set(...fixedPose.quaternion);
     if (camera.fov !== fixedPose.fov) { camera.fov = fixedPose.fov; camera.updateProjectionMatrix(); }
   } else if (mode === "first" && livePose && followed === local && performance.timeOrigin + performance.now() - livePoseAt < 250) {
+    takingOver = true;
     // our own prediction, drawn one tick behind as ev.io draws it: lerp(previous tick, last tick)
     const lp = livePose, lerp = Math.min(1, Math.max(0, (performance.timeOrigin + performance.now() - lp.at) / lp.period));
     const newTick = lp.tick !== poseTick;
@@ -617,6 +662,7 @@ function render() {
     camera.position.set(eye.x, eye.y + GAME.PLAYER_HEIGHT_CAMERA + GAME.THIRD_PERSON_CAM_OFFSET_Y, eye.z).add(back);
   }
   if (sky) sky.position.copy(camera.position);
+  if (bullets) drawBullets(bullets, localNow, timeScale, takingOver, followed?.id);
   drawTags();
 
   const forced = warmGroup ? forceBatches() : null;
@@ -693,6 +739,7 @@ async function init(m: InitMessage) {
   renderer.info.autoReset = false;
   resize(m.width, m.height, m.dpr);
   effects = new PlayerEffects(scene, fetchBytes);
+  bullets = new Bullets(scene, fetchBytes);
   loadPublicTexture(fetchBytes, "muzzleflash.png").then((t) => viewModel.setFlashTexture(t)).catch(() => { /* no flash */ });
   tags = new NameTags(scene);
   flashes = new MuzzleFlashes(scene, Promise.all([loadPublicTexture(fetchBytes, "enemy_muzzle_flash.png"), loadPublicTexture(fetchBytes, "enemy_muzzle_flash_side.png")]).catch(() => null));

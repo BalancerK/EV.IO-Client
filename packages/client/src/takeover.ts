@@ -77,7 +77,7 @@ type View = { tick?: number; tickVer?: number; fullGameState: Record<string, any
 interface QueuedState { tick: number; tickVer: number; sync: number; echo: number; players: Record<string, any>; damage: Record<string, any> }
 const CAMERA_HEIGHT = 1.8, CAMERA_HEIGHT_DUCKED = 1, HIT_WAIT_TICKS = 30;
 /** One frame's output: input packets, our shots' rays for the server (custom lobbies), the camera pose. */
-export interface TakeoverFrame { packets: Uint8Array[]; rays: string[]; impacts: number[]; pose: PoseMessage | null }
+export interface TakeoverFrame { packets: Uint8Array[]; rays: string[]; bullets: number[]; pose: PoseMessage | null }
 
 export class Takeover {
   active = false;
@@ -217,7 +217,7 @@ export class Takeover {
     this.prevTime = t;
     if (this.acc > 1000) this.acc = TICK_MS * 2; // a stall (tab in the background): do not replay seconds
     const period = TICK_MS + this.serverSync * SYNC_ADJUST;
-    const packets: Uint8Array[] = [], rays: string[] = [], impacts: number[] = [];
+    const packets: Uint8Array[] = [], rays: string[] = [], bullets: number[] = [];
     while (this.acc > period) {
       this.acc -= period;
       packets.push(this.tick(this.acc > period));
@@ -233,11 +233,11 @@ export class Takeover {
     // ev.io's LocalWeaponHandler.onFrame: the pulse fires if the predicted player can
     if (this.alive && pressed.includes(18)) {
       const p = this.predictor!, code = p.canFire(this.noShooting);
-      if (code === 0) { this.firedThisTick = true; this.stats.shots++; this.shoot(rays, impacts); }
+      if (code === 0) { this.firedThisTick = true; this.stats.shots++; this.shoot(rays, bullets); }
       else if (code === 4) this.fireWait = Number(p.get("switchWeaponCountdown")) / this.ticksPerSec;
       else if (code === 5) this.fireWait = Number(p.get("weaponReloadingCooldownCountdown")) / this.ticksPerSec;
     }
-    return { packets, rays, impacts, pose: this.alive ? this.pose(t, held) : null };
+    return { packets, rays, bullets, pose: this.alive ? this.pose(t, held) : null };
   }
 
   /**
@@ -245,7 +245,7 @@ export class Takeover {
    * two predicted ticks, looking where the camera looks now (pitch with this subtick's recoil), and
    * getLocalDamageEvents: each ray tested against the players between the last two server states.
    */
-  private shoot(rays: string[], impacts: number[]) {
+  private shoot(rays: string[], bullets: number[]) {
     const p = this.predictor!, cur = this.cur, prev = this.prev ?? cur;
     if (!cur || !prev || !this.localId) return;
     const c = this.acc / TICK_MS;
@@ -259,8 +259,8 @@ export class Takeover {
     if (!weapon) return;
     for (const r of shotRays(weapon, this.localId, this.view1.tick, origin, yaw, pitch, cur.spread, cur.zooming)) {
       rays.push(shotMessage(r));
-      const { hit, wall } = p.shoot(r.origin, r.direction, c, !!weapon.melee);
-      if (wall) impacts.push(wall.x, wall.y, wall.z, wall.nx, wall.ny, wall.nz);
+      bullets.push(r.origin.x, r.origin.y, r.origin.z, r.direction.x, r.direction.y, r.direction.z);
+      const hit = p.shoot(r.origin, r.direction, c, !!weapon.melee);
       const victim = hit ? this.players[hit.victimSid] : undefined, me = this.players[this.localId];
       // ev.io: no damage to the dead, a teammate or a player still invincible
       if (!hit || !victim || !(victim.health > 0) || (me?.team && me.team === victim.team) || victim.invincibleCountdown > 0) continue;

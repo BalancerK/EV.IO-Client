@@ -35,6 +35,20 @@ test("line of sight", () => {
   assert.equal(world.visible({ x: 0, y: 1, z: 0 }, { x: 0, y: -1, z: 0 }), false, "through the floor");
 });
 
+test("raycast: the first triangle, its normal facing the shooter; none past maxDist", () => {
+  const r = world.raycast({ x: 0, y: 1, z: 0 }, { x: 2, y: 0, z: 0 }, 200)!;
+  assert.ok(Math.abs(r.distance - 2) < 1e-6 && Math.abs(r.x - 2) < 1e-6, JSON.stringify(r));
+  assert.deepEqual([r.nx, r.ny, r.nz].map((v) => Math.round(v) + 0), [-1, 0, 0]);
+  const down = world.raycast({ x: 0, y: 1, z: 0 }, { x: 0.6, y: -0.8, z: 0 }, 200)!;
+  assert.ok(Math.abs(down.y) < 1e-6 && Math.abs(down.distance - 1.25) < 1e-6 && down.ny > 0.99, JSON.stringify(down));
+  // from behind the wall, looking back: hits its other side, normal towards +x
+  assert.ok(world.raycast({ x: 5, y: 1, z: 0 }, { x: -1, y: 0, z: 0 }, 200)!.nx > 0.99);
+  assert.equal(world.raycast({ x: 0, y: 1, z: 0 }, { x: 2, y: 0, z: 0 }, 1.5), null);
+  // a long ray far from anything at first: found in a later piece
+  assert.ok(Math.abs(world.raycast({ x: -40, y: 1, z: 0 }, { x: 1, y: 0, z: 0 }, 200)!.distance - 42) < 1e-4);
+  assert.equal(world.raycast({ x: 0, y: 1, z: 0 }, { x: 0, y: 1, z: 0 }, 200), null, "the sky");
+});
+
 test("collision triangles of a real map", async () => {
   let bytes: Uint8Array;
   try { bytes = new Uint8Array(readFileSync("work/assets/_sites_default_files_maps_XmasEvasion22.evmap")); } catch { return; } // ev.io file, not in the repo

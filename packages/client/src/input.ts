@@ -50,10 +50,10 @@ export function readInputConfig(stored: string | null): InputConfig {
  * or horizontal when horizontalFOV is set), the zoomed field of view per weapon class (a weapon names
  * its setting in customZoomSetting), low-detail weapons, and hiding the gun while aiming.
  */
-export interface ViewSettings { fov: number; horizontalFOV: boolean; zooms: Record<string, number>; lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean }
+export interface ViewSettings { fov: number; horizontalFOV: boolean; zooms: Record<string, number>; lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean; disableBulletTracers: boolean; disableBulletImpactSmoke: boolean; disableBulletSparks: boolean }
 const DEFAULT_ZOOMS = { zoomDEagle: 30, zoomSMG: 30, zoomAr: 30, zoomHandgun: 30, zoomLaser: 30, zoomShotgun: 30, zoomSniper: 40, zoomBR: 30 };
 export function readViewSettings(stored: string | null): ViewSettings {
-  const v: ViewSettings = { fov: 90, horizontalFOV: false, zooms: { ...DEFAULT_ZOOMS }, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false };
+  const v: ViewSettings = { fov: 90, horizontalFOV: false, zooms: { ...DEFAULT_ZOOMS }, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false, disableBulletTracers: false, disableBulletImpactSmoke: false, disableBulletSparks: false };
   if (!stored) return v;
   try {
     const s = JSON.parse(stored) ?? {};
@@ -64,6 +64,9 @@ export function readViewSettings(stored: string | null): ViewSettings {
     v.disableMuzzleFlash = !!s.disableMuzzleFlash;
     v.disableBulletShells = !!s.disableBulletShells;
     v.disableGunSmoke = !!s.disableGunSmoke;
+    v.disableBulletTracers = !!s.disableBulletTracers;
+    v.disableBulletImpactSmoke = !!s.disableBulletImpactSmoke;
+    v.disableBulletSparks = !!s.disableBulletSparks;
     for (const [k, n] of Object.entries(s)) if (/^zoom[A-Z]/.test(k) && Number.isFinite(n)) v.zooms[k] = n as number;
   } catch { /* corrupted: defaults */ }
   return v;

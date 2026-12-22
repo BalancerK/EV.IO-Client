@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { firstPersonData, heldWeaponModel, parseWeaponList, pickupLook, weaponListOf, type SpawnState } from "../src/weapons.ts";
+import { bulletLook, firstPersonData, heldWeaponModel, parseWeaponList, pickupLook, weaponListOf, type SpawnState } from "../src/weapons.ts";
 
 // shape of ev.io's weapon list (JSON:API), cut down to the fields read
 const doc = {
@@ -43,4 +43,11 @@ test("pickups: weapon LOD with tier glow, ammo box in no-gun modes, items, empty
   assert.deepEqual(pickupLook(spawn({ itemId: 0 }), weapons, "deathmatch", "/pub/"), { model: "/pub/data/HealthBoost.evobj", lift: 0.545, scale: 1, glow: null });
   assert.equal(pickupLook(spawn({}), weapons, "deathmatch", "/pub/"), null);
   assert.equal(pickupLook(spawn({ weaponId: 99 }), weapons, "deathmatch", "/pub/"), null);
+});
+
+test("bullet look: hitscan weapons with a pseudo speed; ev.io's colour quirk", () => {
+  assert.deepEqual(bulletLook({ pseudoProjectileSpeed: "16", projectileSpeed: "0" }), { speed: 16, color: 0xf8f4d4, alpha: 0.4, laser: false });
+  assert.deepEqual(bulletLook({ pseudoProjectileSpeed: "27.0", projectileSpeed: "0", rayColor: "bff100", rayAlpha: "0.5", isLaser: "true" }), { speed: 27, color: 0xffffff, alpha: 0.5, laser: true });
+  assert.equal(bulletLook({ projectileSpeed: "1.4" }), undefined);
+  assert.equal(bulletLook({ pseudoProjectileSpeed: "5", projectileSpeed: "1" }), undefined);
 });

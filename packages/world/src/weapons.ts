@@ -36,7 +36,24 @@ export function firstPersonData(data: Record<string, unknown>): FirstPersonData 
 }
 
 /** aoe: an area weapon (ev.io: data.aoe defined); shockDeath: kills with the electric death. */
-export interface WeaponModels { model: string; lod: string; invisible: boolean; melee: boolean; primary: boolean; aoe?: boolean; shockDeath?: boolean; fp?: FirstPersonData }
+export interface WeaponModels { model: string; lod: string; invisible: boolean; melee: boolean; primary: boolean; aoe?: boolean; shockDeath?: boolean; fp?: FirstPersonData; bullet?: BulletLook }
+/**
+ * How a hitscan weapon's bullets are drawn (ev.io's BulletRenderer): weapons with a
+ * pseudoProjectileSpeed only. speed: metres per tick at time scale 1; color: the tracer's (ev.io
+ * passes rayColor to three as is, so a bare "bff100" is not a colour and stays white); alpha: the
+ * tracer's starting opacity.
+ */
+export interface BulletLook { speed: number; color: number; alpha: number; laser: boolean }
+export function bulletLook(data: Record<string, unknown>): BulletLook | undefined {
+  const speed = Number(data.pseudoProjectileSpeed);
+  if (data.pseudoProjectileSpeed === undefined || !Number.isFinite(speed) || speed <= 0) return undefined;
+  if (data.projectileSpeed !== undefined && Number(data.projectileSpeed) !== 0) return undefined; // a projectile: drawn as an entity
+  const c = data.rayColor;
+  const color = typeof c === "number" ? c : typeof c === "string" && /^\d+$/.test(c) ? Number(c) : typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? parseInt(c.slice(1), 16) : c === undefined ? 0xf8f4d4 : 0xffffff;
+  const alpha = data.rayAlpha !== undefined && Number.isFinite(Number(data.rayAlpha)) ? Number(data.rayAlpha) : 0.4;
+  const flag = (v: unknown) => v === true || v === "true" || v === 1 || v === "1";
+  return { speed, color, alpha, laser: flag(data.isLaser) };
+}
 export type WeaponTable = Record<number, WeaponModels>;
 
 /** ev.io's cmsBaseURL; model paths in the list are relative to it. */
@@ -73,6 +90,8 @@ export function parseWeaponList(doc: any): WeaponTable {
     try { data = JSON.parse(w.attributes.field_weapon_data ?? "{}"); } catch { /* keep defaults */ }
     const flag = (v: unknown) => v === true || v === "true" || v === 1 || v === "1";
     out[id] = { model: CMS_BASE + model, lod: CMS_BASE + (file(w.relationships?.field_lod) ?? model), invisible: flag(data.invisible), melee: flag(data.melee), primary: flag(data.primaryWeapon), aoe: data.aoe !== undefined, shockDeath: flag(data.shockDeath), fp: firstPersonData(data) };
+    const bullet = bulletLook(data);
+    if (bullet) out[id].bullet = bullet;
   }
   return out;
 }

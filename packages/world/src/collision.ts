@@ -114,7 +114,37 @@ export class CollisionWorld {
     for (const t of list) if (segmentHitsTriangle(T, t * 9, a.x, a.y, a.z, dx, dy, dz)) return false;
     return true;
   }
+
+  /**
+   * The first triangle along a ray (ev.io: collision.raycast, for where a bullet stops): the distance,
+   * the point and the triangle's normal turned towards the ray's origin, or null within maxDist.
+   * Walked in pieces of RAY_PIECE m, so a long ray only gathers the cells near the first hit.
+   */
+  raycast(o: { x: number; y: number; z: number }, dir: { x: number; y: number; z: number }, maxDist: number): { distance: number; x: number; y: number; z: number; nx: number; ny: number; nz: number } | null {
+    const l = Math.hypot(dir.x, dir.y, dir.z) || 1, ux = dir.x / l, uy = dir.y / l, uz = dir.z / l;
+    const T = this.tris;
+    for (let from = 0; from < maxDist; from += RAY_PIECE) {
+      const to = Math.min(maxDist, from + RAY_PIECE);
+      const ax = o.x + ux * from, az = o.z + uz * from, bx = o.x + ux * to, bz = o.z + uz * to;
+      const list = this.gather(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz));
+      let best = Infinity, bestT = -1;
+      // whole-ray parameter (segment o to o + u * maxDist), so pieces agree on distances
+      for (const t of list) {
+        const s = segmentTriangleT(T, t * 9, o.x, o.y, o.z, ux * maxDist, uy * maxDist, uz * maxDist);
+        if (s < best) { best = s; bestT = t; }
+      }
+      const d = best * maxDist;
+      if (bestT >= 0 && d <= to + 1e-6) {
+        let nx = this.normals[bestT * 3], ny = this.normals[bestT * 3 + 1], nz = this.normals[bestT * 3 + 2];
+        if (nx * ux + ny * uy + nz * uz > 0) { nx = -nx; ny = -ny; nz = -nz; }
+        return { distance: d, x: o.x + ux * d, y: o.y + uy * d, z: o.z + uz * d, nx, ny, nz };
+      }
+    }
+    return null;
+  }
 }
+
+const RAY_PIECE = 16;
 
 const key = (x: number, z: number) => (x + 32768) * 65536 + (z + 32768);
 const cp = new Float64Array(3);
@@ -158,19 +188,25 @@ function closestOnTriangle(T: Float32Array, o: number, px: number, py: number, p
 
 /** Möller–Trumbore, both sides, for 0 < t < 1. */
 function segmentHitsTriangle(T: Float32Array, o: number, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number): boolean {
+  const t = segmentTriangleT(T, o, ox, oy, oz, dx, dy, dz);
+  return t > 1e-4 && t < 1 - 1e-4;
+}
+
+/** Where the segment o + t·d (0 < t < 1) crosses the triangle (either side), or Infinity. */
+function segmentTriangleT(T: Float32Array, o: number, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number): number {
   const e1x = T[o + 3] - T[o], e1y = T[o + 4] - T[o + 1], e1z = T[o + 5] - T[o + 2];
   const e2x = T[o + 6] - T[o], e2y = T[o + 7] - T[o + 1], e2z = T[o + 8] - T[o + 2];
   const px = dy * e2z - dz * e2y, py = dz * e2x - dx * e2z, pz = dx * e2y - dy * e2x;
   const det = e1x * px + e1y * py + e1z * pz;
-  if (Math.abs(det) < 1e-9) return false;
+  if (Math.abs(det) < 1e-9) return Infinity;
   const inv = 1 / det, sx = ox - T[o], sy = oy - T[o + 1], sz = oz - T[o + 2];
   const u = (sx * px + sy * py + sz * pz) * inv;
-  if (u < 0 || u > 1) return false;
+  if (u < 0 || u > 1) return Infinity;
   const qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x;
   const v = (dx * qx + dy * qy + dz * qz) * inv;
-  if (v < 0 || u + v > 1) return false;
+  if (v < 0 || u + v > 1) return Infinity;
   const t = (e2x * qx + e2y * qy + e2z * qz) * inv;
-  return t > 1e-4 && t < 1 - 1e-4;
+  return t > 0 && t < 1 ? t : Infinity;
 }
 
 /**

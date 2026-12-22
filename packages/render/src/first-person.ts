@@ -149,6 +149,13 @@ export class ViewModel {
     this.scene.add(this.flash);
   }
 
+  /** Where our bullets start: the gun's BIND_BULLET in the world (ev.io's getWeaponWorldPos), after frame(). */
+  muzzle(out: THREE.Vector3): THREE.Vector3 | null {
+    if (!this.group.visible || !this.bullet) return null;
+    this.group.updateMatrixWorld(true);
+    return this.bullet.getWorldPosition(out);
+  }
+
   /** ev.io's muzzleflash.png (loaded from ev.io at runtime). */
   setFlashTexture(t: THREE.Texture) { (this.flash.material as THREE.SpriteMaterial).map = t; this.flash.material.needsUpdate = true; }
 

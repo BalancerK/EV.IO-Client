@@ -31,7 +31,14 @@ export const RF = { TEAMS: 1, HIDE_HEALTH_BARS: 2, HIDE_ENEMY_NON_BOSS_BARS: 4 }
 export interface RosterEntry { slot: number; id: string; name: string; team: number; isBot: boolean; renamed: boolean }
 
 /** One server state. sync: the packet's clock channel ([sync, echoTick, body]); 0 when unknown. */
-export interface TickMessage { type: "tick"; tick: number; buffer: Float32Array; sync: number }
+export interface TickMessage { type: "tick"; tick: number; buffer: Float32Array; sync: number; bullets?: NewBullet[] }
+/**
+ * A bullet the server announced in this state (events.newBullets), first seen now: its owner and
+ * ray (the shooter's eye and aim). Drawn when the view reaches the state (ev.io: on the new tick).
+ */
+export interface NewBullet { owner: string; origin: [number, number, number]; direction: [number, number, number]; index: number }
+/** Our own shot's rays this frame (the takeover): eye x, y, z, direction x, y, z per ray. */
+export interface ShotsMessage { type: "shots"; rays: number[] }
 export interface RosterMessage { type: "roster"; roster: RosterEntry[] }
 export interface MapMessage { type: "map"; url: string; name: string }
 /** The id of the player this client plays (the game socket's "ID" message). */
@@ -65,7 +72,7 @@ export interface FpPlayer {
  * actions held in the latest frame; shots: our shots so far (a new one: the gun fires this frame).
  */
 export interface PoseMessage { type: "pose"; tick: number; at: number; period: number; prev: FpPlayer; cur: FpPlayer; yaw: number; pitch: number; held: number[]; shots: number }
-export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | WeaponsMessage | SpawnsMessage | PoseMessage;
+export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | WeaponsMessage | SpawnsMessage | PoseMessage | ShotsMessage;
 
 /** Packs ev.io's fullGameState.players into a snapshot. Slots are kept per id across calls. */
 export class SnapshotPacker {
@@ -73,6 +80,21 @@ export class SnapshotPacker {
   private free: number[] = [];
   private rosterKey = "";
   private spawnsKey = "";
+  private readonly seenBullets = new Set<string>();
+
+  /** The state's bullets not seen in an earlier one (a bullet event stays a few states). */
+  bullets(state: Record<string, any>): NewBullet[] {
+    const out: NewBullet[] = [];
+    const all = state.events?.newBullets ?? {};
+    for (const [key, b] of Object.entries<any>(all)) {
+      if (this.seenBullets.has(key) || !b?.origin || !b?.direction) continue;
+      this.seenBullets.add(key);
+      out.push({ owner: String(b.ownerId), origin: [b.origin.x, b.origin.y, b.origin.z], direction: [b.direction.x, b.direction.y, b.direction.z], index: Number(b.multiProjectileIndex) || 0 });
+    }
+    // forget keys the state dropped (ids are not reused while listed)
+    if (this.seenBullets.size > 256) for (const k of this.seenBullets) if (!(k in all)) this.seenBullets.delete(k);
+    return out;
+  }
 
   /** The spawns message when the weapon spawns (or the mode) changed since the last call, else null. */
   spawns(state: Record<string, any>): SpawnsMessage | null {
