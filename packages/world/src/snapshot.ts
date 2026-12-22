@@ -1,6 +1,7 @@
 // What the net worker sends the render worker each tick: one Float32Array, transferred (no copy,
 // no shared memory). Players sit in stable slots; the roster (slot -> id, name, team) is sent only
 // when it changes.
+import { damageNumber, type DamageNumber } from "./damage-numbers.ts";
 
 export const PLAYER_STRIDE = 35;
 export const P = {
@@ -31,14 +32,18 @@ export const RF = { TEAMS: 1, HIDE_HEALTH_BARS: 2, HIDE_ENEMY_NON_BOSS_BARS: 4 }
 export interface RosterEntry { slot: number; id: string; name: string; team: number; isBot: boolean; renamed: boolean }
 
 /** One server state. sync: the packet's clock channel ([sync, echoTick, body]); 0 when unknown. */
-export interface TickMessage { type: "tick"; tick: number; buffer: Float32Array; sync: number; bullets?: NewBullet[] }
+/** numbers: the server's damage numbers first seen in this state (step 3.5b), each shown only if the
+ *  camera sees the point eye (the target's middle: ev.io's 1 m above its feet) */
+export interface TickMessage { type: "tick"; tick: number; buffer: Float32Array; sync: number; bullets?: NewBullet[]; numbers?: ServerNumber[] }
+export interface ServerNumber { n: DamageNumber; eye: [number, number, number] }
 /**
  * A bullet the server announced in this state (events.newBullets), first seen now: its owner and
  * ray (the shooter's eye and aim). Drawn when the view reaches the state (ev.io: on the new tick).
  */
 export interface NewBullet { owner: string; origin: [number, number, number]; direction: [number, number, number]; index: number }
 /** Our own shot's rays this frame (the takeover): eye x, y, z, direction x, y, z per ray. */
-export interface ShotsMessage { type: "shots"; rays: number[] }
+/** numbers: our predicted hits' damage numbers (step 3.5b) */
+export interface ShotsMessage { type: "shots"; rays: number[]; numbers?: DamageNumber[] }
 export interface RosterMessage { type: "roster"; roster: RosterEntry[] }
 export interface MapMessage { type: "map"; url: string; name: string }
 /** The id of the player this client plays (the game socket's "ID" message). */
@@ -81,6 +86,7 @@ export class SnapshotPacker {
   private rosterKey = "";
   private spawnsKey = "";
   private readonly seenBullets = new Set<string>();
+  private readonly seenDamage = new Set<string>();
 
   /** The state's bullets not seen in an earlier one (a bullet event stays a few states). */
   bullets(state: Record<string, any>): NewBullet[] {
@@ -93,6 +99,27 @@ export class SnapshotPacker {
     }
     // forget keys the state dropped (ids are not reused while listed)
     if (this.seenBullets.size > 256) for (const k of this.seenBullets) if (!(k in all)) this.seenBullets.delete(k);
+    return out;
+  }
+
+  /**
+   * The state's damage events to show as numbers (renderNumber), first seen now: not on the local
+   * player, not "for spectators" while it plays, only on an enemy of the shooter (ev.io's renderer).
+   */
+  numbers(state: Record<string, any>, localId: string | null): ServerNumber[] {
+    const out: ServerNumber[] = [];
+    const all = state.events?.damageEvents ?? {}, players = state.players ?? {};
+    const playing = localId != null && players[localId]?.joinState === 1;
+    for (const [key, e] of Object.entries<any>(all)) {
+      if (this.seenDamage.has(key)) continue;
+      this.seenDamage.add(key);
+      if (!e?.renderNumber || String(e.targetId) === localId || (e.renderOnlyToSpecs && playing)) continue;
+      const target = players[e.targetId], shooter = players[e.originId];
+      if (!target?.position || !shooter || (shooter.team !== 0 && shooter.team === target.team)) continue;
+      const p = target.position;
+      out.push({ n: damageNumber(p.x, p.y, p.z, Number(target.scale) || 1, Number(e.damage) || 0, Number(e.damageMultiplier) || 1, Number(target.armor) || 0), eye: [p.x, p.y + 1, p.z] });
+    }
+    if (this.seenDamage.size > 256) for (const k of this.seenDamage) if (!(k in all)) this.seenDamage.delete(k);
     return out;
   }
 

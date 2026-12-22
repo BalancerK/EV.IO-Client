@@ -76,6 +76,12 @@ async function start() {
   const hudCanvas = document.createElement("canvas");
   hudCanvas.id = "evio-client-hud";
   Object.assign(hudCanvas.style, { position: "fixed", left: "0", top: "0", width: "100vw", height: "100vh", zIndex: "2147483646", pointerEvents: "none", display: "none" });
+  // ev.io's own page HUD that changes only on events, raised over our drawing while we play (step
+  // 3.5b): the chat (box, input, channel hint), the scoreboard, the kill feed, the kill banner and
+  // "Killed by". ev.io keeps them up to date as it sleeps; none has a stacking parent, so z-index lifts them.
+  const raise = document.createElement("style");
+  raise.id = "evio-client-raise";
+  raise.textContent = "#chat-window,#chat_input,.chat-input-sending-to,#statsTableDivCont,#killMessagesDiv,#my_kill_div,#killed_by_div{z-index:2147483647!important}";
   document.documentElement.append(canvas, hudCanvas, label);
   let mode: Mode = config.mode;
   const layout = () => {
@@ -93,6 +99,7 @@ async function start() {
     if (e.code === "F8" && !e.repeat) { if (gate.on) giveBack("F8"); else askTakeover(); }
   }, true);
 
+  const scoreboard = (on: boolean) => document.getElementById("statsTableDivCont")?.classList.toggle("isVisibleByTab", on);
   // ---- takeover (M3) ----
   let takeoverStats: any = null, takeoverNote = "", wantTakeover = false, modeBefore: Mode = mode;
   const reader = new InputReader(readInputConfig(null));
@@ -120,6 +127,7 @@ async function start() {
       gate.on = true; frames.asleep = true; wantTakeover = false; takeoverNote = "";
       modeBefore = mode; mode = "full"; layout();
       hudCanvas.style.display = "block"; sendHud({ type: "show", on: true });
+      document.head?.append(raise);
       canvas.style.pointerEvents = "auto";
       send({ type: "camera", mode: "first", pose: null });
       if (document.pointerLockElement) document.exitPointerLock();
@@ -138,6 +146,7 @@ async function start() {
     if (document.pointerLockElement === canvas) document.exitPointerLock();
     mode = modeBefore; layout();
     hudCanvas.style.display = "none"; sendHud({ type: "show", on: false });
+    raise.remove(); scoreboard(false);
     send({ type: "camera", mode: "follow" });
   }
   // one input sample per drawn frame, as ev.io samples
@@ -150,8 +159,22 @@ async function start() {
   };
   // our input: ev.io hears none of it while it sleeps (these run first: installed before ev.io's)
   const own = (e: Event) => { if (gate.on && e.isTrusted) e.stopImmediatePropagation(); return gate.on; };
-  addEventListener("keydown", (e) => { if (e.code === "F8" || e.code === "F9" || !own(e)) return; if (e.keyCode !== 27 && reader.down(e.keyCode)) e.preventDefault(); }, true);
-  addEventListener("keyup", (e) => { if (own(e)) reader.up(e.keyCode); }, true);
+  // ev.io's chat: Enter goes to ev.io (it opens its chat input); while a text field has the focus
+  // every key is ev.io's (typing), and ours are let go. Tab: ev.io's scoreboard, while held.
+  const typing = () => { const a = document.activeElement as HTMLElement | null; return !!a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.isContentEditable); };
+  addEventListener("keydown", (e) => {
+    if (e.code === "F8" || e.code === "F9" || !gate.on) return;
+    if (typing() || e.keyCode === 13) { reader.releaseAll(); return; }
+    if (!own(e)) return;
+    if (e.keyCode === 9) { scoreboard(true); e.preventDefault(); return; }
+    if (e.keyCode !== 27 && reader.down(e.keyCode)) e.preventDefault();
+  }, true);
+  addEventListener("keyup", (e) => {
+    if (!gate.on || typing() || e.keyCode === 13) return;
+    if (!own(e)) return;
+    if (e.keyCode === 9) { scoreboard(false); return; }
+    reader.up(e.keyCode);
+  }, true);
   addEventListener("mousedown", (e) => {
     if (!own(e)) return;
     if (document.pointerLockElement !== canvas) { canvas.requestPointerLock?.()?.catch?.(() => {}); return; }
@@ -167,10 +190,12 @@ async function start() {
 
   const send = (m: RenderIn, t: Transferable[] = []) => render.postMessage(m, t);
   const sendHud = (m: HudIn, t: Transferable[] = []) => hud?.postMessage(m, t);
+  // damage numbers: placed by the render worker, drawn by the HUD worker
+  const numbersChannel = hud ? new MessageChannel() : null;
   if (hud) {
     const hudChannel = new MessageChannel(), hudSize = () => ({ w: Math.max(1, innerWidth), h: Math.max(1, innerHeight), dpr: Math.min(devicePixelRatio, 2) });
     const off = hudCanvas.transferControlToOffscreen();
-    sendHud({ type: "init", canvas: off, ...hudSize(), port: hudChannel.port1 }, [off, hudChannel.port1]);
+    sendHud({ type: "init", canvas: off, ...hudSize(), port: hudChannel.port1, render: numbersChannel!.port2 }, [off, hudChannel.port1, numbersChannel!.port2]);
     net.postMessage({ type: "hud", port: hudChannel.port2 }, [hudChannel.port2]);
     addEventListener("resize", () => sendHud({ type: "size", ...hudSize() }));
     void hudImages().then((m) => sendHud(m, [...Object.values(m.abilities).flatMap((a) => [a.l0, a.l1]), ...(m.bullets ? [m.bullets] : [])])).catch(() => {});
@@ -180,7 +205,7 @@ async function start() {
   const crosshairView = new CrosshairView("/dist/1-7-1/public/sniper-zoom.png", "2147483646");
   const size = () => ({ width: Math.max(1, canvas.clientWidth), height: Math.max(1, canvas.clientHeight), dpr: Math.min(devicePixelRatio, 2) });
   const offscreen = canvas.transferControlToOffscreen();
-  send({ type: "init", canvas: offscreen, ...size(), assetBase: location.origin, world: channel.port1, forceWebGL: false, shadows: true, rawCache: rawCacheOn() }, [offscreen, channel.port1]);
+  send({ type: "init", canvas: offscreen, ...size(), assetBase: location.origin, world: channel.port1, forceWebGL: false, shadows: true, rawCache: rawCacheOn(), ...(numbersChannel ? { hud: numbersChannel.port1 } : {}) }, [offscreen, channel.port1, ...(numbersChannel ? [numbersChannel.port1] : [])]);
   new ResizeObserver(() => send({ type: "resize", ...size() })).observe(canvas);
   render.onmessage = (ev) => {
     if (ev.data.type === "stats") renderStats = ev.data;

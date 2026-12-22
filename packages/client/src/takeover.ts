@@ -25,6 +25,7 @@ import type { InputSample } from "./input.ts";
 import type { FpPlayer, PoseMessage } from "../../world/src/snapshot.ts";
 import { weaponSpread } from "./spread.ts";
 import { ENERGY_FIELDS, type HudPredicted } from "../../hud/src/state.ts";
+import { damageNumber, hitDamage, type DamageNumber } from "../../world/src/damage-numbers.ts";
 
 export interface TakeoverStats {
   active: boolean; ready: string; localTick: number; evioTick: number; packetsSent: number; predicted: number;
@@ -78,7 +79,8 @@ type View = { tick?: number; tickVer?: number; fullGameState: Record<string, any
 interface QueuedState { tick: number; tickVer: number; sync: number; echo: number; players: Record<string, any>; damage: Record<string, any> }
 const CAMERA_HEIGHT = 1.8, CAMERA_HEIGHT_DUCKED = 1, HIT_WAIT_TICKS = 30;
 /** One frame's output: input packets, our shots' rays for the server (custom lobbies), the camera pose. */
-export interface TakeoverFrame { packets: Uint8Array[]; rays: string[]; bullets: number[]; pose: PoseMessage | null }
+/** numbers: the damage numbers of this frame's predicted hits (step 3.5b) */
+export interface TakeoverFrame { packets: Uint8Array[]; rays: string[]; bullets: number[]; numbers: DamageNumber[]; pose: PoseMessage | null }
 
 export class Takeover {
   active = false;
@@ -201,6 +203,7 @@ export class Takeover {
     if (typeof room?.timeScale === "number" && room.timeScale > 0) { this.timeScale = room.timeScale; if (this.predictor) this.predictor.timeScale = room.timeScale; }
     if (typeof room?.ticksPerSec === "number" && room.ticksPerSec > 0) this.ticksPerSec = room.ticksPerSec;
     if (room && "noShooting" in room) this.noShooting = !!room.noShooting;
+    if (typeof room?.dmgMultiplier === "number") this.dmgMultiplier = room.dmgMultiplier;
     this.localId = localId;
     const players = view.fullGameState.players ?? {};
     this.stats.joinState = localId ? players[localId]?.joinState ?? "absent" : "no id";
@@ -218,7 +221,7 @@ export class Takeover {
     this.prevTime = t;
     if (this.acc > 1000) this.acc = TICK_MS * 2; // a stall (tab in the background): do not replay seconds
     const period = TICK_MS + this.serverSync * SYNC_ADJUST;
-    const packets: Uint8Array[] = [], rays: string[] = [], bullets: number[] = [];
+    const packets: Uint8Array[] = [], rays: string[] = [], bullets: number[] = [], numbers: DamageNumber[] = [];
     while (this.acc > period) {
       this.acc -= period;
       packets.push(this.tick(this.acc > period));
@@ -234,11 +237,11 @@ export class Takeover {
     // ev.io's LocalWeaponHandler.onFrame: the pulse fires if the predicted player can
     if (this.alive && pressed.includes(18)) {
       const p = this.predictor!, code = p.canFire(this.noShooting);
-      if (code === 0) { this.firedThisTick = true; this.stats.shots++; this.shoot(rays, bullets); }
+      if (code === 0) { this.firedThisTick = true; this.stats.shots++; this.shoot(rays, bullets, numbers); }
       else if (code === 4) this.fireWait = Number(p.get("switchWeaponCountdown")) / this.ticksPerSec;
       else if (code === 5) this.fireWait = Number(p.get("weaponReloadingCooldownCountdown")) / this.ticksPerSec;
     }
-    return { packets, rays, bullets, pose: this.alive ? this.pose(t, held) : null };
+    return { packets, rays, bullets, numbers, pose: this.alive ? this.pose(t, held) : null };
   }
 
   /**
@@ -246,7 +249,7 @@ export class Takeover {
    * two predicted ticks, looking where the camera looks now (pitch with this subtick's recoil), and
    * getLocalDamageEvents: each ray tested against the players between the last two server states.
    */
-  private shoot(rays: string[], bullets: number[]) {
+  private shoot(rays: string[], bullets: number[], numbers: DamageNumber[]) {
     const p = this.predictor!, cur = this.cur, prev = this.prev ?? cur;
     if (!cur || !prev || !this.localId) return;
     const c = this.acc / TICK_MS;
@@ -258,6 +261,7 @@ export class Takeover {
     const origin = { x: lerp(0), y: lerp(1) + h, z: lerp(2) };
     const weapon = (this.weapons.dataById as Record<number, Record<string, unknown>>)[cur.equippedWeaponId];
     if (!weapon) return;
+    const damage: { victim: any; damage: number; mult: number }[] = [];
     for (const r of shotRays(weapon, this.localId, this.view1.tick, origin, yaw, pitch, cur.spread, cur.zooming)) {
       rays.push(shotMessage(r));
       bullets.push(r.origin.x, r.origin.y, r.origin.z, r.direction.x, r.direction.y, r.direction.z);
@@ -268,7 +272,12 @@ export class Takeover {
       const at = hit.point ? ` at ${hit.point.x.toFixed(2)},${hit.point.y.toFixed(2)},${hit.point.z.toFixed(2)}` : "";
       this.predictedHits.set(r.id, { tick: this.localTick, victim: hit.victimSid, note: `subtick ${c.toFixed(2)}, victim health ${victim.health}${hit.headshot ? ", head" : ""}${at}` });
       this.stats.hits.predicted++;
+      damage.push({ victim, ...hitDamage(cur.equippedWeaponId, weapon, cur.zooming, hit.headshot, this.dmgMultiplier) });
     }
+    // ev.io's _handleMultipleEvents: more than one hit, one number per target, their sum, unmultiplied
+    const byVictim = new Map<any, { damage: number; mult: number }>();
+    for (const d of damage) { const e = byVictim.get(d.victim); if (e) { e.damage += d.damage; e.mult = 1; } else byVictim.set(d.victim, { damage: d.damage, mult: damage.length > 1 ? 1 : d.mult }); }
+    for (const [v, d] of byVictim) if (v.position) numbers.push(damageNumber(v.position.x, v.position.y, v.position.z, Number(v.scale) || 1, d.damage, d.mult, Number(v.armor) || 0));
   }
 
   /** The server's hit events by us against our predicted hits (by shot id). */
@@ -373,6 +382,7 @@ export class Takeover {
   }
 
   private timeScale = 1;
+  private dmgMultiplier = 1;
 
   /** The predicted values the HUD shows while we play (null: not playing). */
   hud(): HudPredicted | null {

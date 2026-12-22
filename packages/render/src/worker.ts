@@ -21,10 +21,11 @@ import { ViewClock } from "../../world/src/view-clock.ts";
 import { PlayerEffects, loadPublicTexture, type EffectPlayer } from "./player-effects.ts";
 import { Pickups } from "./pickups.ts";
 import { Bullets } from "./bullets.ts";
-import type { NewBullet } from "../../world/src/snapshot.ts";
+import type { NewBullet, ServerNumber } from "../../world/src/snapshot.ts";
 import { fieldOfView, placeEye, ViewModel, zoomLevel, type FovSettings, type FpFrame } from "./first-person.ts";
 import { WEAPON_SKIN_FIELDS } from "../../world/src/weapons.ts";
 import { crosshairState, sameCrosshair, type CrosshairMessage } from "../../client/src/crosshair.ts";
+import { placeNumber, type DamageNumber, type ScreenNumber } from "../../world/src/damage-numbers.ts";
 
 export interface InitMessage {
   type: "init"; canvas: OffscreenCanvas; width: number; height: number; dpr: number;
@@ -35,7 +36,11 @@ export interface InitMessage {
   mapOverride?: string;
   /** Use the raw asset cache (default true; the UI Enhancer's "evioAssetCache" setting). */
   rawCache?: boolean;
+  /** to the HUD worker: the damage numbers' places each frame while any shows (step 3.5b) */
+  hud?: MessagePort;
 }
+/** To the HUD worker: the damage numbers on the screen this frame (an empty list: none left). */
+export interface NumbersMessage { type: "numbers"; list: ScreenNumber[] }
 export interface ResizeMessage { type: "resize"; width: number; height: number; dpr: number }
 export interface CameraPose { position: [number, number, number]; quaternion: [number, number, number, number]; fov: number }
 export interface CameraMessage { type: "camera"; mode?: "follow" | "first" | "free"; next?: number; dx?: number; dy?: number; zoom?: number; move?: [number, number, number]; pose?: CameraPose | null; players?: boolean; weapons?: boolean; tags?: boolean }
@@ -192,6 +197,11 @@ let viewSettings: ViewMessage["settings"] = { fov: GAME.DEFAULT_FOV, horizontalF
 let bullets: Bullets | null = null;
 const pendingBullets: { tick: number; list: NewBullet[] }[] = [];
 const ownShots: number[] = [];
+// damage numbers (step 3.5b): the server's queued until the view reaches their state; ours at once
+let hudPort: MessagePort | null = null, numbersShown = false, cssW = 1, cssH = 1;
+const pendingNumbers: { tick: number; list: ServerNumber[] }[] = [];
+const liveNumbers: { n: DamageNumber; at: number; angle: number }[] = [];
+const numberFrustum = new THREE.Frustum(), numberMatrix = new THREE.Matrix4(), numberPos = new THREE.Vector3();
 const bulletFrom = new THREE.Vector3();
 let lastShots = -1;
 let crouchTick = -1e9, poseTick = -1;
@@ -455,7 +465,7 @@ function ensureCharacter(slot: number, id: string, zombie: boolean) {
 function onWorld(m: WorldMessage) {
   if (m.type === "local") localId = m.id;
   if (m.type === "pose") { livePose = m; livePoseAt = performance.timeOrigin + performance.now(); return; }
-  if (m.type === "shots") { ownShots.push(...m.rays); return; }
+  if (m.type === "shots") { ownShots.push(...m.rays); if (m.numbers && hudPort) for (const n of m.numbers) addNumber(n); return; }
   else if (m.type === "profiles") profiles = m.profiles;
   else if (m.type === "weapons") { weapons = m.weapons; pickups?.refresh(weapons); }
   else if (m.type === "spawns") pickups?.setSpawns(m.spawns, m.gameModeId, weapons);
@@ -467,7 +477,8 @@ function onWorld(m: WorldMessage) {
     for (const id of tagged) if (!roster.some((r) => r.id === id)) tagged.delete(id);
     const slots = new Set(roster.map((r) => r.slot));
     for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); held.delete(c); slotOf.delete(c); effects?.dropFeet(c); flashes?.drop(c); dropDeath(c); characters.delete(slot); characterSkin.delete(slot); }
-  } else if (m.type === "tick") { clock.push(m.buffer, m.sync); if (m.bullets) { pendingBullets.push({ tick: m.tick, list: m.bullets }); if (pendingBullets.length > 40) pendingBullets.shift(); } }
+  } else if (m.type === "tick") { clock.push(m.buffer, m.sync); if (m.bullets) { pendingBullets.push({ tick: m.tick, list: m.bullets }); if (pendingBullets.length > 40) pendingBullets.shift(); }
+    if (m.numbers && hudPort) { pendingNumbers.push({ tick: m.tick, list: m.numbers }); if (pendingNumbers.length > 40) pendingNumbers.shift(); } }
 }
 
 const frame: PlayerFrame = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, vx: 0, vz: 0, scale: 1, crouching: false, grounded: true, sprinting: false, ticksSinceLastShot: 99, bounceStrength: 0, zombie: false };
@@ -515,6 +526,42 @@ function poseInterval(c: CharacterInstance, scale: number): number {
  * own while we play: ours come from our shots, as ev.io's own come from its predicted ones), drawn
  * from the shooter's gun; then our shots this frame from the first-person gun; then every bullet moves.
  */
+/** A damage number starts if its point is in view (ev.io's playerIsInView), drifting a random way. */
+function addNumber(n: DamageNumber) {
+  camera.updateMatrixWorld();
+  numberFrustum.setFromProjectionMatrix(numberMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  if (!numberFrustum.containsPoint(numberPos.set(n.x, n.y, n.z))) return;
+  liveNumbers.push({ n, at: performance.now(), angle: Math.random() * 2 * Math.PI });
+  if (liveNumbers.length > 32) liveNumbers.shift();
+}
+/**
+ * The damage numbers: the server's whose state the view reached (if the camera sees the target's
+ * middle), then every live one placed on the screen and sent to the HUD worker, which draws them;
+ * an empty list once the last is gone.
+ */
+function drawNumbers() {
+  const shown = cur ? cur[0] : -Infinity;
+  while (pendingNumbers.length && pendingNumbers[0].tick <= shown) {
+    for (const s of pendingNumbers.shift()!.list) {
+      const o = camera.position, d = numberPos.set(s.eye[0] - o.x, s.eye[1] - o.y, s.eye[2] - o.z), len = d.length();
+      if (collision && len > 0.01 && collision.raycast({ x: o.x, y: o.y, z: o.z }, { x: d.x / len, y: d.y / len, z: d.z / len }, len - 0.05)) continue;
+      addNumber(s.n);
+    }
+  }
+  if (!liveNumbers.length && !numbersShown) return;
+  camera.updateMatrixWorld();
+  const now = performance.now(), list: ScreenNumber[] = [];
+  for (let i = liveNumbers.length - 1; i >= 0; i--) {
+    const { n, at, angle } = liveNumbers[i];
+    const dist = numberPos.set(n.x, n.y, n.z).distanceTo(camera.position);
+    numberPos.project(camera);
+    const placed = numberPos.z < 1 ? placeNumber(n, numberPos.x, numberPos.y, Math.max(dist, 0.1), camera.fov, cssW, cssH, now - at, angle) : null;
+    if (placed) list.push(placed); else if (now - at > 600) liveNumbers.splice(i, 1);
+  }
+  hudPort!.postMessage({ type: "numbers", list } satisfies NumbersMessage);
+  numbersShown = list.length > 0;
+}
+
 function drawBullets(b: Bullets, now: number, timeScale: number, takingOver: boolean, followedId: string | undefined) {
   b.raycast = collision ? (o, d, max) => collision!.raycast(o, d, max) : null;
   b.settings = { tracers: !viewSettings.disableBulletTracers, smoke: !viewSettings.disableBulletImpactSmoke, sparks: !viewSettings.disableBulletSparks };
@@ -664,6 +711,7 @@ function render() {
   if (sky) sky.position.copy(camera.position);
   if (bullets) drawBullets(bullets, localNow, timeScale, takingOver, followed?.id);
   drawTags();
+  if (hudPort) drawNumbers();
 
   const forced = warmGroup ? forceBatches() : null;
   // (forced: the batches drawn at zero size for the warm-up, and whether each was visible)
@@ -716,6 +764,7 @@ const mark = (name: string) => { timeline[name] ??= Math.round(performance.now()
 async function init(m: InitMessage) {
   mark("init");
   assetBase = m.assetBase;
+  hudPort = m.hud ?? null; cssW = m.width; cssH = m.height;
   raw = new RawCache((p) => assetBase + p, m.rawCache !== false);
   mapOverride = m.mapOverride ?? "";
   // while the renderer starts (up to seconds): keep the world's messages, and fetch what they name
@@ -751,6 +800,7 @@ async function init(m: InitMessage) {
 }
 
 function resize(w: number, h: number, dpr: number) {
+  cssW = w; cssH = h;
   renderer.setPixelRatio(dpr);
   renderer.setSize(w, h, false);
   camera.aspect = w / h;

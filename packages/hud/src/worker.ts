@@ -7,14 +7,17 @@
 //   and the hotkey), the health bar (armor over it) and the stamina bar;
 //   bottom right: a card per weapon (icon, hotkey, rounds; the held one larger with a white edge),
 //   the held weapon's rounds large beside them with the bullets icon;
-//   top: the round's time left; middle: the reload ring.
+//   top: the round's time left; middle: the reload ring;
+//   the damage numbers (step 3.5b), placed by the render worker each frame while any shows.
 // Icons are ev.io's own, from its server: the page decodes the SVGs (a worker cannot), the weapon
 // icons are fetched here. The font is the page's (Rajdhani 500, from Google Fonts as ev.io loads it).
 
 import { ABILITIES, keyLabel, weaponAction, type HudState } from "./state.ts";
+import type { ScreenNumber } from "../../world/src/damage-numbers.ts";
 
 export type HudIn =
-  | { type: "init"; canvas: OffscreenCanvas; w: number; h: number; dpr: number; port: MessagePort }
+  /** port: from the net worker; render: from the render worker (damage numbers) */
+  | { type: "init"; canvas: OffscreenCanvas; w: number; h: number; dpr: number; port: MessagePort; render: MessagePort }
   | { type: "size"; w: number; h: number; dpr: number }
   | { type: "show"; on: boolean }
   | { type: "keys"; map: Record<string, number> }
@@ -36,6 +39,7 @@ const UI = 0.9, CARD_W = 200 * UI, CARD_H = 84 * UI;
 let cv: OffscreenCanvas | null = null, g: OffscreenCanvasRenderingContext2D | null = null;
 let w = 0, h = 0, dpr = 1, shown = false, dirty = true, frameAsked = false;
 let state: HudState | null = null, stateAt = 0;
+let numbers: ScreenNumber[] = [];
 let keys: Record<string, number> = {};
 let abilityImgs: Record<string, { l0: ImageBitmap | OffscreenCanvas; l1: ImageBitmap }> = {};
 let bulletsImg: ImageBitmap | null = null;
@@ -208,6 +212,20 @@ function draw() {
   if (state.panels) drawPanels(state);
   if (state.timer) drawTimer(state.timer);
   if (state.reload && drawReload(state.reload, now)) ask();
+  drawNumbers();
+}
+
+/** ev.io's damage number: a 200 × 100 canvas (70 px Arial, centred, 80 px down) shown 200·h × 100·h. */
+function drawNumbers() {
+  const c = g!;
+  c.textAlign = "center"; c.textBaseline = "alphabetic";
+  for (const n of numbers) {
+    c.globalAlpha = Math.min(1, n.alpha);
+    c.font = `normal ${70 * n.h}px Arial`;
+    c.fillStyle = n.color;
+    c.fillText(n.text, n.x, n.y + 30 * n.h);
+  }
+  c.globalAlpha = 1;
 }
 
 function onPort(m: HudPortIn) {
@@ -220,6 +238,7 @@ self.onmessage = (ev: MessageEvent<HudIn>) => {
   if (m.type === "init") {
     cv = m.canvas; g = cv.getContext("2d"); w = m.w; h = m.h; dpr = m.dpr;
     m.port.onmessage = (e) => onPort(e.data);
+    m.render.onmessage = (e) => { if (e.data?.type === "numbers") { numbers = e.data.list; changed(); } };
     resize(); void loadFont();
   } else if (m.type === "size") { w = m.w; h = m.h; dpr = m.dpr; resize(); }
   else if (m.type === "show") { shown = m.on; changed(); }

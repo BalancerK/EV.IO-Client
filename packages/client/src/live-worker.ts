@@ -109,8 +109,8 @@ function onTap(e: TapEvent) {
   if (roster) send({ type: "roster", roster });
   const spawns = packer.spawns(g);
   if (spawns) send(spawns);
-  const bullets = packer.bullets(g);
-  send({ type: "tick", tick: buffer[0], buffer, sync: typeof packet[0] === "number" ? packet[0] : 0, ...(bullets.length ? { bullets } : {}) }, [buffer.buffer]);
+  const bullets = packer.bullets(g), numbers = packer.numbers(g, localId);
+  send({ type: "tick", tick: buffer[0], buffer, sync: typeof packet[0] === "number" ? packet[0] : 0, ...(bullets.length ? { bullets } : {}), ...(numbers.length ? { numbers } : {}) }, [buffer.buffer]);
   updateHud();
   if (stats.packets % 40 === 0) post({ type: "live", ...stats, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState });
 }
@@ -131,7 +131,7 @@ self.onmessage = (ev: MessageEvent) => {
       // a shot's rays go first (ev.io's patched client sends them as it fires); the overlay sends
       // them only in custom lobbies (official servers do not read them)
       for (const ray of r.rays) post({ type: "ray", ray });
-      if (r.bullets.length) send({ type: "shots", rays: r.bullets });
+      if (r.bullets.length || r.numbers.length) send({ type: "shots", rays: r.bullets, ...(r.numbers.length ? { numbers: r.numbers } : {}) });
       for (const packet of r.packets) post({ type: "out", packet });
       if (r.pose) send(r.pose);
       if (r.packets.length) updateHud(); // a new predicted tick

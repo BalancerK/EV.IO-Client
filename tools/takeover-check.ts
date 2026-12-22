@@ -200,7 +200,38 @@ try {
     ["switch", async () => { for (const k of ["KeyZ", "Digit1"]) { await page.keyboard.press(k); await page.waitForTimeout(800); } await page.mouse.wheel(0, 100); await page.waitForTimeout(800); await page.mouse.wheel(0, -100); await page.waitForTimeout(800); }],
     ["sword", async () => { await page.keyboard.press("KeyZ"); await page.waitForTimeout(700); await page.mouse.down(); await page.waitForTimeout(1500); await page.mouse.up(); await page.keyboard.press("Digit1"); await page.waitForTimeout(700); }],
     ["hit bots", async () => { await fireAtBots(1500); await shot("hit"); await fireAtBots(2500); }],
-    ["aim + walk", async () => { await page.mouse.down({ button: "right" }); await page.waitForTimeout(600); await shot("aim"); if (firstLap) console.log("aiming:", JSON.stringify((await page.evaluate(() => (globalThis as any).__evioClient.probe())).camera)); await hold(["KeyW"], 1500); await hold(["KeyA"], 1000, 150); await page.mouse.up({ button: "right" }); }],
+    // step 3.5b: fire at bots until ev.io's kill feed (raised over our drawing) shows a line; a
+    // picture just after the first predicted hit (the damage number) and one at the kill
+    ["kill", async () => {
+      const lines = () => page.evaluate(() => document.getElementById("killMessagesDiv")?.children.length ?? 0);
+      const before = await lines(), killed = async () => (await lines()) > before;
+      const hitsNow = async () => (await counts()).hits?.predicted ?? 0;
+      let numberShot = !firstLap, firing = false;
+      const start = await hitsNow(), until = Date.now() + 12000;
+      while (Date.now() < until && !(await killed())) {
+        const aimed = await aimAtBot();
+        if (aimed && !firing) { await page.mouse.down(); firing = true; }
+        if (!aimed && firing) { await page.mouse.up(); firing = false; }
+        if (!numberShot && (await hitsNow()) > start) { numberShot = true; await shot("number"); }
+        if (!aimed) await page.waitForTimeout(150);
+      }
+      if (firing) await page.mouse.up();
+      if (firstLap) console.log("kill line:", await killed());
+      await page.waitForTimeout(300); await shot("kill");
+    }],
+    // step 3.5b: ev.io's chat over our drawing (Enter, type, Enter), then its scoreboard (Tab held);
+    // afterwards our input must still play (the walk after it moves us)
+    ["chat + scores", async () => {
+      await page.keyboard.press("Enter"); await page.waitForTimeout(300);
+      await page.keyboard.type("hello from our client"); await shot("chat-typing");
+      await page.keyboard.press("Enter"); await page.waitForTimeout(500);
+      await page.keyboard.down("Tab"); await page.waitForTimeout(400); await shot("scores"); await page.keyboard.up("Tab");
+      if (firstLap) console.log("after chat: pointer lock", await page.evaluate(() => document.pointerLockElement?.id ?? null), "focus", await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName));
+      await hold(["KeyW"], 1000);
+    }],
+    ["aim + walk", async () => { await page.mouse.down({ button: "right" }); await page.waitForTimeout(600); await shot("aim"); if (firstLap) console.log("aiming:", JSON.stringify((await page.evaluate(() => (globalThis as any).__evioClient.probe())).camera)); await hold(["KeyW"], 1500); await hold(["KeyA"], 1000); await page.mouse.up({ button: "right" }); }],
+    // (no mouse moves while the right button is held: Opera reads that as a mouse gesture, and its
+    // down-then-right gesture closes the tab; the unexplained browser closes in 3.4b and 3.5)
   ];
   const report: Record<string, unknown>[] = [];
   const end = Date.now() + seconds * 1000;
