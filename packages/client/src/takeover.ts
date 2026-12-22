@@ -28,6 +28,7 @@ import { ENERGY_FIELDS, type HudPredicted } from "../../hud/src/state.ts";
 import { damageNumber, hitDamage, type DamageNumber } from "../../world/src/damage-numbers.ts";
 import { placeSound, playerSounds, weaponSounds, THIRD_PARTY_FIRE_VOLUME, type SoundCue, type SoundPlay, type SoundPlayer } from "../../world/src/sounds.ts";
 import type { NewBullet } from "../../world/src/snapshot.ts";
+import { beepsAndBlinks, newBeepMemo, projectileLook, type BeepMemo, type ProjectileLook, type ProjectileState } from "../../world/src/projectiles.ts";
 
 export interface TakeoverStats {
   active: boolean; ready: string; localTick: number; evioTick: number; packetsSent: number; predicted: number;
@@ -373,7 +374,7 @@ export class Takeover {
    * bullet's start, × 0.35, heard to 70 m; one per shot, not per pellet), others' steps, jumps and
    * landings (playAllPlayerSounds), and our "got hit" (a damage event on us without a number).
    */
-  stateSounds(state: Record<string, any>, bullets: NewBullet[], localId: string | null) {
+  stateSounds(state: Record<string, any>, bullets: NewBullet[], localId: string | null, projectiles: ProjectileState[] = []) {
     if (!this.active || !this.alive) return;
     const players = state.players ?? {}, data = this.weapons.dataById as Record<number, Record<string, unknown>>;
     for (const b of bullets) {
@@ -396,6 +397,7 @@ export class Takeover {
         this.othersPrev.set(id, cur);
       }
       for (const id of this.othersPrev.keys()) if (!(id in players)) this.othersPrev.delete(id);
+      this.projectileSounds(projectiles, tick, localId, players[localId ?? ""]);
     }
     const all = state.events?.damageEvents ?? {};
     for (const [key, e] of Object.entries<any>(all)) {
@@ -404,6 +406,48 @@ export class Takeover {
       if (String(e?.targetId) === localId && !e.renderNumber) this.sounds.push({ name: "get_hit", volume: 1 });
     }
     if (this.seenHurt.size > 256) for (const k of this.seenHurt) if (!(k in all)) this.seenHurt.delete(k);
+  }
+
+  /**
+   * ev.io's ProjectileRenderer's sounds for a new tick: the throw, the rocket's flight (again every
+   * 0.9 s), a hard bounce, the smoke, the beeps (a mine's, a sticky's, the homing lock), the flash
+   * grenade's warning; on removal its dieSound (half as loud for a dud), the flash, and the ear ring
+   * when the flash caught us.
+   */
+  private projectileSounds(list: ProjectileState[], tick: number, localId: string | null, me: any) {
+    const data = this.weapons.dataById as Record<number, Record<string, unknown>>, now = Date.now(), seen = new Set<string>();
+    const at = (p: ProjectileState) => ({ x: p.x, y: p.y, z: p.z });
+    for (const p of list) {
+      seen.add(p.id);
+      let s = this.shells.get(p.id);
+      if (!s) {
+        const look = data[p.weaponId] ? projectileLook(data[p.weaponId]) : undefined;
+        if (!look) continue;
+        s = { look, p, memo: newBeepMemo(p), flyAt: -1e9, smoke: false };
+        this.shells.set(p.id, s);
+        if (look.gravity !== undefined) this.sounds.push({ name: "grenadeThrow", volume: 1, ...at(p) });
+      }
+      const look = s.look;
+      if (look.flyingSound && now - s.flyAt > 900) { s.flyAt = now; this.sounds.push({ name: look.flyingSound, volume: 1, ...at(p) }); }
+      if (p.bounces !== s.p.bounces && p.bounceLen > 0.5) this.sounds.push({ name: "grenadeBounce", volume: (0.8 + 0.2 * Math.random()) * Math.min(p.bounceLen, 1), ...at(p) });
+      if (p.smokeSince !== null && !s.smoke) { s.smoke = true; this.sounds.push({ name: "smoke", volume: 1, ...at(p) }); }
+      const b = beepsAndBlinks(p, look, s.memo, tick, this.timeScale);
+      const onUs = p.stickTo !== null && p.stickTo === localId;
+      for (let i = 0; i < b.beep; i++) this.sounds.push(onUs ? { name: "beep", volume: 1 } : { name: "beep", volume: 1, ...at(p), falloff: 25 });
+      if (b.flashStart) this.sounds.push({ name: "flash_start", volume: 1, ...at(p) });
+      if (b.rocketBeep) this.sounds.push({ name: "rocketBeep", volume: 1, ...at(p) });
+      s.p = p;
+    }
+    for (const [id, s] of this.shells) {
+      if (seen.has(id)) continue;
+      this.shells.delete(id);
+      if (s.look.dieSound) this.sounds.push({ name: s.look.dieSound, volume: s.p.noDmg ? 0.5 : 1, ...at(s.p) });
+      if (s.look.flash) {
+        this.sounds.push({ name: "flash", volume: 1, ...at(s.p) });
+        const strength = Number(me?.lastFlashStrength) || 0, since = Number(me?.ticksSinceLastFlash);
+        if (strength > 0.01 && since < 5) this.sounds.push({ name: "ear_ring", volume: 0.5 * strength });
+      }
+    }
   }
 
   /**
@@ -482,6 +526,7 @@ export class Takeover {
   private readonly othersPrev = new Map<string, SoundPlayer>();
   private readonly seenHurt = new Set<string>();
   private soundTick = -1;
+  private readonly shells = new Map<string, { look: ProjectileLook; p: ProjectileState; memo: BeepMemo; flyAt: number; smoke: boolean }>();
 
   /** The predicted values the HUD shows while we play (null: not playing). */
   hud(): HudPredicted | null {

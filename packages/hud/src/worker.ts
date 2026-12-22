@@ -13,6 +13,7 @@
 // icons are fetched here. The font is the page's (Rajdhani 500, from Google Fonts as ev.io loads it).
 
 import { ABILITIES, keyLabel, weaponAction, type HudState } from "./state.ts";
+import { flashAlpha } from "../../world/src/projectiles.ts";
 import type { ScreenNumber } from "../../world/src/damage-numbers.ts";
 
 export type HudIn =
@@ -202,7 +203,7 @@ function drawReload(r: NonNullable<HudState["reload"]>, now: number): boolean {
 function draw() {
   if (!g || !cv) return;
   const now = performance.now();
-  const turning = !!state?.reload && shown;
+  const turning = (!!state?.reload || !!state?.flash) && shown;
   if (!dirty && !turning) return;
   dirty = false;
   g.setTransform(1, 0, 0, 1, 0, 0);
@@ -213,6 +214,16 @@ function draw() {
   if (state.timer) drawTimer(state.timer);
   if (state.reload && drawReload(state.reload, now)) ask();
   drawNumbers();
+  if (state.flash && drawFlash(state.flash, now)) ask();
+}
+
+/** ev.io's flash: the page's white layer at getFlashAlpha, fading as the ticks pass. */
+function drawFlash(f: NonNullable<HudState["flash"]>, now: number): boolean {
+  const a = flashAlpha(f.timeScale, f.strength, f.since + (now - stateAt) / f.tickMs, 0);
+  if (a <= 0) return false;
+  const c = g!;
+  c.globalAlpha = a; c.fillStyle = "#fff"; c.fillRect(0, 0, w, h); c.globalAlpha = 1;
+  return true;
 }
 
 /** ev.io's damage number: a 200 × 100 canvas (70 px Arial, centred, 80 px down) shown 200·h × 100·h. */

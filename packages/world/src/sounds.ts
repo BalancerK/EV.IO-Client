@@ -8,7 +8,7 @@
 //   - ev.io plays every sound at its normal speed (ALLOW_AUDIO_PITCH_CHANGES is off) and no death
 //     sound (ENABLE_DEATH_SOUND is off);
 //   - a name with several files plays one at random.
-// Not here (later): projectiles and explosions, abilities, pickups, the bomb, the slide loop,
+// Not here (later): abilities' own sounds, pickups, the bomb, the slide loop,
 // dancing, resurrection, lightning, the gliding wind, weapon skins' own sounds.
 
 import { hashString } from "../../physics/src/shots.ts";
@@ -25,6 +25,10 @@ export const SOUND_FILES: Record<string, string[]> = {
   rocketLaunch: ["rocket_launch.mp3"], laser: ["laser1.mp3", "laser2.mp3", "laser3.mp3", "laser4.mp3"], laser_me: ["laser1.mp3", "laser2.mp3", "laser3.mp3", "laser4.mp3"], laserRecharge: ["laser_reload.mp3"],
   sword: ["sword.mp3"], deagle: ["deagle.mp3", "deagle2.mp3"], deagle_reload: ["deagle_reload.mp3"], smg: ["smg.mp3"], smg_reload: ["smg_reload.mp3"],
   grenade_launch: ["grenade_launch.mp3"], burst_rifle: ["burst.mp3"], burst_rifle_me: ["burst.mp3"], bullup: ["bullup.mp3"], bullup_me: ["bullup.mp3"],
+  // projectiles (step 3.7a)
+  grenadeThrow: ["grenade_throw.mp3"], explosion: ["explo.mp3"], explosion_big: ["explo_big.mp3"], impulse_grenade: ["impulse_grenade.mp3"], rocketFly: ["rocket-fly.mp3"],
+  grenadeBounce: ["grenade-bounce.mp3"], beep: ["beep.mp3"], flash: ["flash.mp3"], flash_start: ["flash_start.mp3"], smoke: ["smoke.mp3"], rocketBeep: ["rocket-beep.mp3"],
+  sizzle1: ["sizzle_lower.mp3"], ear_ring: ["ear_ring.mp3"],
   zombie: ["halloween_sounds_chosen/zombie_sounds/zom1.mp3", "halloween_sounds_chosen/zombie_sounds/zom2.mp3", "halloween_sounds_chosen/zombie_sounds/zom3.mp3"],
 };
 

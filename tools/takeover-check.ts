@@ -66,7 +66,7 @@ try {
   if (process.env.EVIO_BUFFER) await worker.evaluate(`sim.gameServer.settings.set("inputBufferDepth", ${Number(process.env.EVIO_BUFFER)}, "evio-client-takeover")`);
   // EVIO_RAY_DEBUG=1: the sim's per-shot log (client ray taken or not, its id) and hits, printed at the end
   if (process.env.EVIO_RAY_DEBUG === "1") await worker.evaluate(`globalThis.__rayLog = []; { const o = console.log; console.log = (...a) => { const s = a.map(String).join(" "); if (s.includes("[evio-ray]") || s.includes("[evio-local] hit")) __rayLog.push(s); o(...a); }; } sim.gameServer.settings.set("rayDebug", true, "evio-client-takeover");`);
-  await worker.evaluate(`sim.gameServer.settings.set("botDamageMult", 0, "evio-client-takeover"); for (let i = 0; i < ${bots}; i++) sim.gameServer.spawnBot({});`);
+  await worker.evaluate(`sim.gameServer.settings.set("botDamageMult", 0, "evio-client-takeover"); sim.gameServer.settings.set("throwableCooldownScale", 0, "evio-client-takeover"); for (let i = 0; i < ${bots}; i++) sim.gameServer.spawnBot({});`);
   await page.waitForFunction(() => (globalThis as any).__evioClient?.stats?.live?.packets > 40, null, { timeout: 60000 });
 
   // ev.io's own corrections (baseline): it logs each one
@@ -234,6 +234,22 @@ try {
     }],
     // step 3.5b: ev.io's chat over our drawing (Enter, type, Enter), then its scoreboard (Tab held);
     // afterwards our input must still play (the walk after it moves us)
+    ["grenades", async () => {
+      // the player's ability keys (ev.io's keyCodeToActionMap): HE, smoke, flash, sticky, mine, trip mine (step 3.7a)
+      const map = (await page.evaluate(() => (globalThis as any).__evioClient.keys())) as Record<string, number>;
+      const keyOf = (action: number) => { const code = Object.keys(map).find((k) => map[k] === action); return code ? String.fromCharCode(Number(code)) : null; };
+      await page.mouse.move(640, 360); await page.mouse.move(640, 420, { steps: 4 }); // look a little down
+      for (const [action, name] of [[19, "he"], [20, "smoke"], [21, "flash"], [22, "sticky"], [23, "mine"], [24, "tripmine"], [38, "impulse"], [19, "he2"]] as const) {
+        const key = keyOf(action);
+        if (!key) { if (firstLap) console.log("no key for", name); continue; }
+        // ev.io throws on the key's release (held: the aim); a press and release in one frame is one sample
+        await page.keyboard.down(key); await page.waitForTimeout(200); await page.keyboard.up(key);
+        await page.waitForTimeout(500);
+        if (firstLap) { await shot("grenade-" + name); const r = await page.evaluate(() => (globalThis as any).__evioClient.stats.render); const l = await page.evaluate(() => (globalThis as any).__evioClient.stats.live); console.log(`grenade ${name} (${key}): ${r?.projectiles} drawn, most ${r?.projectilesMax}; most in a state ${l?.projectilesMax}`); }
+        await page.waitForTimeout(1300);
+      }
+      if (firstLap) { await page.waitForTimeout(1500); await shot("grenades-after"); console.log("flash layer:", JSON.stringify(await page.evaluate(() => { const d = document.getElementById("flashWhiteDiv"); if (!d) return null; const s = getComputedStyle(d); return { bg: s.backgroundColor, z: s.zIndex, pos: s.position, op: s.opacity, parent: d.parentElement?.id }; }))); }
+    }],
     ["chat + scores", async () => {
       await page.keyboard.press("Enter"); await page.waitForTimeout(300);
       await page.keyboard.type("hello from our client"); await shot("chat-typing");
@@ -249,7 +265,10 @@ try {
   const report: Record<string, unknown>[] = [];
   const end = Date.now() + seconds * 1000;
   for (let lap = 0; Date.now() < end; lap++) {
+    // EVIO_PHASES=grenades,kill: only those phases
+    const only = process.env.EVIO_PHASES ? new Set(process.env.EVIO_PHASES.split(",")) : null;
     for (const [name, run] of phases) {
+      if (only && !only.has(name)) continue;
       if (Date.now() >= end) break;
       const before = await counts();
       await run();

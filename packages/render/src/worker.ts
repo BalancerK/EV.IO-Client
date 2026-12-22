@@ -21,6 +21,8 @@ import { ViewClock } from "../../world/src/view-clock.ts";
 import { PlayerEffects, loadPublicTexture, type EffectPlayer } from "./player-effects.ts";
 import { Pickups } from "./pickups.ts";
 import { Bullets } from "./bullets.ts";
+import { Projectiles } from "./projectiles.ts";
+import type { ProjectileState } from "../../world/src/projectiles.ts";
 import type { NewBullet, ServerNumber } from "../../world/src/snapshot.ts";
 import { fieldOfView, placeEye, ViewModel, zoomLevel, type FovSettings, type FpFrame } from "./first-person.ts";
 import { WEAPON_SKIN_FIELDS } from "../../world/src/weapons.ts";
@@ -53,7 +55,7 @@ export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolea
 export interface ViewMessage { type: "view"; settings: FovSettings & { lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean; disableBulletTracers: boolean; disableBulletImpactSmoke: boolean; disableBulletSparks: boolean } }
 export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
-export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number } }
+export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number }; projectiles?: number; projectilesMax?: number }
 
 const DEFAULT_SKIN = "/sites/default/files/skins/default_2.evskin";
 const ZOMBIE_SKIN = "/sites/default/files/skins/zombiebot_0.evskin";
@@ -195,6 +197,10 @@ const viewModel = new ViewModel();
 let viewSettings: ViewMessage["settings"] = { fov: GAME.DEFAULT_FOV, horizontalFOV: false, zooms: {}, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false, disableBulletTracers: false, disableBulletImpactSmoke: false, disableBulletSparks: false };
 // bullets: the server's, queued until the view reaches their state; ours (the takeover) this frame
 let bullets: Bullets | null = null;
+// projectiles (step 3.7a): each tick's list, kept until the view has drawn past it
+let projectiles: Projectiles | null = null, projectileTick = -1, projectilesMax = 0;
+const projectilesByTick = new Map<number, ProjectileState[]>();
+const NO_PROJECTILES: ProjectileState[] = [];
 const pendingBullets: { tick: number; list: NewBullet[] }[] = [];
 const ownShots: number[] = [];
 // damage numbers (step 3.5b): the server's queued until the view reaches their state; ours at once
@@ -378,6 +384,17 @@ async function splitKey(key: string): Promise<[string, ColorShader | undefined]>
   return i < 0 ? [key, undefined] : [key.slice(0, i), (await colorShaders()).get(key.slice(i + 1))];
 }
 const rosterById = new Map<string, RosterEntry>();
+let pendingLooks: Record<number, import("../../world/src/projectiles.ts").ProjectileLook> | null = null;
+/** A player's drawn model position (projectiles stuck on them), or the state's without a model. */
+function drawnPlayerAt(id: string): THREE.Vector3 | null {
+  const r = rosterById.get(id);
+  if (!r) return null;
+  const c = characters.get(r.slot);
+  if (c?.object.visible) return c.object.position.clone();
+  if (!cur) return null;
+  const o = HEADER + r.slot * PLAYER_STRIDE;
+  return o + PLAYER_STRIDE <= cur.length ? new THREE.Vector3(cur[o + P.X], cur[o + P.Y], cur[o + P.Z]) : null;
+}
 // ev.io: no shaders on a renamed player (name ≠ displayName); bots have their own user info
 let forcedShaders: string | null = null;
 const shaderOf = (id: string, part: "skin" | "gun" | "sword") =>
@@ -467,7 +484,7 @@ function onWorld(m: WorldMessage) {
   if (m.type === "pose") { livePose = m; livePoseAt = performance.timeOrigin + performance.now(); return; }
   if (m.type === "shots") { ownShots.push(...m.rays); if (m.numbers && hudPort) for (const n of m.numbers) addNumber(n); return; }
   else if (m.type === "profiles") profiles = m.profiles;
-  else if (m.type === "weapons") { weapons = m.weapons; pickups?.refresh(weapons); }
+  else if (m.type === "weapons") { weapons = m.weapons; pickups?.refresh(weapons); if (projectiles && m.projectiles) projectiles.looks = m.projectiles; else if (m.projectiles) pendingLooks = m.projectiles; }
   else if (m.type === "spawns") pickups?.setSpawns(m.spawns, m.gameModeId, weapons);
   else if (m.type === "map") loadMap(mapOverride || m.url, mapOverride ? pathOf(mapOverride) : m.name).catch((e) => { status = "map failed: " + e; });
   else if (m.type === "roster") {
@@ -477,7 +494,8 @@ function onWorld(m: WorldMessage) {
     for (const id of tagged) if (!roster.some((r) => r.id === id)) tagged.delete(id);
     const slots = new Set(roster.map((r) => r.slot));
     for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); held.delete(c); slotOf.delete(c); effects?.dropFeet(c); flashes?.drop(c); dropDeath(c); characters.delete(slot); characterSkin.delete(slot); }
-  } else if (m.type === "tick") { clock.push(m.buffer, m.sync); if (m.bullets) { pendingBullets.push({ tick: m.tick, list: m.bullets }); if (pendingBullets.length > 40) pendingBullets.shift(); }
+  } else if (m.type === "tick") { if (m.projectiles) projectilesByTick.set(m.tick, m.projectiles); if (projectilesByTick.size > 60) for (const k of projectilesByTick.keys()) { if (k < m.tick - 50) projectilesByTick.delete(k); else break; }
+    clock.push(m.buffer, m.sync); if (m.bullets) { pendingBullets.push({ tick: m.tick, list: m.bullets }); if (pendingBullets.length > 40) pendingBullets.shift(); }
     if (m.numbers && hudPort) { pendingNumbers.push({ tick: m.tick, list: m.numbers }); if (pendingNumbers.length > 40) pendingNumbers.shift(); } }
 }
 
@@ -710,6 +728,14 @@ function render() {
   }
   if (sky) sky.position.copy(camera.position);
   if (bullets) drawBullets(bullets, localNow, timeScale, takingOver, followed?.id);
+  if (projectiles && cur) {
+    const serverTick = cur[0], newProjectileTick = serverTick !== projectileTick;
+    projectileTick = serverTick;
+    projectiles.group.visible = effectsOn;
+    projectiles.frame({ prev: (prev && projectilesByTick.get(prev[0])) || NO_PROJECTILES, cur: projectilesByTick.get(serverTick) ?? NO_PROJECTILES, serverTick, newTick: newProjectileTick,
+      lerp: Math.max(0, Math.min(1, t)), now: localNow, dt, timeScale, camera, localId, playerAt: drawnPlayerAt });
+    projectilesMax = Math.max(projectilesMax, projectiles.count);
+  }
   drawTags();
   if (hudPort) drawNumbers();
 
@@ -748,7 +774,7 @@ function render() {
       following: followed?.name, mode, pickups: pickups ? { shown: pickups.shown.length, draws: pickups.draws } : undefined,
       tags: tags ? { shown: tags.shown, draws: tags.draws } : undefined,
       flashes: flashes ? { shown: flashes.shown, draws: flashes.draws, fired: flashes.fired } : undefined,
-      ragdolls: [...deaths.values()].filter((d) => d.ragdoll).length, dead: deaths.size, collisionTris: collision?.triangleCount, billboards: { slots: billboards.slots, shown: billboards.shown }, timeline, rawCache: raw?.stats,
+      ragdolls: [...deaths.values()].filter((d) => d.ragdoll).length, dead: deaths.size, collisionTris: collision?.triangleCount, billboards: { slots: billboards.slots, shown: billboards.shown }, projectiles: projectiles?.count, projectilesMax, timeline, rawCache: raw?.stats,
     };
     post(s);
     frames = 0; frameMsSum = 0; renderMsSum = 0; updateMsSum = 0; CharacterInstance.mixerMs = 0; statsAt = now;
@@ -789,6 +815,8 @@ async function init(m: InitMessage) {
   resize(m.width, m.height, m.dpr);
   effects = new PlayerEffects(scene, fetchBytes);
   bullets = new Bullets(scene, fetchBytes);
+  projectiles = new Projectiles(scene, fetchBytes, weaponTemplate);
+  if (pendingLooks) { projectiles.looks = pendingLooks; pendingLooks = null; }
   loadPublicTexture(fetchBytes, "muzzleflash.png").then((t) => viewModel.setFlashTexture(t)).catch(() => { /* no flash */ });
   tags = new NameTags(scene);
   flashes = new MuzzleFlashes(scene, Promise.all([loadPublicTexture(fetchBytes, "enemy_muzzle_flash.png"), loadPublicTexture(fetchBytes, "enemy_muzzle_flash_side.png")]).catch(() => null));

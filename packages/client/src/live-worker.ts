@@ -17,6 +17,7 @@ import schema from "../../protocol/schema/1-7-1.json" with { type: "json" };
 import { StateDecoder, type Schema, type StateView } from "../../protocol/src/decode.ts";
 import { SnapshotPacker, type WorldMessage } from "../../world/src/snapshot.ts";
 import { parseWeaponList, weaponIcons, weaponListOf } from "../../world/src/weapons.ts";
+import { packProjectiles, projectileLooks } from "../../world/src/projectiles.ts";
 import { hudState } from "../../hud/src/state.ts";
 import type { HudPortIn } from "../../hud/src/worker.ts";
 import type { TapEvent } from "./socket-tap.ts";
@@ -32,7 +33,7 @@ let packer = new SnapshotPacker();
 let mapUrl = "";
 let localId: string | null = null;
 let postBodies = false;
-const stats = { connections: 0, packets: 0, scansStopped: 0, notState: 0, decodeErrors: 0 };
+const stats = { connections: 0, packets: 0, scansStopped: 0, notState: 0, decodeErrors: 0, projectilesMax: 0 };
 const pending: WorldMessage[] = [];
 
 // the HUD: its state sent when it changes; the weapon list once (and on reconnects)
@@ -72,7 +73,7 @@ function onEventReply(json: string) {
   let reply: unknown;
   try { reply = JSON.parse(json); } catch { return; }
   const list = weaponListOf(reply);
-  if (list) { send({ type: "weapons", weapons: parseWeaponList(list) }); takeover.setWeapons(list); hudWeapons = weaponIcons(list); hudSend({ type: "weapons", list: hudWeapons }); }
+  if (list) { send({ type: "weapons", weapons: parseWeaponList(list), projectiles: projectileLooks(list) }); takeover.setWeapons(list); hudWeapons = weaponIcons(list); hudSend({ type: "weapons", list: hudWeapons }); }
 }
 
 function reset() {
@@ -111,8 +112,10 @@ function onTap(e: TapEvent) {
   const spawns = packer.spawns(g);
   if (spawns) send(spawns);
   const bullets = packer.bullets(g), numbers = packer.numbers(g, localId);
-  takeover.stateSounds(g, bullets, localId);
-  send({ type: "tick", tick: buffer[0], buffer, sync: typeof packet[0] === "number" ? packet[0] : 0, ...(bullets.length ? { bullets } : {}), ...(numbers.length ? { numbers } : {}) }, [buffer.buffer]);
+  const projectiles = packProjectiles(g);
+  if (projectiles.length > stats.projectilesMax) stats.projectilesMax = projectiles.length;
+  takeover.stateSounds(g, bullets, localId, projectiles);
+  send({ type: "tick", tick: buffer[0], buffer, sync: typeof packet[0] === "number" ? packet[0] : 0, ...(bullets.length ? { bullets } : {}), ...(numbers.length ? { numbers } : {}), ...(projectiles.length ? { projectiles } : {}) }, [buffer.buffer]);
   updateHud();
   if (stats.packets % 40 === 0) post({ type: "live", ...stats, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState });
 }

@@ -34,7 +34,8 @@ export interface RosterEntry { slot: number; id: string; name: string; team: num
 /** One server state. sync: the packet's clock channel ([sync, echoTick, body]); 0 when unknown. */
 /** numbers: the server's damage numbers first seen in this state (step 3.5b), each shown only if the
  *  camera sees the point eye (the target's middle: ev.io's 1 m above its feet) */
-export interface TickMessage { type: "tick"; tick: number; buffer: Float32Array; sync: number; bullets?: NewBullet[]; numbers?: ServerNumber[] }
+/** projectiles: the state's (none: an empty list; step 3.7a) */
+export interface TickMessage { type: "tick"; tick: number; buffer: Float32Array; sync: number; bullets?: NewBullet[]; numbers?: ServerNumber[]; projectiles?: import("./projectiles.ts").ProjectileState[] }
 export interface ServerNumber { n: DamageNumber; eye: [number, number, number] }
 /**
  * A bullet the server announced in this state (events.newBullets), first seen now: its owner and
@@ -55,7 +56,7 @@ export interface LocalMessage { type: "local"; id: string | null }
  */
 export interface ProfilesMessage { type: "profiles"; profiles: Record<string, Record<string, string>> }
 /** ev.io's weapon list, reduced to what drawing needs (see weapons.ts). */
-export interface WeaponsMessage { type: "weapons"; weapons: import("./weapons.ts").WeaponTable }
+export interface WeaponsMessage { type: "weapons"; weapons: import("./weapons.ts").WeaponTable; projectiles?: Record<number, import("./projectiles.ts").ProjectileLook> }
 /** The weapon spawns' state, by map spawn index, and the game mode; sent when it changes. */
 export interface SpawnsMessage { type: "spawns"; spawns: Record<number, import("./weapons.ts").SpawnState>; gameModeId: string }
 /** The predicted local player at the end of a tick: what the first-person camera and gun read. */

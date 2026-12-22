@@ -243,6 +243,7 @@ async function start() {
     camera(m: Omit<Extract<RenderIn, { type: "camera" }>, "type">) { send({ type: "camera", ...m }); },
     probe: () => new Promise((r) => { probeReply = r; send({ type: "probe" }); }),
     perf(m: Omit<Extract<RenderIn, { type: "perf" }>, "type">) { send({ type: "perf", ...m }); },
+    keys: () => ({ ...reader.config.keyCodeToActionMap }),
     takeover(on: boolean) { if (on) askTakeover(); else giveBack("asked"); },
     get takeoverState() { return { on: gate.on, note: takeoverNote, stats: takeoverStats }; },
   };

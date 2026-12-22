@@ -1,3 +1,4 @@
+import { flashAlpha } from "../../world/src/projectiles.ts";
 // What the HUD shows, worked out from ev.io's game state (M3 step 3.5) in the net worker, so the HUD
 // worker gets a small plain object only when something it shows has changed. As ev.io's HUD module
 // (updateStateOnTick, updateOwnHealthbar, updateOwnStamina, updateActiveAbilityCooldowns,
@@ -63,6 +64,8 @@ export interface HudState {
   timer: string;
   /** a reload in progress: ticks left of all, and a tick's length (ms); null none */
   reload: { left: number; total: number; tickMs: number } | null;
+  /** a flash grenade's white (ev.io's #flashWhiteDiv, PlayerState.getFlashAlpha): null none (step 3.7a) */
+  flash: { strength: number; since: number; timeScale: number; tickMs: number } | null;
 }
 
 /** The predicted values that replace the state's while we play (the HUD then answers at once). */
@@ -116,5 +119,7 @@ export function hudState(g: Record<string, any>, localId: string | null, weaponO
   const tickMs = 50 * (room.isDoubleTicks ? 0.5 : 1); // TICK_LENGTH_MILLIS
   const reload = left >= 1 && total > 0 && health > 0 && panels ? { left, total, tickMs } : null;
 
-  return { panels, health, armor: Number(p.armor) || 0, stamina: energyOf("mana"), cards, weapons: list, timer, reload };
+  const strength = Number(p.lastFlashStrength) || 0, since = Number(p.ticksSinceLastFlash), timeScale = Number(room.timeScale) || 1;
+  const flash = strength > 0 && Number.isFinite(since) && flashAlpha(timeScale, strength, since, 0) > 0 ? { strength, since, timeScale, tickMs } : null;
+  return { panels, health, armor: Number(p.armor) || 0, stamina: energyOf("mana"), cards, weapons: list, timer, reload, flash };
 }
