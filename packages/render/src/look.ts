@@ -6,6 +6,7 @@
 // multiplied by PI in the shader; r184 dropped that, so those intensities are multiplied by PI here.
 // Light probes were not scaled in r116 and are not here.
 import * as THREE from "three/webgpu";
+import { EYE_HEIGHT, EYE_HEIGHT_DUCKED } from "./eye.ts";
 
 export const LEGACY_LIGHT_SCALE = Math.PI;
 
@@ -30,8 +31,8 @@ export function applyLegacyColour(renderer: THREE.WebGPURenderer): void {
 export const GAME = {
   DEFAULT_FOV: 90,
   DEFAULT_CAMERA_FAR: 1000,
-  PLAYER_HEIGHT_CAMERA: 1.8,
-  PLAYER_HEIGHT_DUCKED_CAMERA: 1,
+  PLAYER_HEIGHT_CAMERA: EYE_HEIGHT,
+  PLAYER_HEIGHT_DUCKED_CAMERA: EYE_HEIGHT_DUCKED,
   THIRD_PERSON_CAM_DIST: 6.4,
   THIRD_PERSON_CAM_OFFSET_X: 0.7,
   THIRD_PERSON_CAM_OFFSET_Y: 1,

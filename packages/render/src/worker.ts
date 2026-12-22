@@ -25,6 +25,7 @@ import { Projectiles } from "./projectiles.ts";
 import type { ProjectileState } from "../../world/src/projectiles.ts";
 import type { NewBullet, ServerNumber } from "../../world/src/snapshot.ts";
 import { fieldOfView, placeEye, ViewModel, zoomLevel, type FovSettings, type FpFrame } from "./first-person.ts";
+import { poseLerp } from "./eye.ts";
 import { WEAPON_SKIN_FIELDS } from "../../world/src/weapons.ts";
 import { crosshairState, sameCrosshair, type CrosshairMessage } from "../../client/src/crosshair.ts";
 import { placeNumber, type DamageNumber, type ScreenNumber } from "../../world/src/damage-numbers.ts";
@@ -63,7 +64,7 @@ export interface DrawMessage { type: "draw"; on: boolean }
 export interface TraceMessage { type: "trace"; frames: number }
 export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage | TraceMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
-export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; gapMax?: number; workMax?: number; slowFrames?: number; fetchedFiles?: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number }; projectiles?: number; projectilesMax?: number }
+export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; gapMax?: number; workMax?: number; slowFrames?: number; fetchedFiles?: number; /** server states waiting to be drawn */ behind?: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number }; projectiles?: number; projectilesMax?: number }
 
 const DEFAULT_SKIN = "/sites/default/files/skins/default_2.evskin";
 const ZOMBIE_SKIN = "/sites/default/files/skins/zombiebot_0.evskin";
@@ -863,11 +864,8 @@ function render() {
     deathCamera(local!, dt); camBranch = "death";
   } else if (mode === "first" && livePose && followed === local && performance.timeOrigin + performance.now() - livePoseAt < 250) {
     takingOver = true;
-    // our own prediction, drawn one tick behind as ev.io draws it: lerp(previous tick, last tick)
-    // past 1 (up to half a tick) the motion goes on at the tick's velocity: the next tick is computed on
-    // the page's frame and handed over between threads, so it comes a few ms after a frame of ours wanted
-    // it; capped at 1 the camera stood still for that frame and jumped the next (M4 4.4 stutter)
-    const lp = livePose, lerp = Math.min(1.5, Math.max(0, (performance.timeOrigin + performance.now() - lp.at) / lp.period));
+    // our own prediction, drawn one tick behind as ev.io draws it: lerp(previous tick, last tick) (eye.ts)
+    const lp = livePose, lerp = poseLerp(lp, performance.timeOrigin + performance.now());
     const newTick = lp.tick !== poseTick;
     poseTick = lp.tick;
     if (newTick && lp.cur.crouching !== lp.prev.crouching) crouchTick = lp.tick;
@@ -962,7 +960,7 @@ function render() {
     const info = renderer.info.render;
     const s: RenderStats = {
       type: "stats", backend, fps: Math.round((frames * 1000) / (now - statsAt)), frameMs: +(frameMsSum / frames).toFixed(2),
-      gapMax: Math.round(gapMax), workMax: Math.round(workMax), slowFrames, fetchedFiles,
+      gapMax: Math.round(gapMax), workMax: Math.round(workMax), slowFrames, fetchedFiles, behind: clock.backlog,
       renderMs: +(renderMsSum / frames).toFixed(2), updateMs: +(updateMsSum / frames).toFixed(2), mixerMs: +(CharacterInstance.mixerMs / frames).toFixed(2), gpuMs: gpuMs === undefined ? undefined : +gpuMs.toFixed(2),
       gpuTimer: gpuTiming ? ((renderer.backend as any).device?.features?.has("timestamp-query") ? "timestamp-query" : "unavailable") : undefined,
       drawCalls: info.drawCalls, triangles: info.triangles, players: characters.size, map: mapName, status, mapStats,

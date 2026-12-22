@@ -34,7 +34,7 @@ test("view clock: positive sync lengthens the tick; a long queue is cut", () => 
   const k = new ViewClock<number>();
   k.push(0, 0);
   k.frame(0);
-  for (let i = 1; i <= 20; i++) k.push(i, 0);
+  for (let i = 1; i <= 10; i++) k.push(i, 0); // (more than 10 jump to the newest: view-clock-pause.test)
   for (let t = 1; t <= 8; t++) k.frame(t * 50 + 1);
   assert.equal(k.skipped, 1);
   assert.equal(k.view1, 9, "8 ticks took 8 packets and skipped 1");

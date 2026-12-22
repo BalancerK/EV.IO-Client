@@ -10,6 +10,13 @@
 //     ticks sends its frames with each of them (ev.io keeps them until the frame's last tick);
 //   - more than 2 queued states for over 5 ticks: one state is skipped (ev.io's "Skipping a server
 //     state to keep up").
+//   - Ours only (M4 4.4): the tick's length follows the NEWEST state's sync, not the consumed one's. The
+//     sync is the server's count of our inputs it holds (0: on time). After a network stall our inputs
+//     reach it in a burst; the states it sends meanwhile say +15..+20 (slow down), and they wait in our
+//     queue. ev.io slows its ticks by each of them as it consumes them, a second after the server's
+//     buffer is empty again: it falls up to 8 ticks behind, the server runs our player before our input
+//     for the tick arrives (moves and throws land late), and sync -1 brings it back by 1 tick in 25
+//     (~10 s). The newest sync is the server's view now; the skip rule still uses the consumed one.
 // Tick numbers continue ev.io's own (from its last input packet), so the server sees one client.
 //
 // Prediction runs ev.io's movement code, handed in at runtime as source text (the UI Enhancer's
@@ -107,6 +114,10 @@ export class Takeover {
   private prevTime = 0;
   private acc = 0;
   private serverSync = 0;
+  /** the newest state's sync: what the tick's length follows */
+  private latestSync = 0;
+  /** harness: time ticks by the consumed state's sync, as ev.io does (tools/headless.ts EVIO_SYNC=consumed) */
+  evioClockRule = false;
   private steady = 0;
   private localTick = 0;
   private aheadOfServer = 0;
@@ -205,6 +216,7 @@ export class Takeover {
     this.queue = [];
     this.frames = [];
     this.aheadOfServer = 0;
+    this.latestSync = 0;
     this.view0 = this.view1 = { tick: view.tick ?? 0, tickVer: view.tickVer ?? 0 };
     this.alive = false;
     this.active = this.stats.active = true;
@@ -225,6 +237,7 @@ export class Takeover {
     const players = view.fullGameState.players ?? {};
     this.stats.joinState = localId ? players[localId]?.joinState ?? "absent" : "no id";
     if (!this.active) return;
+    this.latestSync = sync;
     this.queue.push({ tick: view.tick ?? 0, tickVer: view.tickVer ?? 0, sync, echo, players, damage: view.fullGameState.events?.damageEvents ?? {}, ticksLeft: Number(view.fullGameState.ticksLeftInRound ?? 1), matchState: Number(view.fullGameState.matchState ?? 0) });
   }
 
@@ -237,7 +250,7 @@ export class Takeover {
     this.acc += dt;
     this.prevTime = t;
     if (this.acc > 1000) this.acc = TICK_MS * 2; // a stall (tab in the background): do not replay seconds
-    const period = TICK_MS + this.serverSync * SYNC_ADJUST;
+    const period = TICK_MS + (this.evioClockRule ? this.serverSync : this.latestSync) * SYNC_ADJUST;
     const packets: Uint8Array[] = [], rays: string[] = [], bullets: number[] = [], numbers: DamageNumber[] = [];
     while (this.acc > period) {
       this.acc -= period;

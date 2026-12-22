@@ -8,11 +8,15 @@
 //   hold still until the next packet).
 // - A queue that stays long is cut: after more than SKIP_AFTER steady ticks with more than SKIP_QUEUE
 //   packets waiting, the oldest is dropped.
+// - Ours only (M4 4.4): more than CATCH_UP packets waiting (half a second) jumps to the newest. ev.io's
+//   clock runs every frame, so its queue never grows; ours stops while our canvas is hidden (ev.io's menu,
+//   ev.io playing before a takeover), and the rule above then took ~15 s to work through the backlog: the
+//   world was drawn 2-3 s late (the user saw an impulse grenade's blast 3 s after throwing it).
 // - Between ticks, states are interpolated by subtick = (time into the tick) / TICK, not clamped (a
 //   tick longer than TICK extrapolates a little, as in ev.io).
 
 export const TICK_MS = 50;
-const SYNC_STEP = 2, SKIP_AFTER = 5, SKIP_QUEUE = 2;
+const SYNC_STEP = 2, SKIP_AFTER = 5, SKIP_QUEUE = 2, CATCH_UP = 10;
 
 export class ViewClock<T> {
   view0: T | null = null;
@@ -34,6 +38,9 @@ export class ViewClock<T> {
 
   push(state: T, sync: number): void { this.inbox.push({ state, sync }); }
 
+  /** States waiting to be drawn: how many ticks behind the newest one the drawing is. */
+  get backlog(): number { return this.inbox.length + this.queue.length; }
+
   /** Advances to time now (ms); returns true when the views changed. */
   frame(now: number): boolean {
     if (this.last < 0) this.last = now;
@@ -44,6 +51,7 @@ export class ViewClock<T> {
       if (!this.inbox.length) return false;
       this.started = true;
       this.queue.push(...this.inbox.splice(0));
+      if (this.queue.length > CATCH_UP) { const cut = this.queue.length - SKIP_QUEUE; this.queue.splice(0, cut); this.skipped += cut; }
       this.sync = this.queue.length - 1;
       this.view0 = this.view1 = this.queue.shift()!.state;
       this.acc = 0;
@@ -61,6 +69,7 @@ export class ViewClock<T> {
   private tick(catchingUp: boolean): void {
     this.ticks++;
     this.queue.push(...this.inbox.splice(0));
+    if (this.queue.length > CATCH_UP) { const cut = this.queue.length - SKIP_QUEUE; this.queue.splice(0, cut); this.skipped += cut; this.steady = 0; }
     if (catchingUp) this.steady = 0;
     this.steady = this.sync >= 0 ? this.steady + 1 : 0;
     if (this.steady > SKIP_AFTER && this.queue.length > SKIP_QUEUE) { this.queue.shift(); this.skipped++; this.steady = 0; }

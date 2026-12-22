@@ -26,6 +26,8 @@ import * as THREE from "three/webgpu";
 import type { FpPlayer } from "../../world/src/snapshot.ts";
 import type { FirstPersonData } from "../../world/src/weapons.ts";
 import { GAME } from "./look.ts";
+import type { FpFrame } from "./eye.ts";
+export { placeEye, type FpFrame } from "./eye.ts";
 
 const GUN_FOV = 70, ZOOM_DURATION = 0.35;
 const WEAPON_POV_BASE = [0.22, -0.3, -0.57] as const;
@@ -36,17 +38,6 @@ const SPRINT_ROT = [0.2, 1.1, 0] as const, SPRINT_POS = [-0.4, 0, 0] as const;
 
 /** ev.io's Fd.pushDirection: towards `to` by at most `step`. */
 export const push = (from: number, to: number, step: number) => (to > from ? from + Math.min(to - from, step) : from - Math.min(from - to, step));
-
-/** One frame of first person: the predicted ticks and the time between them. */
-export interface FpFrame {
-  cur: FpPlayer; prev: FpPlayer;
-  /** cur's tick and the frame's place after it (ev.io: localTick, lerpTime; localTickExact = tick + lerp) */
-  tick: number; lerp: number; newTick: boolean;
-  timeScale: number;
-  /** look including the frame's own input */
-  yaw: number; pitch: number;
-  held: ReadonlySet<number>;
-}
 
 /** ev.io's getCurrentZoomLvl: 0 unzoomed .. 1 zoomed, moving over 1/.35 ticks after a switch. */
 export function zoomLevel(p: FpPlayer, lerp: number, timeScale: number): number {
@@ -63,27 +54,6 @@ export function fieldOfView(s: FovSettings, weapon: FirstPersonData | undefined,
   return s.horizontalFOV ? (2 * Math.atan(Math.tan((0.5 * fov * Math.PI) / 180) / aspect) * 180) / Math.PI : fov;
 }
 
-/** ev.io's setFPCam. crouchTick: the tick crouching last changed (kept by the caller). */
-export function placeEye(camera: THREE.Camera, f: FpFrame, crouchTick: number): void {
-  const { cur, prev, lerp } = f;
-  const tickExact = f.tick + lerp;
-  if (cur.justTeleported) camera.position.set(...cur.position);
-  else camera.position.set(prev.position[0] + (cur.position[0] - prev.position[0]) * lerp, prev.position[1] + (cur.position[1] - prev.position[1]) * lerp, prev.position[2] + (cur.position[2] - prev.position[2]) * lerp);
-  const H = GAME.PLAYER_HEIGHT_CAMERA, HD = GAME.PLAYER_HEIGHT_DUCKED_CAMERA;
-  const s = (tickExact - crouchTick) * f.timeScale;
-  if (s <= 10) {
-    const l = Math.sin(Math.min(s / Math.PI, 0.5 * Math.PI));
-    camera.position.y += cur.crouching ? H - l * (H - HD) : HD + l * (H - HD);
-  } else camera.position.y += cur.crouching ? HD : H;
-  const c = ((cur.ticksSinceBounceGround + lerp) / 20) * 2 * f.timeScale;
-  if (c < 0.6) {
-    const u = c < 0.25 ? -Math.sin(2 * Math.PI * c) * cur.lastBounceGroundStrength : (0.5 * -Math.sin(3 * Math.PI * (c - 0.1)) - 0.5) * cur.lastBounceGroundStrength;
-    camera.position.y -= u;
-  }
-  camera.rotation.set(f.pitch, f.yaw, 0);
-}
-
-/** What the gun does this frame besides moving: a shot, and the player's options. */
 export interface GunOptions {
   hideWhenAiming: boolean;
   /** whether a segment is clear (the sun ray), or null before the map */
