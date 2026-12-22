@@ -85,7 +85,7 @@ async function start() {
   // "Killed by". ev.io keeps them up to date as it sleeps; none has a stacking parent, so z-index lifts them.
   const raise = document.createElement("style");
   raise.id = "evio-client-raise";
-  raise.textContent = "#chat-window,#chat_input,.chat-input-sending-to,#statsTableDivCont,#killMessagesDiv,#my_kill_div,#killed_by_div{z-index:2147483647!important}";
+  raise.textContent = "#chat-window,#chat_input,.chat-input-sending-to,#statsTableDivCont,#killMessagesDiv,#my_kill_div,#killed_by_div,html.in_menu #game_menu_overlay{z-index:2147483647!important}";
   document.documentElement.append(canvas, hudCanvas, label);
   let mode: Mode = config.mode;
   const layout = () => {
@@ -99,13 +99,22 @@ async function start() {
   };
   layout();
   addEventListener("keydown", (e) => {
-    if (e.code === "F9") { if (gate.on) giveBack("F9"); else { mode = mode === "pip" ? "full" : mode === "full" ? "off" : "pip"; layout(); } }
-    if (e.code === "F8" && !e.repeat) { if (gate.on) giveBack("F8"); else askTakeover(); }
+    if (e.code === "F9") { resumeAfterMenu = false; if (gate.on) giveBack("F9"); else { mode = mode === "pip" ? "full" : mode === "full" ? "off" : "pip"; layout(); } }
+    if (e.code === "F8" && !e.repeat) { resumeAfterMenu = false; if (gate.on) giveBack("F8"); else askTakeover(); }
   }, true);
 
   const scoreboard = (on: boolean) => document.getElementById("statsTableDivCont")?.classList.toggle("isVisibleByTab", on);
   // ---- takeover (M3) ----
   let takeoverStats: any = null, takeoverNote = "", wantTakeover = false, modeBefore: Mode = mode;
+  // ev.io's menu during a takeover (a new map in battle royale, CLICK TO PLAY): ev.io plays its menu and
+  // restarts its tick count, so we give the game back and take over again once it is back in the match,
+  // which starts our ticks from its new count (step 3.7b)
+  let resumeAfterMenu = false;
+  setInterval(() => {
+    const menu = document.documentElement.classList.contains("in_menu");
+    if (gate.on && menu) { giveBack("ev.io's menu"); resumeAfterMenu = true; }
+    else if (resumeAfterMenu && !gate.on && !menu && liveStats?.localId) askTakeover();
+  }, 250);
   const reader = new InputReader(readInputConfig(null));
   const physics = config.physicsBase
     ? Promise.all(["three.core.min.js", "three.module.min.js", "physics_extracted.js"].map(async (f) => [f, await (await fetch(config.physicsBase + f)).text()] as const))
@@ -128,7 +137,7 @@ async function start() {
     takeoverStats = m.stats;
     if (m.started && !gate.on) {
       // asleep from here: ev.io's input is not sent, and it draws a few frames a second
-      gate.on = true; frames.asleep = true; wantTakeover = false; takeoverNote = "";
+      gate.on = true; frames.asleep = true; wantTakeover = false; takeoverNote = ""; resumeAfterMenu = false;
       modeBefore = mode; mode = "full"; layout();
       hudCanvas.style.display = "block"; sendHud({ type: "show", on: true });
       document.head?.append(raise);
@@ -163,7 +172,12 @@ async function start() {
     raf(sample);
   };
   // our input: ev.io hears none of it while it sleeps (these run first: installed before ev.io's)
-  const own = (e: Event) => { if (gate.on && e.isTrusted) e.stopImmediatePropagation(); return gate.on; };
+  // ev.io's menu (html.in_menu: a new map, CLICK TO PLAY): shown over our canvas, and its clicks and keys
+  // are ev.io's, so it can take the pointer lock and tell the server we play (step 3.7b)
+  const inMenu = () => document.documentElement.classList.contains("in_menu");
+  const own = (e: Event) => { if (!gate.on) return false; if (inMenu()) { reader.releaseAll(); return false; } if (e.isTrusted) e.stopImmediatePropagation(); return true; };
+  // the pointer lock: ours, or ev.io's canvas's after its menu took it
+  const locked = () => !!document.pointerLockElement;
   // ev.io's chat: Enter goes to ev.io (it opens its chat input); while a text field has the focus
   // every key is ev.io's (typing), and ours are let go. Tab: ev.io's scoreboard, while held.
   const typing = () => { const a = document.activeElement as HTMLElement | null; return !!a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.isContentEditable); };
@@ -182,11 +196,11 @@ async function start() {
   }, true);
   addEventListener("mousedown", (e) => {
     if (!own(e)) return;
-    if (document.pointerLockElement !== canvas) { canvas.requestPointerLock?.()?.catch?.(() => {}); return; }
+    if (!locked()) { canvas.requestPointerLock?.()?.catch?.(() => {}); return; }
     reader.down(-1 - e.button);
   }, true);
   addEventListener("mouseup", (e) => { if (own(e)) reader.up(-1 - e.button); }, true);
-  addEventListener("mousemove", (e) => { if (own(e) && document.pointerLockElement === canvas) reader.move(e.movementX, e.movementY); }, true);
+  addEventListener("mousemove", (e) => { if (own(e) && locked()) reader.move(e.movementX, e.movementY); }, true);
   addEventListener("wheel", (e) => { if (own(e)) reader.wheel(e.deltaY); }, { capture: true, passive: true });
   addEventListener("blur", () => reader.releaseAll());
   if (config.takeover) {
@@ -237,7 +251,7 @@ async function start() {
     raf(tick);
   }
   g.__evioClient = {
-    get stats() { return { render: renderStats, live: liveStats, pageFrames, sounds: audio.stats, soundError: audio.lastError, audioState: (audio as any).ctx?.state ?? "none", howler: !!g.Howler, howl: !!g.Howl }; },
+    get stats() { return { render: renderStats, live: liveStats, takeover: takeoverStats, pageFrames, sounds: audio.stats, soundError: audio.lastError, audioState: (audio as any).ctx?.state ?? "none", howler: !!g.Howler, howl: !!g.Howl }; },
     setMode(m: Mode) { mode = m; layout(); },
     players: () => new Promise((r) => { playersReply = r; net!.postMessage({ type: "players" }); }),
     camera(m: Omit<Extract<RenderIn, { type: "camera" }>, "type">) { send({ type: "camera", ...m }); },

@@ -41,6 +41,8 @@ let cv: OffscreenCanvas | null = null, g: OffscreenCanvasRenderingContext2D | nu
 let w = 0, h = 0, dpr = 1, shown = false, dirty = true, frameAsked = false;
 let state: HudState | null = null, stateAt = 0;
 let numbers: ScreenNumber[] = [];
+/** ev.io's spec_target_div while spectating (step 3.7b) */
+let caption: { name: string; freeKey: boolean } | null = null;
 let keys: Record<string, number> = {};
 let abilityImgs: Record<string, { l0: ImageBitmap | OffscreenCanvas; l1: ImageBitmap }> = {};
 let bulletsImg: ImageBitmap | null = null;
@@ -173,18 +175,35 @@ function bar2(x: number, y: number, bh: number, fill: number, color: string) {
   g!.fillStyle = color; g!.fillRect(x, y, fw, bh);
 }
 
+/** ev.io's spectator caption: "Following player <name>" (the name yellow) or "Free camera mode", and "[P] for free camera mode". */
+function drawCaption(c: { name: string; freeKey: boolean }) {
+  const ctx = g!, y = 80;
+  if (c.name) {
+    const a = "Following player ";
+    ctx.font = `500 20px ${FONT}`;
+    const wa = ctx.measureText(a).width, wb = ctx.measureText(c.name).width, x0 = w / 2 - (wa + wb) / 2;
+    text(a, x0, y, 20, "#fff");
+    text(c.name, x0 + wa, y, 20, "yellow");
+  } else text("Free camera mode", w / 2, y, 20, "#fff", "center");
+  if (c.freeKey) text(`[${keyLabel(39, keys)}] for free camera mode`, w / 2, y + 24, 15, "#fff", "center");
+}
+
 function drawTimer(t: string) {
   const c = g!;
   c.font = `500 24px ${FONT}`; (c as any).letterSpacing = "3px";
-  const tw = c.measureText(t).width, iconW = 25, total = iconW + tw;
+  // the clock icon only before a time ("Next game in m:ss" has none)
+  const icon = /^\d/.test(t);
+  const tw = c.measureText(t).width, iconW = icon ? 25 : 0, total = iconW + tw;
   (c as any).letterSpacing = "0px";
   const x0 = w / 2 - total / 2, cy = 25;
   // the clock (ev.io: glyphicon-time, 22 px)
-  c.shadowColor = "#000"; c.shadowBlur = 2 * dpr;
-  c.strokeStyle = "#fff"; c.lineWidth = 2.2;
-  c.beginPath(); c.arc(x0 + 10, cy, 9.5, 0, Math.PI * 2); c.stroke();
-  c.beginPath(); c.moveTo(x0 + 10, cy - 6); c.lineTo(x0 + 10, cy); c.lineTo(x0 + 14, cy + 2.5); c.stroke();
-  c.shadowColor = "transparent"; c.shadowBlur = 0;
+  if (icon) {
+    c.shadowColor = "#000"; c.shadowBlur = 2 * dpr;
+    c.strokeStyle = "#fff"; c.lineWidth = 2.2;
+    c.beginPath(); c.arc(x0 + 10, cy, 9.5, 0, Math.PI * 2); c.stroke();
+    c.beginPath(); c.moveTo(x0 + 10, cy - 6); c.lineTo(x0 + 10, cy); c.lineTo(x0 + 14, cy + 2.5); c.stroke();
+    c.shadowColor = "transparent"; c.shadowBlur = 0;
+  }
   text(t, x0 + iconW, 33, 24, "#fff", "left", 3);
 }
 
@@ -212,6 +231,7 @@ function draw() {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (state.panels) drawPanels(state);
   if (state.timer) drawTimer(state.timer);
+  if (caption) drawCaption(caption);
   if (state.reload && drawReload(state.reload, now)) ask();
   drawNumbers();
   if (state.flash && drawFlash(state.flash, now)) ask();
@@ -249,7 +269,10 @@ self.onmessage = (ev: MessageEvent<HudIn>) => {
   if (m.type === "init") {
     cv = m.canvas; g = cv.getContext("2d"); w = m.w; h = m.h; dpr = m.dpr;
     m.port.onmessage = (e) => onPort(e.data);
-    m.render.onmessage = (e) => { if (e.data?.type === "numbers") { numbers = e.data.list; changed(); } };
+    m.render.onmessage = (e) => {
+      if (e.data?.type === "numbers") { numbers = e.data.list; changed(); }
+      else if (e.data?.type === "spectating") { caption = e.data.caption; changed(); }
+    };
     resize(); void loadFont();
   } else if (m.type === "size") { w = m.w; h = m.h; dpr = m.dpr; resize(); }
   else if (m.type === "show") { shown = m.on; changed(); }

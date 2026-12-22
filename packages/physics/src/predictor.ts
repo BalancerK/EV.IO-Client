@@ -50,7 +50,20 @@ const RING = 20;
 const VECTORS = new Set(["position", "velocity", "lastWallJumpAngle", "lastHitOrigin", "lastHitVec", "lastHitMyPosition", "lastHitPosition"]);
 const NESTED = new Set(["attributes", "lastDamageActor"]);
 
-interface Entry { tick: number; serverTick: number; frames: InputFrame[]; fired: boolean; after: Record<string, unknown> }
+/**
+ * The server's view a tick was predicted under (ev.io's serverView1): its local player and the round.
+ * ticksLeft: fullGameState.ticksLeftInRound; tick: that state's tick; matchState 1 and 2: between rounds.
+ */
+export interface ServerContext { player: Record<string, any>; ticksLeft: number; tick: number; matchState: number }
+interface Entry { tick: number; serverTick: number; frames: InputFrame[]; fired: boolean; after: Record<string, unknown>; server: ServerContext | null }
+
+/** ev.io's applyServerPlayerState: the fields the server owns, copied into the predicted player every tick. */
+export const SERVER_OWNED = ["joinState", "abilityBuild", "attributes", "primaryWeaponId", "currentPrimaryWeaponId", "ticksSinceLastDeath",
+  "items", "scale", "collisionScale", "mana", "mana2", "mana3", "mana4", "mana5", "mana6", "mana7", "mana8", "health", "armor",
+  "deadCounter", "lastDamageActor", "ticksSinceLastDamage", "lastHitOrigin", "lastHitByWeaponId", "lastHitVec", "lastHitMyPosition",
+  "lastHitPosition", "invincibleCountdown", "joinCounter", "dmagedByPerc", "lastTickBuildChange", "ticksSinceLastFlash",
+  "lastFlashStrength", "godMode", "displayName", "name", "playerScore", "uid", "team", "roles", "clanInsignia", "clanDeployed",
+  "isBot", "botStrength", "isBoss", "isZombie", "fractalUid", "elo", "bonusNFTMultiplier"] as const;
 
 /** maxError: the largest distance between our position and the server's for the same tick */
 export interface PredictorStats { ticks: number; checked: number; corrections: number; noMatch: number; replayed: number; lastDiff: string; maxError: number }
@@ -88,20 +101,23 @@ export class Predictor {
   fromDecoded(p: Record<string, any>): Ps {
     const V = this.phys._THREE.Vector3;
     const ps = this.phys.createPlayerState(p.id, p.position ?? { x: 0, y: 0, z: 0 }, p.yaw ?? 0);
-    for (const [k, v] of Object.entries(p)) {
-      const q = this.toQ[k];
-      if (!q || v === undefined) continue;
-      if (VECTORS.has(k) && v && typeof v === "object") ps[q] = new V(v.x, v.y, v.z);
-      else if (NESTED.has(k) && v && typeof v === "object") ps[q] = this.translate(v, ps[q]);
-      else if (k === "weapons" && v && typeof v === "object") {
-        const w: Record<string, unknown> = {};
-        for (const [id, slot] of Object.entries(v as Record<string, any>)) w[id] = this.translate(slot, {});
-        ps[q] = w;
-      } else if (Array.isArray(v)) ps[q] = v.slice();
-      else if (v && typeof v === "object") ps[q] = { ...v };
-      else ps[q] = v;
-    }
+    for (const [k, v] of Object.entries(p)) this.assign(ps, k, v, V);
     return ps;
+  }
+
+  /** One decoded field into a physics player (vectors and nested objects copied). */
+  private assign(ps: Ps, k: string, v: any, V: new (x: number, y: number, z: number) => unknown): void {
+    const q = this.toQ[k];
+    if (!q || v === undefined) return;
+    if (VECTORS.has(k) && v && typeof v === "object") ps[q] = new V(v.x, v.y, v.z);
+    else if (NESTED.has(k) && v && typeof v === "object") ps[q] = this.translate(v, ps[q]);
+    else if (k === "weapons" && v && typeof v === "object") {
+      const w: Record<string, unknown> = {};
+      for (const [id, slot] of Object.entries(v as Record<string, any>)) w[id] = this.translate(slot, {});
+      ps[q] = w;
+    } else if (Array.isArray(v)) ps[q] = v.slice();
+    else if (v && typeof v === "object") ps[q] = { ...v };
+    else ps[q] = v;
   }
 
   private translate(o: Record<string, unknown>, into: Record<string, unknown> | undefined): Record<string, unknown> {
@@ -137,6 +153,19 @@ export class Predictor {
   }
 
   /** Start (or restart) predicting from a server state of the player. */
+  /** The latest server view (step 3.7b): its owned fields go into each tick predicted from now on. */
+  server: ServerContext | null = null;
+
+  /** ev.io's applyServerPlayerState then its round gate: false when the player does not tick (ev.io's
+   *  onTick returns before PlayerState.tick between rounds, and skips it while the round's time is out). */
+  private applyServer(ps: Ps, c: ServerContext | null, serverTick: number): boolean {
+    if (!c) return true;
+    const V = this.phys._THREE.Vector3;
+    for (const k of SERVER_OWNED) this.assign(ps, k, c.player[k], V);
+    if (c.matchState === 1 || c.matchState === 2) return false;
+    return c.ticksLeft - (serverTick - c.tick) > 0;
+  }
+
   reset(player: Record<string, any>): void {
     this.ps = this.fromDecoded(player);
     this.ring.length = 0;
@@ -148,9 +177,10 @@ export class Predictor {
    */
   step(tick: number, frames: InputFrame[], serverTick: number, fired = false): void {
     if (!this.ps) return;
-    this.simulate(this.ps, frames, serverTick, fired);
+    const server = this.server;
+    if (this.applyServer(this.ps, server, serverTick)) this.simulate(this.ps, frames, serverTick, fired);
     this.stats.ticks++;
-    this.ring.push({ tick, serverTick, frames, fired, after: this.snapshot(this.ps) });
+    this.ring.push({ tick, serverTick, frames, fired, after: this.snapshot(this.ps), server });
     if (this.ring.length > RING) this.ring.shift();
   }
 
@@ -176,7 +206,7 @@ export class Predictor {
     this.ring[i].after = this.snapshot(this.ps);
     for (let j = i + 1; j < this.ring.length; j++) {
       const e = this.ring[j];
-      this.simulate(this.ps, e.frames, e.serverTick, e.fired);
+      if (this.applyServer(this.ps, e.server, e.serverTick)) this.simulate(this.ps, e.frames, e.serverTick, e.fired);
       e.after = this.snapshot(this.ps);
       this.stats.replayed++;
     }
@@ -251,6 +281,9 @@ export class Predictor {
       ps.Qqg4go0 += f.look[0] || 0;
       ps.Qcrzrpr = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, ps.Qcrzrpr + (f.look[1] || 0)));
     }
+    // ev.io's PlayerState.tick acts only for a player alive and not held: deadCounter > 0 (dead, or the
+    // server's freeze before and between rounds, step 3.7b) or no health stops everything below
+    if (ps.Qpjho15 > 0 || ps.Qq7zdfv <= 0) return;
     const gs = { Qbu40n9: 1, Qwhlcfo: serverTick, Qsvkg5s: this.settings };
     // every player's capsule into the collision world (sim: _syncPhysWorldCapsules)
     const all = { ...this.peers, [ps.Q7q6byi]: ps };

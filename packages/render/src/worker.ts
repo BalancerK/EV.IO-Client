@@ -2,7 +2,7 @@
 // the net worker sends through a MessagePort. Main thread only forwards input and size.
 import * as THREE from "three/webgpu";
 import { readAnimationFile, readMapFile, readObjectModel, readSkinnedModel, type MapFile } from "../../assets/src/evformat.ts";
-import { F, HEADER, P, PLAYER_STRIDE, RF, type PoseMessage, type RosterEntry, type WorldMessage } from "../../world/src/snapshot.ts";
+import { F, HEADER, P, PLAYER_STRIDE, RF, type LookMessage, type PoseMessage, type RosterEntry, type WorldMessage } from "../../world/src/snapshot.ts";
 import { BAR_MIN_DISTANCE, tagHeight, tagLook, tagScale, wantsTag, type TagRoom } from "../../world/src/name-tags.ts";
 import { NameTags } from "./name-tags.ts";
 import { RawCache } from "../../assets/src/raw-cache.ts";
@@ -43,6 +43,8 @@ export interface InitMessage {
 }
 /** To the HUD worker: the damage numbers on the screen this frame (an empty list: none left). */
 export interface NumbersMessage { type: "numbers"; list: ScreenNumber[] }
+/** ev.io's spectator caption (step 3.7b): null when not spectating; name "" on the free camera; freeKey: whether P offers the free camera. */
+export interface SpectatingMessage { type: "spectating"; caption: { name: string; freeKey: boolean } | null }
 export interface ResizeMessage { type: "resize"; width: number; height: number; dpr: number }
 export interface CameraPose { position: [number, number, number]; quaternion: [number, number, number, number]; fov: number }
 export interface CameraMessage { type: "camera"; mode?: "follow" | "first" | "free"; next?: number; dx?: number; dy?: number; zoom?: number; move?: [number, number, number]; pose?: CameraPose | null; players?: boolean; weapons?: boolean; tags?: boolean }
@@ -119,6 +121,141 @@ function ragdollImpulse(o: number, E: { x: number; y: number; z: number }): { im
   return { impulse: k, shock };
 }
 const eyePos = new THREE.Vector3();
+// ev.io's death and victory cameras (PlayerModelRenderer.setDeathCamPosition, setVictoryCamPosition;
+// step 3.7b). ev.io keeps one target between uses, first at the world's origin: ours starts on the body.
+const deathTarget = new THREE.Vector3(), camV = new THREE.Vector3(), camW = new THREE.Vector3();
+let deathCamOn = false, gameOverTicks = 0, camBranch = "";
+/** A player's drawn position (its model, else the state's), into out. */
+function bodyAt(slot: number, out: THREE.Vector3): THREE.Vector3 {
+  const c = characters.get(slot), o = HEADER + slot * PLAYER_STRIDE;
+  if (c?.object.visible) return c.object.getWorldPosition(out);
+  return out.set(cur![o + P.X], cur![o + P.Y], cur![o + P.Z]);
+}
+/** ev.io's getPlayerModelCenter: the ragdoll's root, else the model's middle. */
+function bodyCenter(slot: number, out: THREE.Vector3): THREE.Vector3 {
+  const c = characters.get(slot), d = c ? deaths.get(c) : undefined;
+  if (d?.ragdoll) return d.ragdoll.center(out);
+  const o = HEADER + slot * PLAYER_STRIDE;
+  out.set(cur![o + P.X], cur![o + P.Y], cur![o + P.Z]);
+  if (c) c.object.getWorldPosition(out);
+  out.y += GAME.PLAYER_HEIGHT / 2;
+  return out;
+}
+// ev.io moves these once per drawn frame; here per 60 fps frame, so they look the same at any frame rate
+let frames60 = 1;
+const ease = (a: number) => 1 - Math.pow(1 - a, frames60);
+const nudge = (d: number) => { if (d <= 20) { camera.position.x += 0.01 * frames60; camera.position.y += 0.002 * frames60; camera.position.z += 0.001 * frames60; } };
+/** The camera stays where we died and looks at the body; killed by a player (not a mine), it turns to them and, after 80 ticks, glides toward them. */
+function deathCamera(local: RosterEntry, dt: number) {
+  frames60 = Math.min(dt * 60, 10);
+  const o = HEADER + local.slot * PLAYER_STRIDE, center = bodyCenter(local.slot, camV);
+  if (!deathCamOn) { deathCamOn = true; deathTarget.copy(center); }
+  const killer = cur![o + P.DAMAGER_SLOT], weapon = cur![o + P.KILL_WEAPON], r = cur![o + P.DEAD_COUNTER];
+  if (killer < 0 || killer === local.slot || weapon === 173 || weapon === 176 || !(HEADER + killer * PLAYER_STRIDE < cur!.length)) {
+    nudge(camera.position.distanceTo(center));
+    camera.lookAt(center);
+  } else {
+    const k = bodyAt(killer, camW);
+    if (r > 80) camera.position.lerp(camV.set(k.x + 4 + 0.04 * r, k.y + 4 + 0.01 * r, k.z), ease(0.02));
+    deathTarget.lerp(k, ease(0.045));
+    camera.lookAt(deathTarget);
+    nudge(camera.position.distanceTo(deathTarget));
+  }
+}
+// ev.io's SpectatorController (step 3.7b): dead in survival, or out of the match (joinState 2, 3).
+// It follows a living player (a human in survival; a team mate with onlyTeamSpec) from behind, 8 m
+// back (ev.io's leash after a frame not spectating; 2 m once the match is over) and 1.7 m up, the
+// camera moved as a 0.5 m sphere and eased in by 0.1 a frame; the mouse turns it. Left and right
+// click: the next and previous player; P: free camera (where allowed), flown with the movement keys
+// (20 m/s, up and down 16 m/s, sprint × 1.5). Not here: the mouse wheel's leash (ev.io's 2..8 m) and
+// spectating in first person at leash 0.
+let specOn = false, specYaw = 0, specPitch = 0, specFollow: string | null = null, specFree = false, specLeash = 8;
+let specHeld = new Set<number>();
+const specPressed = new Set<number>(), specPos = new THREE.Vector3(), specQ = new THREE.Quaternion();
+const specE = new THREE.Euler(0, 0, 0, "YXZ");
+/** A look message: the mouse and the actions held while we are not playing. */
+function onLook(m: LookMessage) {
+  specYaw += m.look[0];
+  specPitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, specPitch + m.look[1]));
+  for (const a of m.held) if (!specHeld.has(a)) specPressed.add(a);
+  specHeld = new Set(m.held);
+}
+function specValid(r: RosterEntry, local: RosterEntry, rf: number): boolean {
+  const o = HEADER + r.slot * PLAYER_STRIDE;
+  if (o + PLAYER_STRIDE > cur!.length) return false;
+  if ((rf & RF.SURVIVAL) && r.isBot) return false;
+  if ((rf & RF.ONLY_TEAM_SPEC) && local.team !== 0 && r.team !== local.team) return false;
+  const js = cur![o + P.JOIN_STATE];
+  return (js === 1 || js === 4) && cur![o + P.HEALTH] > 0;
+}
+/** ev.io's _getNextFollowPlayerId: the next valid player after the followed one (back: the one before), wrapping. */
+function nextFollow(local: RosterEntry, rf: number, back: boolean): string | null {
+  let pass = false, prev: string | null = null, first: string | null = null;
+  for (const r of roster) {
+    const ok = specValid(r, local, rf);
+    if (first === null && ok) first = r.id;
+    if (pass && ok) return r.id;
+    if (r.id === specFollow) { if (back && prev !== null) return prev; if (!back) pass = true; }
+    if (ok) prev = r.id;
+  }
+  return back ? prev : first;
+}
+function spectatorCamera(local: RosterEntry, dt: number) {
+  const rf = cur![3];
+  if (!specOn) {
+    specOn = true; specFollow = null; specFree = false; specLeash = 8;
+    specYaw = camera.rotation.y; specPitch = camera.rotation.x; specPos.copy(camera.position);
+  }
+  frames60 = Math.min(dt * 60, 10);
+  if (specFollow === null || !roster.some((r) => r.id === specFollow)) specFollow = nextFollow(local, rf, false);
+  if (specPressed.has(5)) { specFollow = nextFollow(local, rf, false); specFree = false; }
+  if (specPressed.has(6)) { specFollow = nextFollow(local, rf, true); specFree = false; }
+  if (specPressed.has(39)) { specFree = !specFree; specPos.copy(camera.position); }
+  specPressed.clear();
+  camera.rotation.set(specPitch, specYaw, 0);
+  const id = specFree && (rf & RF.FREE_SPEC_CAM) ? null : specFollow;
+  spectating = id === null ? "" : roster.find((r) => r.id === id)?.name ?? "";
+  spectatingFree = id === null;
+  if (id === null) {
+    specQ.setFromEuler(specE.set(specPitch, specYaw, 0));
+    const fwd = camV.set(0, 0, -1).applyQuaternion(specQ), right = camW.set(1, 0, 0).applyQuaternion(specQ);
+    const h = specHeld, fast = h.has(7) ? 1.5 : 1;
+    const move = new THREE.Vector3();
+    if (h.has(0)) move.add(fwd); if (h.has(1)) move.sub(fwd); if (h.has(2)) move.sub(right); if (h.has(3)) move.add(right);
+    if (move.lengthSq() > 0) move.setLength(20 * dt * fast);
+    if (h.has(4)) move.y += 16 * dt * fast;
+    if (h.has(8)) move.y -= 16 * dt * fast;
+    if (collision) collision.moveSphere(specPos, move, 0.5); else specPos.add(move);
+    camera.position.lerp(specPos, ease(0.1));
+    return;
+  }
+  const r = roster.find((x) => x.id === id)!;
+  if (cur![8] === 1 && specLeash < 2) specLeash = 2;
+  const p = bodyAt(r.slot, camV).add(camW.set(0, 1.7, 0));
+  const back = camera.getWorldDirection(camW).multiplyScalar(-1).setLength(specLeash);
+  if (collision) collision.moveSphere(p, back, 0.5); else p.add(back);
+  camera.position.lerp(p, ease(0.1));
+  specPos.copy(camera.position);
+}
+/** What the HUD says while spectating: the followed player's name; "" with spectatingFree: the free camera. */
+let spectating: string | null = null, spectatingFree = false, sentCaption = "null";
+/** The match is over: the camera rises toward the best-scoring living player and watches them. */
+function victoryCamera(local: RosterEntry, dt: number) {
+  frames60 = Math.min(dt * 60, 10);
+  let best = -1, score = -999;
+  for (const r of roster) {
+    const o = HEADER + r.slot * PLAYER_STRIDE;
+    if (o + PLAYER_STRIDE > cur!.length) continue;
+    if (cur![o + P.SCORE] > score && cur![o + P.JOIN_STATE] === 1 && cur![o + P.HEALTH] > 0 && cur![o + P.DEAD_COUNTER] <= 0) { best = r.slot; score = cur![o + P.SCORE]; }
+  }
+  if (best < 0) return;
+  if (gameOverTicks === 0) deathTarget.copy(camera.position);
+  const i = gameOverTicks / 3, p = bodyAt(best, camW);
+  camera.position.lerp(camV.set(p.x + 4 + 0.04 * i, p.y + 4 + 0.01 * i, p.z), ease(0.02));
+  deathTarget.lerp(p, ease(0.045));
+  camera.lookAt(deathTarget);
+  gameOverTicks += frames60;
+}
 /** A dead player's body this frame. Returns whether it is drawn. */
 function deadBody(r: RosterEntry, c: CharacterInstance, p: PlayerFrame, o: number, dt: number, timeScale: number, followed: RosterEntry | undefined, local: RosterEntry | undefined): boolean {
   let d = deaths.get(c);
@@ -132,7 +269,8 @@ function deadBody(r: RosterEntry, c: CharacterInstance, p: PlayerFrame, o: numbe
     camera.getWorldPosition(eyePos);
     const seen = !collision || collision.visible(eyePos, { x: cc[o + P.X], y: cc[o + P.Y] + 1, z: cc[o + P.Z] })
       || (mode === "first" && r === followed) || (local !== undefined && cc[o + P.DAMAGER_SLOT] === local.slot);
-    if (c.object.visible && seen && ragdollsOn && c.ragdollSpec && !(cc[o + P.FLAGS] & F.BOSS)) {
+    // our own body too: hidden in first person, but ev.io ragdolls it and the death camera looks at it
+    if ((c.object.visible || (mode === "first" && r === followed)) && seen && ragdollsOn && c.ragdollSpec && !(cc[o + P.FLAGS] & F.BOSS)) {
       try {
         c.object.updateMatrixWorld(true);
         d.ragdoll = new Ragdoll((cc[7] || GAME_GRAVITY) / GAME_GRAVITY, scene, c.ragdollSpec, c.object, collision, impulse, timeScale);
@@ -481,6 +619,7 @@ function ensureCharacter(slot: number, id: string, zombie: boolean) {
 
 function onWorld(m: WorldMessage) {
   if (m.type === "local") localId = m.id;
+  if (m.type === "look") { onLook(m); return; }
   if (m.type === "pose") { livePose = m; livePoseAt = performance.timeOrigin + performance.now(); return; }
   if (m.type === "shots") { ownShots.push(...m.rays); if (m.numbers && hudPort) for (const n of m.numbers) addNumber(n); return; }
   else if (m.type === "profiles") profiles = m.profiles;
@@ -680,10 +819,26 @@ function render() {
   if (effects) { effects.group.visible = drawPlayers && effectsOn; effects.render(localNow); }
   if (pickups && cur) pickups.frame(cur[0] + t, timeScale); // ev.io: serverTick + lerpTime
 
+  camBranch = "other";
+  // the death and victory cameras start over each time
+  if (!(mode === "first" && local && cur && cur[8] === 1)) gameOverTicks = 0;
+  const localJoin = mode === "first" && local && cur ? cur[HEADER + local.slot * PLAYER_STRIDE + P.JOIN_STATE] : -1;
+  const spectate = localJoin === 2 || localJoin === 3 || (localJoin === 4 && !!(cur![3] & RF.SURVIVAL));
+  if (localJoin !== 4 || spectate) deathCamOn = false;
+  if (!spectate) { specOn = false; spectating = null; }
   if (fixedPose) {
     camera.position.set(...fixedPose.position);
     camera.quaternion.set(...fixedPose.quaternion);
     if (camera.fov !== fixedPose.fov) { camera.fov = fixedPose.fov; camera.updateProjectionMatrix(); }
+  } else if (mode === "first" && local && cur && cur[8] === 1) {
+    // the match is over: ev.io's victory camera on the best living player
+    victoryCamera(local, dt); camBranch = "victory";
+  } else if (spectate) {
+    // dead in survival, or out of the match: ev.io's spectator camera
+    spectatorCamera(local!, dt); camBranch = "spectate";
+  } else if (localJoin === 4) {
+    // we are dead and wait to respawn: ev.io's death camera
+    deathCamera(local!, dt); camBranch = "death";
   } else if (mode === "first" && livePose && followed === local && performance.timeOrigin + performance.now() - livePoseAt < 250) {
     takingOver = true;
     // our own prediction, drawn one tick behind as ev.io draws it: lerp(previous tick, last tick)
@@ -738,6 +893,10 @@ function render() {
   }
   drawTags();
   if (hudPort) drawNumbers();
+  // the spectator caption, when it changes
+  const caption = spectating === null ? null : { name: spectatingFree ? "" : spectating, freeKey: !spectatingFree && !!cur && !!(cur[3] & RF.FREE_SPEC_CAM) };
+  const captionKey = JSON.stringify(caption);
+  if (hudPort && captionKey !== sentCaption) { sentCaption = captionKey; hudPort.postMessage({ type: "spectating", caption } satisfies SpectatingMessage); }
 
   const forced = warmGroup ? forceBatches() : null;
   // (forced: the batches drawn at zero size for the warm-up, and whether each was visible)
@@ -859,7 +1018,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
       const c = characters.get(r.slot);
       if (c) players[r.id] = { pos: c.object.position.toArray().map((v) => +v.toFixed(3)), visible: c.object.visible };
     }
-    post({ type: "probe", players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] }, camera: { position: camera.position.toArray().map((v) => +v.toFixed(3)), rotation: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)], fov: +camera.fov.toFixed(2), mode, live: !!livePose, zooming: livePose?.cur.zooming, weapon: livePose?.cur.equippedWeaponId, fp: livePose ? weapons[livePose.cur.equippedWeaponId]?.fp : undefined, zooms: viewSettings.zooms } } as any);
+    post({ type: "probe", players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), camBranch, victors: cur ? roster.map((r) => { const o = HEADER + r.slot * PLAYER_STRIDE; return [r.slot, cur![o + P.SCORE], cur![o + P.JOIN_STATE], cur![o + P.HEALTH], cur![o + P.DEAD_COUNTER]]; }) : null, gameOverTicks, deathTarget: deathTarget.toArray(), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] }, camera: { position: camera.position.toArray().map((v) => +v.toFixed(3)), rotation: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)], fov: +camera.fov.toFixed(2), mode, live: !!livePose, zooming: livePose?.cur.zooming, weapon: livePose?.cur.equippedWeaponId, fp: livePose ? weapons[livePose.cur.equippedWeaponId]?.fp : undefined, zooms: viewSettings.zooms } } as any);
   }
   else if (m.type === "view") { viewSettings = m.settings; viewWeaponPath = ""; }
   else if (m.type === "camera") {

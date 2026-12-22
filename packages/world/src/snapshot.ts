@@ -3,7 +3,7 @@
 // when it changes.
 import { damageNumber, type DamageNumber } from "./damage-numbers.ts";
 
-export const PLAYER_STRIDE = 35;
+export const PLAYER_STRIDE = 38;
 export const P = {
   X: 0, Y: 1, Z: 2, YAW: 3, PITCH: 4, VX: 5, VZ: 6, SCALE: 7, HEALTH: 8, FLAGS: 9,
   TICKS_SINCE_RESPAWN: 10, BOUNCE_STRENGTH: 11, TICKS_SINCE_LAST_SHOT: 12, EQUIPPED_WEAPON: 13,
@@ -15,6 +15,10 @@ export const P = {
    * lastDamageActor.damage, ticksSinceLastDeath, the slot of lastDamageActor.playerIDDoingDamage (-1 none) */
   HIT_VEC_X: 22, HIT_VEC_Y: 23, HIT_VEC_Z: 24, HIT_ORIGIN_X: 25, HIT_ORIGIN_Y: 26, HIT_ORIGIN_Z: 27,
   HIT_MY_X: 28, HIT_MY_Y: 29, HIT_MY_Z: 30, HIT_WEAPON: 31, HIT_DAMAGE: 32, TICKS_SINCE_DEATH: 33, DAMAGER_SLOT: 34,
+  /** the death camera (step 3.7b): deadCounter, lastDamageActor.weaponID (-1 none) */
+  DEAD_COUNTER: 35, KILL_WEAPON: 36,
+  /** the victory camera: playerScore.score */
+  SCORE: 37,
 } as const;
 export const F = {
   PRESENT: 1, IN_GAME: 2, CROUCHING: 4, GROUNDED: 8, SPRINTING: 16, JUST_TELEPORTED: 32, IS_BOT: 64, ZOMBIE: 128, BOSS: 256,
@@ -23,10 +27,21 @@ export const F = {
 } as const;
 /**
  * Header: [tick, timeScale, playerCount (slots used), room flags (RF), ticksLeftInRound, ticksPerSec,
- * showEnemyBarsAfter (seconds; -1 = off), roomParams.gravity]. The flags and bar settings are roomParams.
+ * showEnemyBarsAfter (seconds; -1 = off), roomParams.gravity, matchState (1: the match is over)]. The flags
+ * and bar settings are roomParams.
  */
-export const HEADER = 8;
-export const RF = { TEAMS: 1, HIDE_HEALTH_BARS: 2, HIDE_ENEMY_NON_BOSS_BARS: 4 } as const;
+export const HEADER = 9;
+export const RF = { TEAMS: 1, HIDE_HEALTH_BARS: 2, HIDE_ENEMY_NON_BOSS_BARS: 4, SURVIVAL: 8, ONLY_TEAM_SPEC: 16, FREE_SPEC_CAM: 32 } as const;
+/** The spectator rules of ev.io's game modes (roomParams.gameModeId), step 3.7b: survival (a dead player
+ *  spectates, humans only), onlyTeamSpec, allowFreeSpecCam (every other mode allows it). */
+export function spectatorRules(gameModeId: unknown): number {
+  switch (gameModeId) {
+    case "survival": case "survival_earn": return RF.SURVIVAL | RF.FREE_SPEC_CAM;
+    case "last_man_standing": return 0;
+    case "last_team_standing": case "last_team_standing_earn": case "search_and_destroy": return RF.ONLY_TEAM_SPEC;
+  }
+  return RF.FREE_SPEC_CAM;
+}
 
 /** renamed: name ≠ displayName (ev.io then shows no colour shaders on the player). */
 export interface RosterEntry { slot: number; id: string; name: string; team: number; isBot: boolean; renamed: boolean }
@@ -77,8 +92,10 @@ export interface FpPlayer {
  * (performance.timeOrigin + now). yaw and pitch include the look not yet in a tick; held: the
  * actions held in the latest frame; shots: our shots so far (a new one: the gun fires this frame).
  */
+/** While we are not playing (dead, spectating): this frame's mouse look and held actions (step 3.7b). */
+export interface LookMessage { type: "look"; look: [number, number]; held: number[] }
 export interface PoseMessage { type: "pose"; tick: number; at: number; period: number; prev: FpPlayer; cur: FpPlayer; yaw: number; pitch: number; held: number[]; shots: number }
-export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | WeaponsMessage | SpawnsMessage | PoseMessage | ShotsMessage;
+export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | WeaponsMessage | SpawnsMessage | PoseMessage | LookMessage | ShotsMessage;
 
 /** Packs ev.io's fullGameState.players into a snapshot. Slots are kept per id across calls. */
 export class SnapshotPacker {
@@ -144,10 +161,11 @@ export class SnapshotPacker {
     const b = new Float32Array(HEADER + used * PLAYER_STRIDE);
     b[0] = state.tick ?? 0; b[1] = state.roomParams?.timeScale ?? 1; b[2] = used;
     const rp = state.roomParams ?? {};
-    b[3] = (rp.teams ? RF.TEAMS : 0) | (rp.hideHealthBars ? RF.HIDE_HEALTH_BARS : 0) | (rp.hideEnemyNonBossHealthBars ? RF.HIDE_ENEMY_NON_BOSS_BARS : 0);
+    b[3] = (rp.teams ? RF.TEAMS : 0) | (rp.hideHealthBars ? RF.HIDE_HEALTH_BARS : 0) | (rp.hideEnemyNonBossHealthBars ? RF.HIDE_ENEMY_NON_BOSS_BARS : 0) | spectatorRules(rp.gameModeId);
     b[4] = state.ticksLeftInRound ?? 0; b[5] = rp.ticksPerSec ?? 20;
     b[6] = typeof rp.showEnemyBarsAfter === "number" ? rp.showEnemyBarsAfter : -1;
     b[7] = typeof rp.gravity === "number" ? rp.gravity : 0.07;
+    b[8] = state.matchState ?? 0;
     const roster: RosterEntry[] = [];
     const v3 = (b: Float32Array, o: number, v: any) => { b[o] = v?.x ?? 0; b[o + 1] = v?.y ?? 0; b[o + 2] = v?.z ?? 0; };
     for (const [id, slot] of this.slots) {
@@ -167,6 +185,8 @@ export class SnapshotPacker {
       v3(b, o + P.HIT_VEC_X, p.lastHitVec); v3(b, o + P.HIT_ORIGIN_X, p.lastHitOrigin); v3(b, o + P.HIT_MY_X, p.lastHitMyPosition);
       b[o + P.HIT_WEAPON] = p.lastHitByWeaponId ?? -1; b[o + P.HIT_DAMAGE] = p.lastDamageActor?.damage ?? 0;
       b[o + P.TICKS_SINCE_DEATH] = p.ticksSinceLastDeath ?? 9999;
+      b[o + P.DEAD_COUNTER] = p.deadCounter ?? 0; b[o + P.KILL_WEAPON] = p.lastDamageActor?.weaponID ?? -1;
+      b[o + P.SCORE] = p.playerScore?.score ?? 0;
       const damager = p.lastDamageActor?.playerIDDoingDamage;
       b[o + P.DAMAGER_SLOT] = damager ? this.slots.get(damager) ?? -1 : -1;
       b[o + P.ARMOR] = p.armor ?? 0; b[o + P.MAX_HEALTH] = p.attributes?.maxHealth ?? 1; b[o + P.JOIN_STATE] = p.joinState ?? 0;

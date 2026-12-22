@@ -29,6 +29,7 @@ const takeover = new Takeover(names.names);
 const decoder = new StateDecoder(schema as unknown as Schema);
 let port: MessagePort | null = null;
 let state: StateView = { fullGameState: {} };
+let lastMatchState: unknown;
 let packer = new SnapshotPacker();
 let mapUrl = "";
 let localId: string | null = null;
@@ -77,7 +78,7 @@ function onEventReply(json: string) {
 }
 
 function reset() {
-  state = { fullGameState: {} };
+  state = { fullGameState: {} }; lastMatchState = undefined;
   packer = new SnapshotPacker();
   mapUrl = "";
   send({ type: "roster", roster: [] });
@@ -117,7 +118,9 @@ function onTap(e: TapEvent) {
   takeover.stateSounds(g, bullets, localId, projectiles);
   send({ type: "tick", tick: buffer[0], buffer, sync: typeof packet[0] === "number" ? packet[0] : 0, ...(bullets.length ? { bullets } : {}), ...(numbers.length ? { numbers } : {}), ...(projectiles.length ? { projectiles } : {}) }, [buffer.buffer]);
   updateHud();
-  if (stats.packets % 40 === 0) post({ type: "live", ...stats, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState });
+  // the match state when it changes (step 3.7b: the end of a match), else every 40 packets
+  const matchChanged = g.matchState !== lastMatchState; lastMatchState = g.matchState;
+  if (matchChanged || stats.packets % 40 === 0) post({ type: "live", ...stats, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState, matchState: g.matchState ?? 0, takeoverTick: takeover.stats.localTick, takeoverSent: takeover.stats.packetsSent, takeoverActive: takeover.active, serverTick: g.tick ?? state.tick });
 }
 
 self.onmessage = (ev: MessageEvent) => {

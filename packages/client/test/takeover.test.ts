@@ -7,6 +7,7 @@ import { decode, encode } from "@msgpack/msgpack";
 import names from "../../physics/names/1-7-1.json" with { type: "json" };
 import type { Physics } from "../../physics/src/predictor.ts";
 import { Takeover } from "../src/takeover.ts";
+import type { PoseMessage } from "../../world/src/snapshot.ts";
 
 class V { x: number; y: number; z: number; constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; } clone() { return new V(this.x, this.y, this.z); } }
 const fake: Physics = {
@@ -42,7 +43,7 @@ test("one packet per tick, with the tick's frames and their subtick times; ev.io
   at(0); assert.deepEqual(tk.frame(walk)!.packets, []);
   at(30); assert.deepEqual(tk.frame(walk)!.packets, []);
   at(60);
-  const { packets, pose } = tk.frame(walk)!;
+  const r = tk.frame(walk)!, packets = r.packets, pose = r.pose as PoseMessage;
   assert.equal(packets.length, 1);
   const p = decode(packets[0]) as any[];
   assert.deepEqual(p.slice(0, 5), [100, 0, 100, 0, 42]);
@@ -93,7 +94,7 @@ test("fire: held fire makes ev.io's pulse (18) once per cooldown; the shot lands
   // the pulse's frame and the next (which releases 18) are not merged: [held, pressed, released]
   assert.deepEqual(sent[5].map((f: any[]) => f[1].slice(0, 3)), [[[5, 18], [5, 18], []], [[5], [], [18]]]);
   // the tick applied it: one round gone, the shot counter at 0, reloading not started (1 left)
-  const pose = frame(61).pose!;
+  const pose = frame(61).pose as PoseMessage;
   assert.equal(pose.cur.ticksSinceLastShot, 0);
   // the pulse comes back after the cooldown (3 ticks = 150 ms); in between none
   for (let ms = 70; ms < 150; ms += 10) frame(ms);

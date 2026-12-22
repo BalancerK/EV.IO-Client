@@ -22,7 +22,7 @@ import { weaponDataById } from "../../physics/src/weapon-data.ts";
 import { cooldownTicks } from "../../physics/src/weapon-rules.ts";
 import { shotRays, shotMessage } from "../../physics/src/shots.ts";
 import type { InputSample } from "./input.ts";
-import type { FpPlayer, PoseMessage } from "../../world/src/snapshot.ts";
+import type { FpPlayer, PoseMessage, LookMessage } from "../../world/src/snapshot.ts";
 import { weaponSpread } from "./spread.ts";
 import { ENERGY_FIELDS, type HudPredicted } from "../../hud/src/state.ts";
 import { damageNumber, hitDamage, type DamageNumber } from "../../world/src/damage-numbers.ts";
@@ -79,12 +79,15 @@ const TICK_MS = 50, SYNC_ADJUST = 2, SKIP_AFTER = 5, SKIP_QUEUE = 2;
 const wallClock = () => performance.timeOrigin + performance.now();
 
 type View = { tick?: number; tickVer?: number; fullGameState: Record<string, any> };
-interface QueuedState { tick: number; tickVer: number; sync: number; echo: number; players: Record<string, any>; damage: Record<string, any> }
+/** ticksLeft: fullGameState.ticksLeftInRound (ev.io compares nothing while it is 0 or less) */
+/** The input frame's event map slots ev.io fills from its menu: 0 play, 1 spectate (sim: LOBBY_EVENT_*). */
+const LOBBY_EVENTS = [0, 1];
+interface QueuedState { tick: number; tickVer: number; sync: number; echo: number; players: Record<string, any>; damage: Record<string, any>; ticksLeft: number; matchState: number }
 const CAMERA_HEIGHT = 1.8, CAMERA_HEIGHT_DUCKED = 1, HIT_WAIT_TICKS = 30;
 /** One frame's output: input packets, our shots' rays for the server (custom lobbies), the camera pose. */
 /** numbers: the damage numbers of this frame's predicted hits (step 3.5b) */
 /** sounds: to play now, placed from our camera (step 3.6) */
-export interface TakeoverFrame { packets: Uint8Array[]; rays: string[]; bullets: number[]; numbers: DamageNumber[]; sounds: SoundPlay[]; pose: PoseMessage | null }
+export interface TakeoverFrame { packets: Uint8Array[]; rays: string[]; bullets: number[]; numbers: DamageNumber[]; sounds: SoundPlay[]; pose: PoseMessage | LookMessage | null }
 
 export class Takeover {
   active = false;
@@ -96,6 +99,8 @@ export class Takeover {
   private readonly names: Record<string, string>;
   private localId: string | null = null;
   private evioTick = -1;
+  /** ev.io's lobby signals waiting for our next packet */
+  private readonly lobbyEvents = new Set<number>();
   // ev.io's NetSyncClientSession fields
   private prevTime = 0;
   private acc = 0;
@@ -164,6 +169,12 @@ export class Takeover {
     try {
       const p = unpack(new Uint8Array(bytes));
       if (Array.isArray(p) && typeof p[4] === "number") this.evioTick = this.stats.evioTick = p[4];
+      // its lobby signals (step 3.7b): an input frame's event map, slot 0 "play" (set when ev.io takes the
+      // pointer lock from its menu), 1 "spectate". Its packets are held back while we play, so ours carry them.
+      if (Array.isArray(p) && Array.isArray(p[5])) for (const f of p[5]) {
+        const m = Array.isArray(f) && Array.isArray(f[1]) ? f[1][5] : null;
+        if (m && typeof m === "object") for (const k of LOBBY_EVENTS) if ((m as Record<number, unknown>)[k]) this.lobbyEvents.add(k);
+      }
     } catch { /* not an input packet */ }
   }
 
@@ -212,7 +223,7 @@ export class Takeover {
     const players = view.fullGameState.players ?? {};
     this.stats.joinState = localId ? players[localId]?.joinState ?? "absent" : "no id";
     if (!this.active) return;
-    this.queue.push({ tick: view.tick ?? 0, tickVer: view.tickVer ?? 0, sync, echo, players, damage: view.fullGameState.events?.damageEvents ?? {} });
+    this.queue.push({ tick: view.tick ?? 0, tickVer: view.tickVer ?? 0, sync, echo, players, damage: view.fullGameState.events?.damageEvents ?? {}, ticksLeft: Number(view.fullGameState.ticksLeftInRound ?? 1), matchState: Number(view.fullGameState.matchState ?? 0) });
   }
 
   /** One drawn frame's input: the packets to send (one per tick that ended), and the camera pose. */
@@ -245,7 +256,7 @@ export class Takeover {
       else if (code === 4) this.fireWait = Number(p.get("switchWeaponCountdown")) / this.ticksPerSec;
       else if (code === 5) this.fireWait = Number(p.get("weaponReloadingCooldownCountdown")) / this.ticksPerSec;
     }
-    return { packets, rays, bullets, numbers, sounds: this.placeSounds(), pose: this.alive ? this.pose(t, held) : null };
+    return { packets, rays, bullets, numbers, sounds: this.placeSounds(), pose: this.alive ? this.pose(t, held) : { type: "look", look: sample.look, held } };
   }
 
   /**
@@ -315,7 +326,12 @@ export class Takeover {
     const frames = this.frames;
     const clientTick = this.localTick + 1;
     combineEventlessFrames(frames);
-    const wire = frames.map((f) => [f.subtick, [f.held, f.pressed, f.released, f.look, null, null]]);
+    const wire: unknown[][] = frames.map((f) => [f.subtick, [f.held, f.pressed, f.released, f.look, null, null]]);
+    if (this.lobbyEvents.size) {
+      const events = Object.fromEntries([...this.lobbyEvents].map((k) => [k, true]));
+      if (wire.length) (wire[0][1] as unknown[])[5] = events; else wire.push([1, [[], [], [], [0, 0], null, events]]);
+      this.lobbyEvents.clear();
+    }
     const packet = pack([this.view0.tick, this.view0.tickVer, this.view1.tick, this.view1.tickVer, clientTick, wire]);
     if (!more) this.frames = [];
     this.stats.packetsSent++;
@@ -332,10 +348,14 @@ export class Takeover {
       this.checkHits(s.damage);
       const me = this.localId ? s.players[this.localId] : undefined;
       if (this.alive && me && this.serverSync >= 0 && s.echo >= 0) {
-        const diff = p.reconcile(s.echo, me) && p.stats.lastDiff;
+        // ev.io's validateAgainstServer: no check while the round's time is out (between rounds and in the
+        // freeze before one, when the server holds everyone still: step 3.7b)
+        const diff = s.ticksLeft > 0 && p.reconcile(s.echo, me) && p.stats.lastDiff;
         if (diff) { this.stats.diffs.push(`${s.echo} (${clientTick - s.echo} behind): ${diff}`); if (this.stats.diffs.length > 40) this.stats.diffs.shift(); }
         this.aheadOfServer = Math.max(0, clientTick - 1 - s.echo);
       }
+      // the server's view the next ticks are predicted under (ev.io's serverView1)
+      p.server = me ? { player: me, ticksLeft: s.ticksLeft, tick: s.tick, matchState: s.matchState } : null;
       this.copyStats();
     } else {
       this.view0 = this.view1;

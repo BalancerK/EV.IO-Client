@@ -11,6 +11,9 @@ import { flashAlpha } from "../../world/src/projectiles.ts";
 //     when carried with rounds left, or held; while carrying the flag only the flag's, which has no
 //     card (no hotkey), so none;
 //   - the round's time left (ticksLeftInRound, or roundEndAt - tick), "m:ss", none from 999999 ticks;
+//     once it runs out, "Next game in m:ss" ("round" between sub-rounds, matchState 2), counting
+//     ROUND_COMPLETE_MESSAGE_TICKS (400) past the end (step 3.7b);
+//   - dead (joinState 4): no stamina (ev.io's own client shows its bar empty then; step 3.7b);
 //   - the panels hide between rounds (matchState 1 or 2) and while spectating (joinState 2 or 3).
 // Not here: game modes' own lines (survival waves, the circle, team scores, "Game starts in"), the
 // mode's energy cost factor (energyCostMod) and god mode's, weapon tiers (Battle Royale).
@@ -78,6 +81,8 @@ const ammoText = (w: { clip?: number; ammo?: number } | undefined) => {
   const clip = w?.clip ?? 0, ammo = w?.ammo ?? 0;
   return clip > 9999 ? "∞" : `${clip} / ${ammo > 999 ? "∞" : ammo}`;
 };
+/** ev.io's GameConstants.ROUND_COMPLETE_MESSAGE_TICKS: the wait after a round, in ticks. */
+export const ROUND_COMPLETE_MESSAGE_TICKS = 400;
 const formatTime = (s: number) => `${Math.floor(s / 60)}:${(Math.floor(s) % 60).toString().padStart(2, "0")}`;
 
 /** The HUD for the local player; weaponOrder: the weapon list's ids in its own order. */
@@ -86,7 +91,9 @@ export function hudState(g: Record<string, any>, localId: string | null, weaponO
   if (!p) return null;
   const room = g.roomParams ?? {}, ticksPerSec = room.ticksPerSec > 0 ? room.ticksPerSec : 20;
   const ticksLeft = g.roundEndAt == null ? g.ticksLeftInRound : g.roundEndAt - g.tick;
-  const timer = typeof ticksLeft === "number" && ticksLeft < 999999 ? formatTime(Math.max(0, ticksLeft) / ticksPerSec) : "";
+  const ended = typeof ticksLeft === "number" && ticksLeft <= 0 && (g.matchState === 1 || g.matchState === 2);
+  const timer = ended ? `Next ${g.matchState === 1 ? "game" : "round"} in ${formatTime(Math.max(0, ROUND_COMPLETE_MESSAGE_TICKS + ticksLeft) / ticksPerSec)}`
+    : typeof ticksLeft === "number" && ticksLeft < 999999 ? formatTime(Math.max(0, ticksLeft) / ticksPerSec) : "";
   const energyOf = (k: string) => Number(predicted?.energy[k] ?? p[k]) || 0;
   const health = predicted ? predicted.health : Number(p.health) || 0;
   const panels = g.matchState !== 1 && g.matchState !== 2 && p.joinState !== 2 && p.joinState !== 3;
@@ -121,5 +128,5 @@ export function hudState(g: Record<string, any>, localId: string | null, weaponO
 
   const strength = Number(p.lastFlashStrength) || 0, since = Number(p.ticksSinceLastFlash), timeScale = Number(room.timeScale) || 1;
   const flash = strength > 0 && Number.isFinite(since) && flashAlpha(timeScale, strength, since, 0) > 0 ? { strength, since, timeScale, tickMs } : null;
-  return { panels, health, armor: Number(p.armor) || 0, stamina: energyOf("mana"), cards, weapons: list, timer, reload, flash };
+  return { panels, health, armor: Number(p.armor) || 0, stamina: p.joinState === 4 ? 0 : energyOf("mana"), cards, weapons: list, timer, reload, flash };
 }

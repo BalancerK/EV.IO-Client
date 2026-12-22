@@ -176,6 +176,9 @@ export class Ragdoll {
   /** Where the body is (ev.io: getModelPosition). */
   position(out: THREE.Vector3) { return out.copy(this.rootBone.position); }
 
+  /** ev.io's getModelPosition: where the body is (its root bone), for the death camera. */
+  center(out: THREE.Vector3): THREE.Vector3 { return this.rootBone.getWorldPosition(out); }
+
   dispose() {
     for (const [o, c] of this.culling) o.frustumCulled = c;
     this.rootBone.removeFromParent();

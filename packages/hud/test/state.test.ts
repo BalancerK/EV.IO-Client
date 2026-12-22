@@ -49,3 +49,14 @@ test("keyLabel and weaponAction: ev.io's default keys", () => {
   assert.equal(keyLabel(weaponAction(4), DEFAULT_KEYS), "1");
   assert.equal(weaponAction(46), 0);
 });
+
+test("hudState: after the round, the wait for the next game or round (step 3.7b)", () => {
+  assert.equal(hudState(game({}, { ticksLeftInRound: -180, matchState: 1 }), "7", ORDER)!.timer, "Next game in 0:11");
+  assert.equal(hudState(game({}, { ticksLeftInRound: 0, matchState: 2 }), "7", ORDER)!.timer, "Next round in 0:20");
+  assert.equal(hudState(game({}, { ticksLeftInRound: -500, matchState: 1 }), "7", ORDER)!.timer, "Next game in 0:00");
+  assert.equal(hudState(game({}, { ticksLeftInRound: 0, matchState: 0 }), "7", ORDER)!.timer, "0:00");
+});
+
+test("hudState: dead, the stamina bar is empty as in ev.io (step 3.7b)", () => {
+  assert.equal(hudState(game({ joinState: 4, health: 0, mana: 0.6 }), "7", ORDER)!.stamina, 0);
+});
