@@ -323,6 +323,28 @@ try {
         if (firstLap) { await shot("killed-" + ms + "ms"); console.log(`killed ${ms}ms: cam ${probe?.camBranch} ${JSON.stringify([probe?.camera?.position, probe?.camera?.rotation, probe?.deathTarget?.map((v: number) => +v.toFixed(2))])}`); }
       }
     }],
+    ["fault", async () => {
+      // M4 step 4.1: a game packet our schema does not know (opcode 9999), given to our live worker as
+      // if it came from the socket: we must give the game back at once, with the reason, and ev.io plays
+      // on (the give-back walk at the end). ev.io's own client never sees it.
+      const { encode } = await import("@msgpack/msgpack");
+      const bad = [...encode([0, 1, [9999, 1]])];
+      let injected = false;
+      for (const w of page.workers()) {
+        if (!(await w.evaluate(() => (self as any).name).catch(() => "")).startsWith("live")) continue;
+        await w.evaluate((b) => { const data = new Uint8Array(b).buffer; (self as any).onmessage({ data: { type: "tap", event: { kind: "binary", data } } }); }, bad);
+        injected = true;
+      }
+      await page.waitForTimeout(1500);
+      const s = await state(page), rec = await page.evaluate(() => (globalThis as any).__evioClient.record);
+      console.log(`fault: injected ${injected}, still playing ${s.on}, note "${s.note}", build ${rec.build}, record: ${rec.takeovers} takeover(s), give-backs ${JSON.stringify(rec.givebacks.map((g: any) => g.why))}`);
+      if (s.on) throw new Error("the injected fault did not give the game back");
+      // play on: take over again for the rest of the run
+      await page.evaluate(() => (globalThis as any).__evioClient.takeover(true));
+      for (let i = 0; i < 10 && !(await state(page)).on; i++) await page.waitForTimeout(500);
+      for (let i = 0; i < 10 && (await state(page)).lock !== "evio-client-canvas"; i++) { await page.mouse.click(640, 360); await page.waitForTimeout(300); }
+      console.log("fault: taken over again:", (await state(page)).on);
+    }],
     ["ship", async () => {
       // step 3.7b / M3 close-out: battle royale (EVIO_START_MODE=last_man_standing). We stay on the ship
       // through the start countdown and after, until the ship's damage kills us; the clock's text and our

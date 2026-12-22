@@ -24,6 +24,7 @@ import { GameAudio, silenceEvioDoubles, soundsBase } from "../../packages/client
 import type { RenderIn, RenderStats } from "../../packages/render/src/worker.ts";
 import type { HudIn } from "../../packages/hud/src/worker.ts";
 import { ABILITIES } from "../../packages/hud/src/state.ts";
+import { buildProblem, evioBuild } from "../../packages/client/src/guards.ts";
 
 type Mode = "pip" | "full" | "off";
 const g = globalThis as any;
@@ -128,8 +129,23 @@ async function start() {
       .catch((err) => { takeoverNote = "no movement code: " + err; })
     : null;
   if (!physics) takeoverNote = "no movement code (physicsBase)";
+  // M4 step 4.1: ev.io's build, from its game file's address (a script tag, or the page's loads when
+  // the UI Enhancer fetched it); the takeover only for the build our schema and names come from
+  const build = () => evioBuild([...[...document.scripts].map((x) => x.src), ...performance.getEntriesByType("resource").map((x) => x.name)]);
+  // the session record (M4): give-backs and why, with the takeover's numbers then; F7 saves it as JSON
+  const record = { client: "evio-client", page: location.href.split("?")[0], started: new Date().toISOString(), build: null as string | null, takeovers: 0, givebacks: [] as { at: string; why: string; stats: unknown; live: unknown }[] };
+  addEventListener("keydown", (e) => {
+    if (e.code !== "F7" || e.repeat) return;
+    record.build = build();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(record, null, 1)], { type: "application/json" }));
+    a.download = `evio-client-session-${record.started.replace(/[:.]/g, "-")}.json`;
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }, true);
   function askTakeover() {
     if (!physics) return;
+    const problem = buildProblem(build());
+    if (problem) { takeoverNote = "no takeover: " + problem; wantTakeover = false; resumeAfterMenu = false; return; }
     wantTakeover = true;
     let stored: string | null = null;
     try { stored = localStorage.getItem("ev_settings_k"); } catch { /* storage blocked: defaults */ }
@@ -143,7 +159,7 @@ async function start() {
     takeoverStats = m.stats;
     if (m.started && !gate.on) {
       // asleep from here: ev.io's input is not sent, and it draws a few frames a second
-      gate.on = true; frames.asleep = true; wantTakeover = false; takeoverNote = ""; resumeAfterMenu = false;
+      gate.on = true; frames.asleep = true; wantTakeover = false; takeoverNote = ""; resumeAfterMenu = false; record.takeovers++;
       modeBefore = mode; mode = "full"; layout();
       hudCanvas.style.display = "block"; sendHud({ type: "show", on: true });
       document.head?.append(raise, hideEvio);
@@ -162,6 +178,7 @@ async function start() {
     net!.postMessage({ type: "takeover", on: false });
     reader.releaseAll();
     takeoverNote = "given back to ev.io (" + why + ")";
+    record.givebacks.push({ at: new Date().toISOString(), why, stats: takeoverStats, live: liveStats });
     canvas.style.pointerEvents = "none";
     if (document.pointerLockElement === canvas) document.exitPointerLock();
     mode = modeBefore; layout();
@@ -257,6 +274,7 @@ async function start() {
     raf(tick);
   }
   g.__evioClient = {
+    get record() { return { ...record, build: build() }; },
     get stats() { return { render: renderStats, live: liveStats, takeover: takeoverStats, pageFrames, sounds: audio.stats, soundError: audio.lastError, audioState: (audio as any).ctx?.state ?? "none", howler: !!g.Howler, howl: !!g.Howl }; },
     setMode(m: Mode) { mode = m; layout(); },
     players: () => new Promise((r) => { playersReply = r; net!.postMessage({ type: "players" }); }),

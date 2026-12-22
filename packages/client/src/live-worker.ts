@@ -12,7 +12,7 @@
 // Messages out: { type: "out", packet }            an input packet to send on the game socket
 //               { type: "takeover", started, stats }
 //               { type: "sounds", list }            sounds to play now (SoundPlay[], step 3.6)
-import { decode as msgpack } from "@msgpack/msgpack";
+import { readStatePacket } from "./guards.ts";
 import schema from "../../protocol/schema/1-7-1.json" with { type: "json" };
 import { StateDecoder, type Schema, type StateView } from "../../protocol/src/decode.ts";
 import { SnapshotPacker, type WorldMessage } from "../../world/src/snapshot.ts";
@@ -34,7 +34,7 @@ let packer = new SnapshotPacker();
 let mapUrl = "";
 let localId: string | null = null;
 let postBodies = false;
-const stats = { connections: 0, packets: 0, scansStopped: 0, notState: 0, decodeErrors: 0, projectilesMax: 0 };
+const stats = { connections: 0, packets: 0, scansStopped: 0, notState: 0, decodeErrors: 0, projectilesMax: 0, lastFault: "" };
 const pending: WorldMessage[] = [];
 
 // the HUD: its state sent when it changes; the weapon list once (and on reconnects)
@@ -94,14 +94,16 @@ function onTap(e: TapEvent) {
     else if (e.data.startsWith("`")) onEventReply(e.data.slice(1));
     return;
   }
-  let packet: unknown;
-  try { packet = msgpack(new Uint8Array(e.data)); } catch { stats.decodeErrors++; return; }
-  // state packet: [sync, echoTick, body]
-  if (!Array.isArray(packet) || packet.length !== 3 || !Array.isArray(packet[2])) { stats.notState++; return; }
-  const body = packet[2] as unknown[];
-  const r = decoder.decode(state, body);
+  // M4 step 4.1: anything we cannot fully read gives the game back while we play
+  const read = readStatePacket(decoder, state, new Uint8Array(e.data));
+  if (!read.ok) {
+    if (read.result) stats.scansStopped++; else if (read.reason.startsWith("a message of a shape")) stats.notState++; else stats.decodeErrors++;
+    stats.lastFault = read.reason;
+    if (takeover.active) { takeover.stop(); post({ type: "error", message: "a game packet: " + read.reason }); }
+    if (!read.result) return; // the passive viewer keeps what it could decode
+  }
+  const r = read.result!, packet = read.packet!, body = packet[2];
   stats.packets++;
-  if (r.consumed < body.length) stats.scansStopped++;
   state = r.state;
   if (postBodies) post({ type: "body", body });
   const g = state.fullGameState;
