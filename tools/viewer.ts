@@ -41,6 +41,7 @@ const threeWebGPU: esbuild.Plugin = {
 const options: esbuild.BuildOptions = {
   entryPoints: {
     "main": path.join(root, "apps/viewer/main.ts"),
+    "models": path.join(root, "apps/viewer/models.ts"),
     "render-worker": path.join(root, "packages/render/src/worker.ts"),
     "replay-worker": path.join(root, "packages/client/src/replay-worker.ts"),
     "live-worker": path.join(root, "packages/client/src/live-worker.ts"),
@@ -58,6 +59,7 @@ const overlay: esbuild.BuildOptions = {
 
 fs.mkdirSync(out, { recursive: true });
 fs.copyFileSync(path.join(root, "apps/viewer/index.html"), path.join(out, "index.html"));
+fs.copyFileSync(path.join(root, "apps/viewer/models.html"), path.join(out, "models.html"));
 
 if (process.argv.includes("--build")) {
   await Promise.all([esbuild.build(options), esbuild.build(overlay)]);

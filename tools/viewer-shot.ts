@@ -10,7 +10,7 @@ const outDir = path.join(root, "work/shots");
 fs.mkdirSync(outDir, { recursive: true });
 const query = process.argv[2] ?? "";
 // A persistent profile: Opera does not start with Playwright's default temporary context.
-const browser = await chromium.launchPersistentContext(path.join(root, "work/viewer-profile"), {
+const browser = await chromium.launchPersistentContext(path.join(root, process.env.EVIO_PROFILE ?? "work/viewer-profile"), {
   executablePath: process.env.EVIO_BROWSER || undefined,
   headless: process.env.HEADLESS === "1",
   viewport: { width: 1280, height: 720 },

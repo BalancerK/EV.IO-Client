@@ -20,8 +20,8 @@
 // and the new one in (the old weapon shows for the first half); a reload dips it; a pump weapon
 // (playReloadAnimation) moves the left arm after each shot. ev.io's shells move by velocity × age
 // every frame (so further at higher frame rates); ours take that step at 60 fps whatever the rate.
-// ev.io's white light sprite is off (ENABLE_WHITE_LIGHT_SPRITE false). Not yet: the roll when hit,
-// the single-handed weapon's left copy.
+// ev.io's white light sprite is off (ENABLE_WHITE_LIGHT_SPRITE false). A single-handed weapon has
+// a copy in the left hand (no arms), 0.4 left and 0.1 lower, bobbing half a cycle apart from the right.
 import * as THREE from "three/webgpu";
 import type { FpPlayer } from "../../world/src/snapshot.ts";
 import type { FirstPersonData } from "../../world/src/weapons.ts";
@@ -91,6 +91,11 @@ export class ViewModel {
   private lastFrameTick = 0;
   private strafeRotation = 0; private walkRotation = 0;
   private posX = 0; private posZ = 0; private rotX = 0; private rotY = 0; private rotZ = 0;
+  private posXLeft = 0; private posZLeft = 0; private rotXLeft = 0; private rotYLeft = 0; private rotZLeft = 0;
+  /** the single-handed weapon's left copy (ev.io's _groupLeft, _group2Left) */
+  private readonly groupLeft = new THREE.Group();
+  private readonly group2Left = new THREE.Group();
+  private modelLeft: THREE.Object3D | null = null;
   private zoomShiftX = 0; private zoomShiftY = 0; private zoomShiftZ = 0;
   private lookX = 0; private lookY = 0;
   private lastTickStartedMoving = -1;
@@ -113,6 +118,9 @@ export class ViewModel {
     this.scene.add(this.group);
     this.group.add(this.group2);
     this.group.visible = false;
+    this.groupLeft.add(this.group2Left);
+    this.groupLeft.visible = false;
+    this.scene.add(this.groupLeft);
     this.flash = new THREE.Sprite(new THREE.SpriteMaterial({ depthWrite: false, transparent: true, color: 0xffffff }));
     this.flash.visible = false;
     this.flash.renderOrder = 1000;
@@ -164,6 +172,9 @@ export class ViewModel {
     const m = template.clone();
     const s = data?.fpModelScale ?? 1;
     m.scale.set(-s, s, s);
+    // ev.io's _refreshLeftHand: a single-handed weapon's copy, unmirrored, before the arms go on
+    if (this.modelLeft) { this.group2Left.remove(this.modelLeft); this.modelLeft = null; }
+    if (data?.singleHand) { this.modelLeft = template.clone(); this.modelLeft.scale.set(s, s, s); this.group2Left.add(this.modelLeft); }
     this.model = m;
     this.data = data;
     this.group2.add(m);
@@ -186,7 +197,29 @@ export class ViewModel {
     }
   }
 
-  hide() { this.group.visible = false; }
+  hide() { this.group.visible = false; this.groupLeft.visible = false; }
+
+  /**
+   * A new takeover: its ticks restart from ev.io's count, often lower than the last takeover's (after
+   * ev.io's menu: a death, a new map). The motion state kept in ticks starts over, as in a new game;
+   * with the old ticks the shot's kick (and a melee swing) computed from a "shot" far in the future
+   * threw the gun off screen (M4 4.4: gun and hands gone after a respawn or F8 off and on).
+   */
+  restart() {
+    this.lastFrameTick = NaN;
+    this.strafeRotation = this.walkRotation = 0;
+    this.posX = this.posZ = this.rotX = this.rotY = this.rotZ = 0;
+    this.posXLeft = this.posZLeft = this.rotXLeft = this.rotYLeft = this.rotZLeft = 0;
+    this.zoomShiftX = this.zoomShiftY = this.zoomShiftZ = 0;
+    this.lookX = this.lookY = 0;
+    this.lastTickStartedMoving = -1;
+    this.yHistory.length = this.lookXHistory.length = this.lookYHistory.length = 0;
+    this.lastSprintState = false; this.lastTickSprintSwitch = -9999;
+    this.lastShootingTick = -9999; this.flashUntil = -9999;
+    this.flash.visible = false;
+    for (const s of this.shells) s.mesh.visible = false;
+    this.sunTick = -1;
+  }
 
   /**
    * Shade at the eye: once a tick, whether the sun is hidden within 60 m (the gun's lights then dim
@@ -209,13 +242,17 @@ export class ViewModel {
     const { hideWhenAiming, sees } = o;
     const { cur, prev, timeScale: ts } = f;
     const d = this.data;
-    if (!this.model || cur.health <= 0) { this.group.visible = false; return false; }
+    if (!this.model || cur.health <= 0) { this.group.visible = false; this.groupLeft.visible = false; return false; }
     this.group.visible = true;
+    this.groupLeft.visible = !!this.modelLeft;
     const tickExact = f.tick + f.lerp;
+    if (Number.isNaN(this.lastFrameTick)) this.lastFrameTick = tickExact; // the first frame after restart()
     const v = tickExact - this.lastFrameTick;
     this.lastFrameTick = tickExact;
     this.group.position.copy(eye.position);
     this.group.quaternion.copy(eye.quaternion);
+    this.groupLeft.position.copy(eye.position);
+    this.groupLeft.quaternion.copy(eye.quaternion);
     this.shadeAt(f, eye.position, v, sees);
 
     // tilt from the held keys (0 forward, 1 back, 2 left, 3 right)
@@ -241,18 +278,24 @@ export class ViewModel {
     let A = tickExact - this.lastTickStartedMoving, k = A - 4;
     if (cur.zooming || cur.crouching) { A = 0.6 * tickExact - this.lastTickStartedMoving; k = A - 4; }
     A *= ts; k *= ts;
-    let px = 0, pz = 0, rx = 0, ry = 0;
+    let px = 0, pz = 0, rx = 0, ry = 0, lpx = 0, lpz = 0, lrx = 0, lry = 0;
+    const P = Math.PI;
     if (cur.grounded && moving) {
       px = 0.02 * Math.sin(0.5 * A); pz = 0.01 * Math.cos(0.5 * A); rx = 0.03 * Math.cos(k); ry = 0.011 * Math.cos(0.5 * k);
+      lpx = 0.02 * Math.sin(0.5 * A + P); lpz = 0.01 * Math.cos(0.5 * A + P); lrx = 0.03 * Math.cos(k + P); lry = 0.011 * Math.cos(0.5 * k + P);
       if (cur.sprinting && cur.ticksSinceLastShot > 2) {
-        px *= d?.sprintMoveModPosX ?? 4; pz *= d?.sprintMoveModPosZ ?? 1; rx *= d?.sprintMoveModRotX ?? 3; ry *= d?.sprintMoveModRotY ?? 3;
+        const mx = d?.sprintMoveModPosX ?? 4, mz = d?.sprintMoveModPosZ ?? 1, rX = d?.sprintMoveModRotX ?? 3, rY = d?.sprintMoveModRotY ?? 3;
+        px *= mx; pz *= mz; rx *= rX; ry *= rY; lpx *= mx; lpz *= mz; lrx *= rX; lry *= rY;
       }
       step = 0.144 * ts * v;
     } else {
       px = 0.01 * Math.sin(0.076 * A); rx = 0.02 * Math.cos(0.145 * k);
+      lpx = 0.01 * Math.sin(0.076 * A + P); lrx = 0.02 * Math.cos(0.145 * k + P);
     }
     this.posX = push(this.posX, px, step); this.posZ = push(this.posZ, pz, step);
     this.rotX = push(this.rotX, rx, step); this.rotY = push(this.rotY, ry, step); this.rotZ = push(this.rotZ, 0, step);
+    this.posXLeft = push(this.posXLeft, lpx, step); this.posZLeft = push(this.posZLeft, lpz, step);
+    this.rotXLeft = push(this.rotXLeft, lrx, step); this.rotYLeft = push(this.rotYLeft, lry, step); this.rotZLeft = push(this.rotZLeft, 0, step);
 
     // lag behind turning: the last 17 ticks' turn, weighted
     const clamp = (x: number) => Math.max(Math.min(x, 0.15), -0.15);
@@ -290,6 +333,9 @@ export class ViewModel {
     const g = this.group2;
     g.position.set(b.x + this.zoomShiftX + this.posX - 0.3 * this.lookY, b.y + this.zoomShiftY, b.z + this.zoomShiftZ + this.posZ - 0.3 * this.lookX);
     g.rotation.set(this.rotX + this.lookX + this.walkRotation, this.rotY + this.lookY, this.rotZ + this.strafeRotation);
+    const gl = this.group2Left;
+    gl.position.set(b.x + this.zoomShiftX + this.posXLeft - 0.3 * this.lookY - 0.4, b.y + this.zoomShiftY - 0.1, b.z + this.zoomShiftZ + this.posZLeft - 0.3 * this.lookX);
+    gl.rotation.set(this.rotXLeft + this.lookX + this.walkRotation, this.rotYLeft + this.lookY, this.rotZLeft + this.strafeRotation);
     if (o.shot) this.onFire(tickExact, ts, cur.zooming, o);
     this.kick(tickExact, ts, cur.zooming, o.melee);
     // the weapon's own offsets, from hip to aimed
@@ -297,12 +343,13 @@ export class ViewModel {
     g.position.x += (d?.positionX ?? 0) * hip + (d?.zoomPositionX ?? 0) * zoom;
     g.position.y += (d?.positionY ?? 0) * hip + (d?.zoomPositionY ?? 0) * zoom;
     g.position.z += (d?.positionZ ?? 0) * hip + (d?.zoomPositionZ ?? 0) * zoom;
-    g.position.y += lagY;
+    g.position.y += lagY; gl.position.y += lagY;
     // switching: the gun drops out, then the new one comes up (ev.io's _applyWeaponSwitchOffset)
     if (cur.switchCountdown > 0) {
       const end = f.tick + cur.switchCountdown, dur = cur.switchDuration;
       const i = cur.switchCountdown > 0.5 * dur ? 0.2 * (tickExact - (end - dur)) * ts : 0.2 * (end - tickExact) * ts, i4 = i ** 4;
       g.position.y -= i4; g.rotation.x += 0.5 * i4; g.rotation.y += 1.3 * i4;
+      gl.position.y -= i4; gl.rotation.x += 0.5 * i4; gl.rotation.y += 1.3 * i4;
     }
     // reloading: down and back up (ev.io's _applyReloadOffset)
     if (cur.reloadCountdown > 0) {
@@ -381,7 +428,12 @@ export class ViewModel {
         if (d.singleHand) {
           const p = Math.min(Math.max(0.5 * r, 0), 1);
           h = -(8 - (1.8 * p - 1.28) ** 9) / ((1.8 * p - 1.88) ** 2 + 3) + 2.65;
-          u = 0.4 * (1 - p) - 0.5 * h + (1.5 * (1 - p) - 1.15 * h);
+          // the left copy swings too (ev.io: before u and c take the right hand's values)
+          const gl = this.group2Left, ul = 0.4 * (1 - p) - 0.5 * h;
+          gl.position.z += 0.3 * Math.max(h, 0);
+          gl.position.y += ul * s * o + this.zoomShiftY * (1 - o);
+          gl.rotation.x += (0.12 * this.rndX + s * h) * o * (1 - p);
+          u = ul + (1.5 * (1 - p) - 1.15 * h);
           c = -h;
         } else { l = 0.3; u = -2.5; c = -2.2; dz = -0.5; }
       }

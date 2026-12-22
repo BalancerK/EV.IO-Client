@@ -7,9 +7,13 @@
 //     movement's direction is dropped (ev.io's filter);
 //   - per sample, look = accumulated * 1/60 * sensitivity (ADS sensitivity while action 6 is held; a
 //     weapon's own sensitivity when the player set one for it); invertY flips pitch.
-// Not here yet (later M3 steps): the fire pulse (action 18), ability rules, one-click teleport.
+//   - ability keys as ev.io's pressButton: one that cannot be used now is refused (its "negative"
+//     sound); a throwable's key arms its throw arc while held; the teleport key arms the teleport (its
+//     landing shown) and the next fire click teleports, unless "one-click teleport" is on.
+// The fire pulse (action 18) is the takeover's.
+import { ABILITIES } from "../../physics/src/abilities.ts";
 
-export interface InputSample { held: number[]; pressed: number[]; released: number[]; look: [number, number] }
+export interface InputSample { held: number[]; pressed: number[]; released: number[]; look: [number, number]; leash?: number[] }
 
 interface Sens { x: number; y: number }
 interface InputConfig {
@@ -54,10 +58,12 @@ export function readInputConfig(stored: string | null): InputConfig {
  * or horizontal when horizontalFOV is set), the zoomed field of view per weapon class (a weapon names
  * its setting in customZoomSetting), low-detail weapons, and hiding the gun while aiming.
  */
-export interface ViewSettings { fov: number; horizontalFOV: boolean; zooms: Record<string, number>; lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean; disableBulletTracers: boolean; disableBulletImpactSmoke: boolean; disableBulletSparks: boolean }
+export interface ViewSettings { fov: number; horizontalFOV: boolean; zooms: Record<string, number>; lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean; disableBulletTracers: boolean; disableBulletImpactSmoke: boolean; disableBulletSparks: boolean;
+  /** ev.io's ambient volume (a map's ambient track at twice it), "disable fairy" (also stops the rain), one-click teleport */
+  ambientVolume: number; disableFairy: boolean; oneClickTP: boolean }
 const DEFAULT_ZOOMS = { zoomDEagle: 30, zoomSMG: 30, zoomAr: 30, zoomHandgun: 30, zoomLaser: 30, zoomShotgun: 30, zoomSniper: 40, zoomBR: 30 };
 export function readViewSettings(stored: string | null): ViewSettings {
-  const v: ViewSettings = { fov: 90, horizontalFOV: false, zooms: { ...DEFAULT_ZOOMS }, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false, disableBulletTracers: false, disableBulletImpactSmoke: false, disableBulletSparks: false };
+  const v: ViewSettings = { fov: 90, horizontalFOV: false, zooms: { ...DEFAULT_ZOOMS }, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false, disableBulletTracers: false, disableBulletImpactSmoke: false, disableBulletSparks: false, ambientVolume: 0.5, disableFairy: false, oneClickTP: false };
   if (!stored) return v;
   try {
     const s = JSON.parse(stored) ?? {};
@@ -71,6 +77,9 @@ export function readViewSettings(stored: string | null): ViewSettings {
     v.disableBulletTracers = !!s.disableBulletTracers;
     v.disableBulletImpactSmoke = !!s.disableBulletImpactSmoke;
     v.disableBulletSparks = !!s.disableBulletSparks;
+    if (Number.isFinite(s.ambientVolume)) v.ambientVolume = s.ambientVolume;
+    v.disableFairy = !!s.disableFairy;
+    v.oneClickTP = !!s.oneClickTP;
     for (const [k, n] of Object.entries(s)) if (/^zoom[A-Z]/.test(k) && Number.isFinite(n)) v.zooms[k] = n as number;
   } catch { /* corrupted: defaults */ }
   return v;
@@ -87,6 +96,15 @@ export class InputReader {
   config: InputConfig;
   /** the equipped weapon (per-weapon sensitivity) */
   weaponId = -1;
+  /** ev.io's oneClickTP setting */
+  oneClickTP = false;
+  /** the ability actions usable now (from the prediction); null: not known, all pass */
+  usable: Set<number> | null = null;
+  /** ev.io's lookingTo: the armed abilities by id (the teleport, a throwable whose key is held) */
+  readonly armed = new Set<number>();
+  /** a refused ability key (ev.io plays "negative") */
+  onRefused: () => void = () => {};
+  private readonly keysDown = new Set<number>();
 
   constructor(config: InputConfig) { this.config = config; }
 
@@ -94,23 +112,53 @@ export class InputReader {
   down(code: number): boolean {
     const a = this.config.keyCodeToActionMap[String(code)];
     if (a === undefined) return false;
-    if (!this.held.has(a)) { this.held.add(a); this.pressed.add(a); }
+    if (this.keysDown.has(code)) return true; // a key's repeats (ev.io's would toggle the teleport again)
+    this.keysDown.add(code);
+    // ev.io: fire with the teleport armed teleports instead (action 9 held until the teleport key's release)
+    if (a === 5 && this.armed.has(0)) { this.hold(9); this.armed.delete(0); return true; }
+    const ability = ABILITIES.find((x) => x.action === a);
+    if (ability && this.usable && !this.usable.has(a)) { this.onRefused(); return true; }
+    if (a !== 9) {
+      if (ability?.grenade) { this.armed.clear(); this.armed.add(ability.id); }
+      this.hold(a);
+    } else if (this.oneClickTP) this.hold(9);
+    else if (this.armed.has(0)) this.armed.delete(0); else this.armed.add(0);
     return true;
   }
+
+  private hold(a: number) { if (!this.held.has(a)) { this.held.add(a); this.pressed.add(a); } }
 
   up(code: number): boolean {
     const a = this.config.keyCodeToActionMap[String(code)];
     if (a === undefined) return false;
+    this.keysDown.delete(code);
     if (this.held.delete(a)) this.released.add(a);
+    const ability = ABILITIES.find((x) => x.action === a);
+    if (ability?.grenade) this.armed.delete(ability.id);
     return true;
   }
 
-  /** the wheel: its action is held for the next sample only (ev.io releases -10/-11 after sampling) */
-  wheel(deltaY: number) {
-    const a = this.config.keyCodeToActionMap[String(deltaY < 0 ? -10 : -11)];
+  /**
+   * the wheel: its action is held for the next sample only (ev.io releases -10/-11 after sampling).
+   * As ev.io's wheel handler, at most one a direction every 500 ms: a mouse can send several wheel
+   * events for one notch (and smooth scrolling many), each of which switched the weapon again.
+   * now: ms (tests)
+   */
+  wheel(deltaY: number, now = Date.now()) {
+    if (deltaY === 0) return;
+    const up = deltaY < 0;
+    // ev.io: every wheel event moves the spectator camera (no 500 ms limit there)
+    this.leash.push(up ? -1 : 1);
+    if (this.leash.length > 20) this.leash.shift();
+    if (now <= (up ? this.wheelUpAt : this.wheelDownAt) + 500) return;
+    if (up) this.wheelUpAt = now; else this.wheelDownAt = now;
+    const a = this.config.keyCodeToActionMap[String(up ? -10 : -11)];
     if (a !== undefined) this.wheeled.add(a);
   }
   private wheeled = new Set<number>();
+  private leash: number[] = [];
+  private wheelUpAt = -Infinity;
+  private wheelDownAt = -Infinity;
 
   move(mx: number, my: number) {
     if ((Math.abs(mx) > 100 && mx * this.lastX < 0) || (Math.abs(my) > 100 && my * this.lastY < 0)) return;
@@ -119,7 +167,7 @@ export class InputReader {
   }
 
   /** everything let go (focus lost) */
-  releaseAll() { for (const a of this.held) this.released.add(a); this.held.clear(); }
+  releaseAll() { for (const a of this.held) this.released.add(a); this.held.clear(); this.keysDown.clear(); this.armed.clear(); }
 
   /** One frame's input; clears the frame's presses, releases and movement. */
   sample(): InputSample {
@@ -128,8 +176,8 @@ export class InputReader {
     const s = w?.active ? (ads ? w.adsSensitivity : w.sensitivity) : ads ? c.adsMouseSensitivity : c.sensitivity;
     const look: [number, number] = [this.dx * LOOK_SCALE * s.x, this.dy * LOOK_SCALE * s.y * (c.invertY ? -1 : 1)];
     const held = new Set([...this.held, ...this.wheeled]);
-    const out = { held: [...held], pressed: [...this.pressed, ...this.wheeled], released: [...this.released], look };
-    this.pressed = new Set(); this.released = new Set(); this.dx = 0; this.dy = 0;
+    const out: InputSample = { held: [...held], pressed: [...this.pressed, ...this.wheeled], released: [...this.released], look, ...(this.leash.length ? { leash: this.leash } : {}) };
+    this.pressed = new Set(); this.released = new Set(); this.dx = 0; this.dy = 0; this.leash = [];
     this.wheeled.clear();
     return out;
   }

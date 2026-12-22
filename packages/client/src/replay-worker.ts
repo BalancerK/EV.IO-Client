@@ -9,7 +9,9 @@ import { projectileLooks } from "../../world/src/projectiles.ts";
 
 interface Fixture { build: string; map: string; initial: StateView; bodies: unknown[][] }
 /** weaponsUrl: the weapon list the match was played with (a recording has none), as the game server sends it. */
-interface Start { type: "start"; fixtureUrl: string; weaponsUrl?: string; port: MessagePort; speed?: number }
+interface Start { type: "start"; fixtureUrl: string; weaponsUrl?: string; port: MessagePort; speed?: number;
+  /** dev check: a still zone of radius 40 around where the first player was (the wall's look) */
+  testZone?: boolean }
 
 let port: MessagePort;
 const send = (m: WorldMessage, transfer: Transferable[] = []) => port.postMessage(m, transfer);
@@ -24,7 +26,7 @@ async function start(m: Start) {
   const decoder = new StateDecoder(schema as unknown as Schema);
   const speed = m.speed ?? 1;
   let packer = new SnapshotPacker();
-  let state = fixture.initial, i = 0, stopped = 0, mapUrl = "";
+  let state = fixture.initial, i = 0, stopped = 0, mapUrl = "", testZoneSent = false;
   const tickMs = 50 / speed;
   let next = performance.now();
   const step = () => {
@@ -39,6 +41,10 @@ async function start(m: Start) {
     if (roster) send({ type: "roster", roster });
     const spawns = packer.spawns(g);
     if (spawns) send(spawns);
+    if (m.testZone) {
+      const p = Object.values<any>(g.players ?? {})[0]?.position;
+      if (p && !testZoneSent) { testZoneSent = true; send({ type: "zone", zone: { gameStartedAt: 0, startTime: 0, duration: 25, ticksPerSec: 20, start: [p.x, p.z, 40], end: [p.x, p.z, 40], ship: [0, -9999, 0], shipFrom: 0, color: 10617087 } }); }
+    } else { const zone = packer.zone(g); if (zone) send(zone); }
     const bullets = packer.bullets(g);
     send({ type: "tick", tick: buffer[0], buffer, sync: 0, ...(bullets.length ? { bullets } : {}) }, [buffer.buffer]);
     if (i % 100 === 0) (self as unknown as Worker).postMessage({ type: "replay", packet: i, of: fixture.bodies.length, scansStopped: stopped });

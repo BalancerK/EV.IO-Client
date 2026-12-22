@@ -31,6 +31,10 @@ export interface Physics {
   tickRecoilPitch(ps: Ps, gs: unknown): void;
   /** the shot tests ev.io's client runs (the sim runs the same ones) */
   hitscanPlayers?(world: unknown, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, shooter: unknown): RayHit | null;
+  aimDirection?(yaw: number, pitch: number): XYZ;
+  raycastWorld?(world: unknown, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxDist: number, mask?: number): XYZ | null;
+  /** the movement code's ability rules, when the loader could reach them (ability-rules.ts) */
+  abilities?: import("./ability-rules.ts").AbilityModule;
   meleeHit?(world: unknown, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, shooter: unknown): RayHit | null;
 }
 export interface RayHit { victimSid: string; headshot: boolean; point: XYZ | null }

@@ -16,7 +16,7 @@ import { readStatePacket } from "./guards.ts";
 import schema from "../../protocol/schema/1-7-1.json" with { type: "json" };
 import { emptyStateView, StateDecoder, type Schema, type StateView } from "../../protocol/src/decode.ts";
 import { SnapshotPacker, type WorldMessage } from "../../world/src/snapshot.ts";
-import { parseWeaponList, weaponIcons, weaponListOf } from "../../world/src/weapons.ts";
+import { CMS_BASE, parseSkinSounds, parseWeaponList, weaponIcons, weaponListOf } from "../../world/src/weapons.ts";
 import { packProjectiles, projectileLooks } from "../../world/src/projectiles.ts";
 import { hudState } from "../../hud/src/state.ts";
 import type { HudPortIn } from "../../hud/src/worker.ts";
@@ -58,6 +58,13 @@ const post = (m: unknown) => (self as unknown as Worker).postMessage(m);
 // "~2`{user, field, value}" sets one field. We keep the skins: fields "skinUrl" and "...SkinUrl", and
 // the colour shaders ("allColorShaders").
 let profiles: Record<string, Record<string, string>> = {};
+// the weapon skins' own sounds: ev.io's all-skins list (it loads it too, when a game loads), once
+let skinSoundsAsked = false;
+function loadSkinSounds() {
+  if (skinSoundsAsked) return;
+  skinSoundsAsked = true;
+  fetch(CMS_BASE + "/all-skins").then((r) => (r.ok ? r.json() : null)).then((list) => { takeover.skinSounds = parseSkinSounds(list); }).catch(() => { skinSoundsAsked = false; });
+}
 function onUserInfo(code: string, json: string) {
   let data: unknown;
   try { data = JSON.parse(json); } catch { return; }
@@ -68,7 +75,7 @@ function onUserInfo(code: string, json: string) {
     if (!e || e.user == null || typeof e.field !== "string" || typeof e.value !== "string" || !(/(^s|S)kinUrl$/.test(e.field) || e.field === "allColorShaders")) continue;
     (next[String(e.user)] ??= {})[e.field] = e.value;
   }
-  if (JSON.stringify(next) !== JSON.stringify(profiles)) { profiles = next; send({ type: "profiles", profiles }); }
+  if (JSON.stringify(next) !== JSON.stringify(profiles)) { profiles = next; takeover.profiles = profiles; send({ type: "profiles", profiles }); }
 }
 
 // Replies to ev.io's own event requests ("`" + JSON): the weapon list comes in the replies to "2"
@@ -128,17 +135,21 @@ function onTap(e: TapEvent) {
   if (roster) send({ type: "roster", roster });
   const spawns = packer.spawns(g);
   if (spawns) send(spawns);
+  const zone = packer.zone(g);
+  if (zone) send(zone);
   const bullets = packer.bullets(g), numbers = packer.numbers(g, localId);
   const projectiles = packProjectiles(g);
+  const pads = packer.pads(g), flags = packer.flags(g);
   if (projectiles.length > stats.projectilesMax) stats.projectilesMax = projectiles.length;
   takeover.stateSounds(g, bullets, localId, projectiles);
-  send({ type: "tick", tick: buffer[0], buffer, sync: typeof packet[0] === "number" ? packet[0] : 0, ...(bullets.length ? { bullets } : {}), ...(numbers.length ? { numbers } : {}), ...(projectiles.length ? { projectiles } : {}) }, [buffer.buffer]);
+  send({ type: "tick", tick: buffer[0], buffer, sync: typeof packet[0] === "number" ? packet[0] : 0, ...(bullets.length ? { bullets } : {}), ...(numbers.length ? { numbers } : {}), ...(projectiles.length ? { projectiles } : {}), ...(packer.localHit ? { myHit: true } : {}), ...(pads.length ? { pads } : {}), ...(flags ? { flags } : {}) }, [buffer.buffer]);
   updateHud();
   // the match state when it changes (step 3.7b: the end of a match), else every 40 packets
   const matchChanged = g.matchState !== lastMatchState; lastMatchState = g.matchState;
   if (matchChanged || stats.packets % 40 === 0) { post({ type: "live", ...stats, arrivalGapMax: arrival.gapMax, arrivalGaps100: arrival.gaps100, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState, matchState: g.matchState ?? 0, ticksLeft: g.ticksLeftInRound, takeoverTick: takeover.stats.localTick, takeoverSent: takeover.stats.packetsSent, takeoverActive: takeover.active, serverTick: g.tick ?? state.tick }); arrival.gapMax = 0; arrival.gaps100 = 0; }
 }
 
+let speedLinesSent = 0;
 self.onmessage = (ev: MessageEvent) => {
   const m = ev.data;
   if (m.type === "start") { port = m.port; for (const p of pending.splice(0)) port!.postMessage(p); }
@@ -147,17 +158,22 @@ self.onmessage = (ev: MessageEvent) => {
   else if (m.type === "hud") { hudPort = m.port; hudKey = ""; hudSend({ type: "weapons", list: hudWeapons }); updateHud(); }
   else if (m.type === "physics") takeover.setPhysics(m.sources).then(() => post({ type: "takeover", started: takeover.active, stats: takeover.stats }), (err) => post({ type: "error", message: "movement code: " + err }));
   else if (m.type === "takeover") {
-    if (m.on) takeover.start(state, localId); else takeover.stop();
+    if (m.settings) takeover.settings = { ...takeover.settings, ...m.settings };
+    if (m.on) { takeover.start(state, localId); loadSkinSounds(); } else takeover.stop();
     post({ type: "takeover", started: takeover.active, stats: takeover.stats });
   } else if (m.type === "input") {
-    const r = takeover.frame(m.sample);
+    const r = takeover.frame(m.sample, m.armed);
     if (r) {
       // a shot's rays go first (ev.io's patched client sends them as it fires); the overlay sends
       // them only in custom lobbies (official servers do not read them)
       for (const ray of r.rays) post({ type: "ray", ray });
-      if (r.bullets.length || r.numbers.length) send({ type: "shots", rays: r.bullets, ...(r.numbers.length ? { numbers: r.numbers } : {}) });
+      if (r.bullets.length || r.numbers.length) send({ type: "shots", rays: r.bullets, ...(r.numbers.length ? { numbers: r.numbers } : {}), ...(r.hits.length ? { hits: r.hits } : {}) });
       for (const packet of r.packets) post({ type: "out", packet });
       if (r.sounds.length) post({ type: "sounds", list: r.sounds });
+      if (r.usable) post({ type: "usable", list: r.usable });
+      if (r.screen) post({ type: "screen", ...r.screen });
+      const lines = Math.round(r.speedLines * 100) / 100;
+      if (lines !== speedLinesSent) { speedLinesSent = lines; post({ type: "speedLines", t: lines }); }
       if (r.pose) send(r.pose);
       if (r.packets.length) updateHud(); // a new predicted tick
       if (r.packets.length && takeover.stats.packetsSent % 10 === 0) post({ type: "takeover", started: true, stats: takeover.stats });

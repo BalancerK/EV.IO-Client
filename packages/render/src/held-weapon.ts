@@ -21,7 +21,8 @@ export async function buildWeaponTemplate(file: ObjectModel, shading?: Shading, 
   }
   const textures = await decodeTextures(file.textures);
   const materials = new MaterialSet(file.materials, file.materialsEx, textures, shading ? { ...shading, facingCut: false } : undefined);
-  return { object: buildStaticModel(file.rootObject, file.meshes, materials, true).object, file };
+  // shadows only with the map's shading (none in hand: worker.ts weaponTemplate)
+  return { object: buildStaticModel(file.rootObject, file.meshes, materials, !!shading).object, file };
 }
 
 /**

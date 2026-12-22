@@ -10,6 +10,8 @@ export interface FpFrame {
   cur: FpPlayer; prev: FpPlayer;
   /** cur's tick and the frame's place after it (ev.io: localTick, lerpTime; localTickExact = tick + lerp) */
   tick: number; lerp: number; newTick: boolean;
+  /** our last tick hit, and the weapon's flinch multiplier (the camera's roll) */
+  hurtTick?: number; flinch?: number;
   timeScale: number;
   /** look including the frame's own input */
   yaw: number; pitch: number;
@@ -46,5 +48,9 @@ export function placeEye(camera: EyeCamera, f: FpFrame, crouchTick: number): voi
     const u = c < 0.25 ? -Math.sin(2 * Math.PI * c) * cur.lastBounceGroundStrength : (0.5 * -Math.sin(3 * Math.PI * (c - 0.1)) - 0.5) * cur.lastBounceGroundStrength;
     camera.position.y -= u;
   }
-  camera.rotation.set(f.pitch, f.yaw, 0);
+  // ev.io's _rollCamFromGettingHit: a roll over 7 ticks after being hit, up to 0.04 rad × the weapon's flinch
+  let roll = 0;
+  const i = (f.timeScale * (tickExact - (f.hurtTick ?? -99999))) / 7;
+  if (i >= 0 && i < 1) roll = 0.04 * (i < 0.3 ? 1 - (i / 0.3 - 1) ** 4 : 0.5 * Math.cos(Math.min(1.2 * (i - 0.3) * Math.PI, Math.PI)) + 0.5) * (f.flinch ?? 1);
+  camera.rotation.set(f.pitch, f.yaw, roll);
 }

@@ -69,6 +69,9 @@ export interface HudState {
   timerIcon: boolean;
   /** the smaller lines under it: survival's next wave and bots alive, the round counter */
   timerLines: string[];
+  /** battle royale (ev.io's #left_alive): "{n} left alive and {k} kills" ("{n} left alive" when out),
+   * and "You placed {n}" once we died */
+  alive?: { text: string; placed: string | null };
   /** a reload in progress: ticks left of all, and a tick's length (ms); null none */
   reload: { left: number; total: number; tickMs: number } | null;
   /** a flash grenade's white (ev.io's #flashWhiteDiv, PlayerState.getFlashAlpha): null none (step 3.7a) */
@@ -139,6 +142,22 @@ export function roundClock(g: Record<string, any>, me: Record<string, any>, tps:
   return { text, icon, lines };
 }
 
+/** ev.io's battle royale line (IngameUI): players alive in the game, our kills, our place once dead. */
+export function battleRoyaleLine(g: Record<string, any>, me: Record<string, any>): { alive?: { text: string; placed: string | null } } {
+  if (g.roomParams?.gameModeId !== "last_man_standing") return {};
+  let alive = 0;
+  for (const id in g.players ?? {}) { const q = g.players[id]; if (q.health > 0 && q.joinState === 1) alive++; }
+  const kills = Number(me.playerScore?.kills) || 0, out = me.joinState === 4 || me.joinState === 3;
+  // ev.io writes the place once, when we die, and keeps it
+  if (me.health > 0) placedText = null;
+  else if (placedText === null) {
+    const place = alive + 1;
+    placedText = `You placed ${place === 1 ? "1st" : place === 2 ? "2nd" : place === 3 ? "3rd" : `${place}th`}`;
+  }
+  return { alive: { text: out ? `${alive} left alive` : `${alive} left alive and ${kills} kills`, placed: placedText } };
+}
+let placedText: string | null = null;
+
 /** The HUD for the local player; weaponOrder: the weapon list's ids in its own order. */
 export function hudState(g: Record<string, any>, localId: string | null, weaponOrder: number[], predicted?: HudPredicted | null): HudState | null {
   const p = localId != null ? g.players?.[localId] : undefined;
@@ -179,5 +198,5 @@ export function hudState(g: Record<string, any>, localId: string | null, weaponO
 
   const strength = Number(p.lastFlashStrength) || 0, since = Number(p.ticksSinceLastFlash), timeScale = Number(room.timeScale) || 1;
   const flash = strength > 0 && Number.isFinite(since) && flashAlpha(timeScale, strength, since, 0) > 0 ? { strength, since, timeScale, tickMs } : null;
-  return { panels, health, armor: Number(p.armor) || 0, stamina: p.joinState === 4 ? 0 : energyOf("mana"), cards, weapons: list, timer, timerIcon, timerLines, reload, flash };
+  return { panels, health, armor: Number(p.armor) || 0, stamina: p.joinState === 4 ? 0 : energyOf("mana"), cards, weapons: list, timer, timerIcon, timerLines, reload, flash, ...battleRoyaleLine(g, p) };
 }

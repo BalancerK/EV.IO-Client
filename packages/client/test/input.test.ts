@@ -52,6 +52,17 @@ test("ADS sensitivity while aiming; a jump over 100 px against the last directio
   assert.ok(!r.sample().held.includes(10), "and let go after it");
 });
 
+test("the wheel: one switch a direction per 500 ms, however many events a notch sends (ev.io)", () => {
+  const r = new InputReader(readInputConfig(null));
+  const count = (a: number) => r.sample().pressed.filter((x) => x === a).length;
+  r.wheel(100, 1000); r.wheel(100, 1016); r.wheel(100, 1400);
+  assert.equal(count(11), 1, "a notch's burst of events is one press");
+  r.wheel(-100, 1450);
+  assert.equal(count(10), 1, "the other direction has its own clock");
+  r.wheel(100, 1501);
+  assert.equal(count(11), 1, "after 500 ms the wheel switches again");
+});
+
 test("view settings: field of view, its kind and the zoomed fields of view, ev.io's defaults otherwise", () => {
   assert.deepEqual(readViewSettings(null).zooms.zoomSniper, 40);
   const v = readViewSettings(JSON.stringify({ fov: 105, horizontalFOV: true, zoomAr: 50, zoomSniper: "x", lowDetailWeapons: true, inputs: {} }));

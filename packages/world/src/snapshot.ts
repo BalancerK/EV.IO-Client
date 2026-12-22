@@ -3,7 +3,7 @@
 // when it changes.
 import { damageNumber, type DamageNumber } from "./damage-numbers.ts";
 
-export const PLAYER_STRIDE = 38;
+export const PLAYER_STRIDE = 46;
 export const P = {
   X: 0, Y: 1, Z: 2, YAW: 3, PITCH: 4, VX: 5, VZ: 6, SCALE: 7, HEALTH: 8, FLAGS: 9,
   TICKS_SINCE_RESPAWN: 10, BOUNCE_STRENGTH: 11, TICKS_SINCE_LAST_SHOT: 12, EQUIPPED_WEAPON: 13,
@@ -19,11 +19,22 @@ export const P = {
   DEAD_COUNTER: 35, KILL_WEAPON: 36,
   /** the victory camera: playerScore.score */
   SCORE: 37,
+  /** player effects: invincibleCountdown (the spawn shield), lastFlashStrength and ticksSinceLastFlash
+   * (the blind sprite), resurrectingTimer and the slot of resurrectingPlayerId (-1 none) */
+  INVINCIBLE: 38, FLASH_STRENGTH: 39, TICKS_SINCE_FLASH: 40, RESURRECTING: 41, RESURRECTING_SLOT: 42,
+  /** the slot of lockedTargetId (a homing weapon's lock; -1 none) */
+  LOCKED_SLOT: 43,
+  /** poses: velocity.y (gliding), attributes.maxMoveSpeed (sliding) */
+  VY: 44, MAX_MOVE_SPEED: 45,
 } as const;
 export const F = {
   PRESENT: 1, IN_GAME: 2, CROUCHING: 4, GROUNDED: 8, SPRINTING: 16, JUST_TELEPORTED: 32, IS_BOT: 64, ZOMBIE: 128, BOSS: 256,
   /** lastDamageActor.playerIDDoingDamage is "" (killed by the rules: fall, zone...) */
   RULES_DAMAGE: 512,
+  /** isDancing; carrying the flag (weapons[523].clip > 0, ev.io's playerHasFlag) */
+  DANCING: 1024, HAS_FLAG: 2048,
+  /** canUseGlideNow (ev.io's isGliding: and falling faster than 1.4, joinState 1) */
+  CAN_GLIDE: 4096,
 } as const;
 /**
  * Header: [tick, timeScale, playerCount (slots used), room flags (RF), ticksLeftInRound, ticksPerSec,
@@ -31,7 +42,8 @@ export const F = {
  * and bar settings are roomParams.
  */
 export const HEADER = 9;
-export const RF = { TEAMS: 1, HIDE_HEALTH_BARS: 2, HIDE_ENEMY_NON_BOSS_BARS: 4, SURVIVAL: 8, ONLY_TEAM_SPEC: 16, FREE_SPEC_CAM: 32 } as const;
+/** RESURRECTION: the mode revives dead teammates (ev.io's resurrectionTime: survival, last team standing) */
+export const RF = { TEAMS: 1, HIDE_HEALTH_BARS: 2, HIDE_ENEMY_NON_BOSS_BARS: 4, SURVIVAL: 8, ONLY_TEAM_SPEC: 16, FREE_SPEC_CAM: 32, RESURRECTION: 64, MINIMAP: 128, SNOW: 256, RAIN: 512, LIGHTNING: 1024 } as const;
 /** The spectator rules of ev.io's game modes (roomParams.gameModeId), step 3.7b: survival (a dead player
  *  spectates, humans only), onlyTeamSpec, allowFreeSpecCam (every other mode allows it). */
 export function spectatorRules(gameModeId: unknown): number {
@@ -50,7 +62,14 @@ export interface RosterEntry { slot: number; id: string; name: string; team: num
 /** numbers: the server's damage numbers first seen in this state (step 3.5b), each shown only if the
  *  camera sees the point eye (the target's middle: ev.io's 1 m above its feet) */
 /** projectiles: the state's (none: an empty list; step 3.7a) */
-export interface TickMessage { type: "tick"; tick: number; buffer: Float32Array; sync: number; bullets?: NewBullet[]; numbers?: ServerNumber[]; projectiles?: import("./projectiles.ts").ProjectileState[] }
+export interface TickMessage { type: "tick"; tick: number; buffer: Float32Array; sync: number; bullets?: NewBullet[]; numbers?: ServerNumber[]; projectiles?: import("./projectiles.ts").ProjectileState[];
+  /** a damage event of ours is new in this state (ev.io's melee hit sparks, PersonalEffectsRenderer) */
+  myHit?: boolean;
+  /** the map teleporters used in this state (lastTickTeleportersUsed changed), by index */
+  pads?: number[];
+  /** capture the flag: teams 1 and 2's flags (where they are, null: none; who carries them, a slot or −1) */
+  flags?: [FlagState, FlagState] }
+export interface FlagState { at: [number, number, number] | null; carrier: number }
 export interface ServerNumber { n: DamageNumber; eye: [number, number, number] }
 /**
  * A bullet the server announced in this state (events.newBullets), first seen now: its owner and
@@ -59,7 +78,7 @@ export interface ServerNumber { n: DamageNumber; eye: [number, number, number] }
 export interface NewBullet { owner: string; origin: [number, number, number]; direction: [number, number, number]; index: number }
 /** Our own shot's rays this frame (the takeover): eye x, y, z, direction x, y, z per ray. */
 /** numbers: our predicted hits' damage numbers (step 3.5b) */
-export interface ShotsMessage { type: "shots"; rays: number[]; numbers?: DamageNumber[] }
+export interface ShotsMessage { type: "shots"; rays: number[]; numbers?: DamageNumber[]; /** our predicted hits, x y z each */ hits?: number[] }
 export interface RosterMessage { type: "roster"; roster: RosterEntry[] }
 export interface MapMessage { type: "map"; url: string; name: string }
 /** The id of the player this client plays (the game socket's "ID" message). */
@@ -73,6 +92,19 @@ export interface ProfilesMessage { type: "profiles"; profiles: Record<string, Re
 /** ev.io's weapon list, reduced to what drawing needs (see weapons.ts). */
 export interface WeaponsMessage { type: "weapons"; weapons: import("./weapons.ts").WeaponTable; projectiles?: Record<number, import("./projectiles.ts").ProjectileLook> }
 /** The weapon spawns' state, by map spawn index, and the game mode; sent when it changes. */
+/**
+ * The battle royale zone (modes with a zoneInterval: last_man_standing), sent when it changes; zone
+ * null when the mode has none. ev.io's getZoneInfoAtTime: k = clamp((serverTick − gameStartedAt + lerp
+ * − startTime) / (duration × ticksPerSec), 0, 1); the centre and radius go from start to end by k.
+ * shipFrom: the tick the ship starts to burn (shipDealsDmgAfter); colour: the wall's.
+ */
+export interface ZoneInfo { gameStartedAt: number; startTime: number; duration: number; ticksPerSec: number; start: [number, number, number]; end: [number, number, number]; ship: [number, number, number]; shipFrom: number; color: number }
+export interface ZoneMessage { type: "zone"; zone: ZoneInfo | null }
+/** The zone's centre (x, z) and radius at serverTick + lerp. */
+export function zoneAt(z: ZoneInfo, tickExact: number): [number, number, number] {
+  const k = Math.min(Math.max((tickExact - z.gameStartedAt - z.startTime) / (z.duration * z.ticksPerSec), 0), 1);
+  return [z.start[0] + (z.end[0] - z.start[0]) * k, z.start[1] + (z.end[1] - z.start[1]) * k, z.start[2] + (z.end[2] - z.start[2]) * k];
+}
 export interface SpawnsMessage { type: "spawns"; spawns: Record<number, import("./weapons.ts").SpawnState>; gameModeId: string }
 /** The predicted local player at the end of a tick: what the first-person camera and gun read. */
 export interface FpPlayer {
@@ -93,9 +125,19 @@ export interface FpPlayer {
  * actions held in the latest frame; shots: our shots so far (a new one: the gun fires this frame).
  */
 /** While we are not playing (dead, spectating): this frame's mouse look and held actions (step 3.7b). */
-export interface LookMessage { type: "look"; look: [number, number]; held: number[] }
-export interface PoseMessage { type: "pose"; tick: number; at: number; period: number; prev: FpPlayer; cur: FpPlayer; yaw: number; pitch: number; held: number[]; shots: number }
-export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | WeaponsMessage | SpawnsMessage | PoseMessage | LookMessage | ShotsMessage;
+/** leash: wheel steps while spectating (−1 up, +1 down; ev.io's decrease and increaseLeashDist) */
+export interface LookMessage { type: "look"; look: [number, number]; held: number[]; leash?: number[] }
+export interface PoseMessage { type: "pose"; tick: number; at: number; period: number; prev: FpPlayer; cur: FpPlayer; yaw: number; pitch: number; held: number[]; shots: number;
+  /** the takeover this pose belongs to (counts up at each start): its ticks continue ev.io's count, which
+   * restarts after ev.io's menu, so a new takeover's ticks can be lower than the last one's */
+  run: number;
+  /** the armed teleport's landing (ev.io's _refreshTPIndication: the figure's place) */
+  tp?: [number, number, number];
+  /** a held throwable's path, x y z each (ev.io's _refreshThrowingPrediction), 3 points or more */
+  arc?: number[];
+  /** our last tick hit, and the held weapon's getHitFlinchMultiplier (ev.io's camera roll when hit) */
+  hurtTick?: number; flinch?: number }
+export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | WeaponsMessage | SpawnsMessage | ZoneMessage | PoseMessage | LookMessage | ShotsMessage;
 
 /** Packs ev.io's fullGameState.players into a snapshot. Slots are kept per id across calls. */
 export class SnapshotPacker {
@@ -124,13 +166,38 @@ export class SnapshotPacker {
    * The state's damage events to show as numbers (renderNumber), first seen now: not on the local
    * player, not "for spectators" while it plays, only on an enemy of the shooter (ev.io's renderer).
    */
+  /** Both teams' flags, when the mode has them (team1FlagPosX in the state). */
+  flags(state: Record<string, any>): [FlagState, FlagState] | undefined {
+    if (state.team1FlagPosX === undefined && state.team2FlagPosX === undefined) return undefined;
+    const one = (k: 1 | 2): FlagState => {
+      const x = state[`team${k}FlagPosX`], carrier = state[`team${k}FlagCarriedByPlId`];
+      return { at: x === null || x === undefined ? null : [Number(x), Number(state[`team${k}FlagPosY`]), Number(state[`team${k}FlagPosZ`])], carrier: carrier ? this.slots.get(String(carrier)) ?? -1 : -1 };
+    };
+    return [one(1), one(2)];
+  }
+
+  private padsUsed: Record<string, unknown> | null = null;
+  /** the teleporters whose last use changed since the last state (none on the first) */
+  pads(state: Record<string, any>): number[] {
+    const used = state.lastTickTeleportersUsed;
+    if (!used || typeof used !== "object") return [];
+    const before = this.padsUsed, out: number[] = [];
+    this.padsUsed = { ...used };
+    if (before) for (const [k, v] of Object.entries(used)) if (v !== before[k]) out.push(Number(k));
+    return out;
+  }
+
+  /** set by numbers(): a new damage event in that state was the local player's */
+  localHit = false;
   numbers(state: Record<string, any>, localId: string | null): ServerNumber[] {
     const out: ServerNumber[] = [];
+    this.localHit = false;
     const all = state.events?.damageEvents ?? {}, players = state.players ?? {};
     const playing = localId != null && players[localId]?.joinState === 1;
     for (const [key, e] of Object.entries<any>(all)) {
       if (this.seenDamage.has(key)) continue;
       this.seenDamage.add(key);
+      if (localId != null && e && String(e.originId) === localId) this.localHit = true;
       if (!e?.renderNumber || String(e.targetId) === localId || (e.renderOnlyToSpecs && playing)) continue;
       const target = players[e.targetId], shooter = players[e.originId];
       if (!target?.position || !shooter || (shooter.team !== 0 && shooter.team === target.team)) continue;
@@ -139,6 +206,24 @@ export class SnapshotPacker {
     }
     if (this.seenDamage.size > 256) for (const k of this.seenDamage) if (!(k in all)) this.seenDamage.delete(k);
     return out;
+  }
+
+  private zoneKey = "";
+  /** The zone message when the zone changed since the last call, else null. */
+  zone(state: Record<string, any>): ZoneMessage | null {
+    const rp = state.roomParams ?? {};
+    const br = rp.gameModeId === "last_man_standing";
+    const n = (v: unknown) => Number(v) || 0;
+    const zone: ZoneInfo | null = br ? {
+      gameStartedAt: n(state.gameStartedAt), startTime: n(state.zoneStartTime), duration: 25, ticksPerSec: n(rp.ticksPerSec) || 20,
+      start: [n(state.zoneStartX), n(state.zoneStartZ), n(state.zoneStartRadius)], end: [n(state.zoneEndX), n(state.zoneEndZ), n(state.zoneEndRadius)],
+      ship: [n(state.shipCenterX), n(state.shipCenterY), n(state.shipCenterZ)], shipFrom: n(state.gameStartedAt) + 15 * (n(rp.ticksPerSec) || 20),
+      color: rp.mapName === "Issitoq" ? 14804464 : 10617087,
+    } : null;
+    const key = JSON.stringify(zone);
+    if (key === this.zoneKey) return null;
+    this.zoneKey = key;
+    return { type: "zone", zone };
   }
 
   /** The spawns message when the weapon spawns (or the mode) changed since the last call, else null. */
@@ -161,7 +246,10 @@ export class SnapshotPacker {
     const b = new Float32Array(HEADER + used * PLAYER_STRIDE);
     b[0] = state.tick ?? 0; b[1] = state.roomParams?.timeScale ?? 1; b[2] = used;
     const rp = state.roomParams ?? {};
-    b[3] = (rp.teams ? RF.TEAMS : 0) | (rp.hideHealthBars ? RF.HIDE_HEALTH_BARS : 0) | (rp.hideEnemyNonBossHealthBars ? RF.HIDE_ENEMY_NON_BOSS_BARS : 0) | spectatorRules(rp.gameModeId);
+    b[3] = (rp.teams ? RF.TEAMS : 0) | (rp.hideHealthBars ? RF.HIDE_HEALTH_BARS : 0) | (rp.hideEnemyNonBossHealthBars ? RF.HIDE_ENEMY_NON_BOSS_BARS : 0) | spectatorRules(rp.gameModeId)
+      | (/^(survival|last_team_standing)/.test(String(rp.gameModeId ?? "")) ? RF.RESURRECTION : 0)
+      | (rp.gameModeId === "last_man_standing" || rp.gameModeId === "search_and_destroy" ? RF.MINIMAP : 0)
+      | (rp.snow ? RF.SNOW : 0) | (rp.rain ? RF.RAIN : 0) | (rp.lightning ? RF.LIGHTNING : 0);
     b[4] = state.ticksLeftInRound ?? 0; b[5] = rp.ticksPerSec ?? 20;
     b[6] = typeof rp.showEnemyBarsAfter === "number" ? rp.showEnemyBarsAfter : -1;
     b[7] = typeof rp.gravity === "number" ? rp.gravity : 0.07;
@@ -191,10 +279,18 @@ export class SnapshotPacker {
       b[o + P.DAMAGER_SLOT] = damager ? this.slots.get(damager) ?? -1 : -1;
       b[o + P.ARMOR] = p.armor ?? 0; b[o + P.MAX_HEALTH] = p.attributes?.maxHealth ?? 1; b[o + P.JOIN_STATE] = p.joinState ?? 0;
       b[o + P.WALL_X] = wall.x; b[o + P.WALL_Y] = wall.y; b[o + P.WALL_Z] = wall.z;
+      b[o + P.INVINCIBLE] = Number(p.invincibleCountdown) || 0;
+      b[o + P.FLASH_STRENGTH] = Number(p.lastFlashStrength) || 0; b[o + P.TICKS_SINCE_FLASH] = p.ticksSinceLastFlash ?? 99999;
+      b[o + P.RESURRECTING] = Number(p.resurrectingTimer) || 0;
+      const reviving = p.resurrectingPlayerId;
+      b[o + P.VY] = vel.y; b[o + P.MAX_MOVE_SPEED] = Number(p.attributes?.maxMoveSpeed) || 0;
+      b[o + P.LOCKED_SLOT] = p.lockedTargetId ? this.slots.get(String(p.lockedTargetId)) ?? -1 : -1;
+      b[o + P.RESURRECTING_SLOT] = reviving !== undefined && reviving !== -1 && reviving !== "" ? this.slots.get(String(reviving)) ?? -1 : -1;
       b[o + P.FLAGS] = F.PRESENT
         | (p.joinState === 1 || p.joinState === 4 ? F.IN_GAME : 0)
         | (p.crouching ? F.CROUCHING : 0) | (p.grounded ? F.GROUNDED : 0) | (p.sprinting ? F.SPRINTING : 0)
-        | (p.justTeleported ? F.JUST_TELEPORTED : 0) | (p.isBot ? F.IS_BOT : 0) | (p.isZombie ? F.ZOMBIE : 0) | (p.isBoss ? F.BOSS : 0) | (p.lastDamageActor && p.lastDamageActor.playerIDDoingDamage === "" ? F.RULES_DAMAGE : 0);
+        | (p.justTeleported ? F.JUST_TELEPORTED : 0) | (p.isBot ? F.IS_BOT : 0) | (p.isZombie ? F.ZOMBIE : 0) | (p.isBoss ? F.BOSS : 0) | (p.lastDamageActor && p.lastDamageActor.playerIDDoingDamage === "" ? F.RULES_DAMAGE : 0)
+        | (p.isDancing ? F.DANCING : 0) | (p.canUseGlideNow ? F.CAN_GLIDE : 0) | (Number(p.weapons?.[523]?.clip) > 0 ? F.HAS_FLAG : 0);
       roster.push({ slot, id, name: String(p.displayName ?? p.name ?? id), team: Number(p.team ?? 0), isBot: !!p.isBot, renamed: p.name !== p.displayName });
     }
     roster.sort((a, b) => a.slot - b.slot);

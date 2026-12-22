@@ -198,6 +198,9 @@ const CROUCH = {
 type Names = Record<string, string>;
 const WALK_TIME_SCALE = 0.8;
 const HALF_PI = Math.PI / 2;
+/** ev.io's GameConstants: GLIDING_THRESHOLD, MAX_FALL_SPEED, SLIDE_SPEED_THRESHOLD */
+const GLIDING_THRESHOLD = 1.4, MAX_FALL_SPEED = 1.6;
+export const SLIDE_SPEED_THRESHOLD = 1.1;
 
 class LowPassFilter {
   private readonly buf: number[]; private i = 0;
@@ -210,6 +213,9 @@ class LowPassFilter {
 export interface PlayerFrame {
   x: number; y: number; z: number; yaw: number; pitch: number; vx: number; vz: number; scale: number;
   crouching: boolean; grounded: boolean; sprinting: boolean; ticksSinceLastShot: number; bounceStrength: number; zombie: boolean;
+  /** ev.io's poses: velocity.y; isSliding (crouched, faster than 1.1 × maxMoveSpeed); isGliding; isDancing;
+   * holding a melee weapon (the sword poses) */
+  vy?: number; sliding?: boolean; gliding?: boolean; dancing?: boolean; melee?: boolean;
 }
 
 export class CharacterInstance {
@@ -288,11 +294,14 @@ export class CharacterInstance {
     if (!p.grounded) X *= 1e-4;
     this.nullWeights();
     const sprintAnim = p.sprinting && p.ticksSinceLastShot > 10;
-    const sword = false; // TODO: needs the weapon table (melee weapons)
+    // ev.io: the sword poses with a melee weapon, unless running
+    const sword = !sprintAnim && !!p.melee;
+    if (this.lastSliding !== !!p.sliding) this.lastTickSwitchSliding = f;
+    this.lastSliding = !!p.sliding;
     if (!p.zombie) {
       const up = l > 0 ? l / HALF_PI : 0, down = l < 0 ? -l / HALF_PI : 0;
-      this.w(STAND.LOOK_UP, up * H); this.w(STAND.LOOK_DOWN, down * H);
-      this.w(CROUCH.LOOK_UP, up * W); this.w(CROUCH.LOOK_DOWN, down * W);
+      this.w(sword ? STAND.SWORD_LOOK_UP : STAND.LOOK_UP, up * H); this.w(sword ? STAND.SWORD_LOOK_DOWN : STAND.LOOK_DOWN, down * H);
+      this.w(sword ? CROUCH.SWORD_LOOK_UP : CROUCH.LOOK_UP, up * W); this.w(sword ? CROUCH.SWORD_LOOK_DOWN : CROUCH.LOOK_DOWN, down * W);
       this.walk(3.5 * X * timeScale, Y - s, l, W, H, sword, sprintAnim, p.scale);
     } else this.w(STAND.ZOMBIE_RUN, 1);
 
@@ -305,13 +314,58 @@ export class CharacterInstance {
     if (this.gw(STAND.STRAFE_LEFT) + this.gw(STAND.RUN_FORWARD) > 1) this.w(STAND.STRAFE_LEFT, 1 - this.gw(STAND.RUN_FORWARD));
     if (this.gw(STAND.STRAFE_RIGHT) + this.gw(STAND.RUN_BACKWARD) > 1) this.w(STAND.STRAFE_RIGHT, 1 - this.gw(STAND.RUN_BACKWARD));
 
+    this.glide(p, f, timeScale);
+    if (p.dancing) { this.nullWeights(); this.w(STAND.DANCE, 1); }
     this.jump(p, l, f, timeScale);
+    this.slide(p, l, f, timeScale);
+    this.swordSlash(p, sword, timeScale);
     this.pendingDt += dt;
     if (this.pendingDt < pose) return;
     const m0 = performance.now();
     this.mixer.update(this.pendingDt);
     this.pendingDt = 0;
     CharacterInstance.mixerMs += performance.now() - m0;
+  }
+  private lastSliding = false;
+  private lastTickSwitchSliding = -99999;
+  /** ev.io's _animateGlide: the Fly pose by how fast we fall, and a slow sway */
+  private glide(p: PlayerFrame, f: number, timeScale: number) {
+    const o = this.object;
+    o.rotation.z = 0;
+    if (!p.gliding) return;
+    this.nullWeights();
+    this.w(STAND.GLIDE, -((p.vy ?? 0) + GLIDING_THRESHOLD) / (MAX_FALL_SPEED - GLIDING_THRESHOLD));
+    const t = f * timeScale;
+    o.position.x += 0.09 * Math.sin(0.23 * t); o.position.y += 0.15 * Math.sin(0.1 * t); o.position.z += 0.12 * Math.sin(0.16 * t);
+    o.rotation.y += 0.15 * Math.sin(0.19 * t); o.rotation.z += 0.12 * Math.sin(0.12 * t);
+  }
+  /** ev.io's _animateSlide: start (6 ticks), slide, and the end (7 ticks standing up, 3 crouched) */
+  private slide(p: PlayerFrame, pitch: number, f: number, timeScale: number) {
+    const n = (f - this.lastTickSwitchSliding) * timeScale, A = this.actions;
+    const up = pitch > 0 ? pitch / HALF_PI : 0, down = pitch < 0 ? -pitch / HALF_PI : 0;
+    const set = (a: string, b: string, c: string, time: number | null) => {
+      if (time !== null) for (const k of [a, b, c]) if (A[k]) A[k].time = time;
+      this.w(b, up); this.w(c, down); this.w(a, 1 - Math.max(up, down));
+    };
+    if (p.sliding) {
+      this.w(STAND.IDLE, 0); this.w(STAND.SWORD_IDLE, 0); this.nullWeights(); this.w(STAND.RUN_FORWARD, 0);
+      if (n < 6) set(CROUCH.SLIDE_START, CROUCH.SLIDE_START_UP, CROUCH.SLIDE_START_DOWN, 0.06 * n);
+      else set(CROUCH.SLIDE, CROUCH.SLIDE_UP, CROUCH.SLIDE_DOWN, null);
+    } else if ((n < 7 && !p.crouching || n < 3) && p.grounded) {
+      this.nullWeights();
+      set(CROUCH.SLIDE_END, CROUCH.SLIDE_END_UP, CROUCH.SLIDE_END_DOWN, 0.12 * n);
+    }
+  }
+  /** ev.io's _animateSword: the slash for 10 ticks after a melee shot, restarted on the shot's tick */
+  private swordSlash(p: PlayerFrame, sword: boolean, timeScale: number) {
+    const a = this.actions[STAND.SWORD_SLASH];
+    if (!a) return;
+    if (sword && p.ticksSinceLastShot < 10 / timeScale) {
+      if (!p.zombie) this.nullWeights();
+      this.w(STAND.IDLE, 0); this.w(STAND.SWORD_IDLE, 0);
+      if (p.ticksSinceLastShot === 0) { a.time = 0; a.play(); }
+      a.setEffectiveWeight(1); a.setEffectiveTimeScale(2);
+    } else { a.setEffectiveWeight(0); a.stop(); }
   }
   /** perf: time spent in AnimationMixer.update, all characters (reset by the reader) */
   static mixerMs = 0;

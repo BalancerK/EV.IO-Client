@@ -117,6 +117,7 @@ async function main() {
   let clientTick = 0, playSent = false, fault = "";
   const signals: string[] = [];
   let maxSent = 0;
+  const lookSum = [0, 0], lookAt = new Map<number, number[]>(), yawLog: { echo: number; look: number[]; yaw: number; pitch: number }[] = [];
   const rawEcho: { at: number; echo: number; buffered: number; sentMax: number }[] = [];
   const echoLog: { at: number; ms: number; sync: number; echo: number; sent: number; ours: number }[] = [];
   let received = 0, closedAt = "";
@@ -151,6 +152,8 @@ async function main() {
     const echo = typeof packet[1] === "number" ? packet[1] : -1, sync = typeof packet[0] === "number" ? packet[0] : 0;
     rawEcho.push({ at, echo, buffered: ws.bufferedAmount, sentMax: maxSent });
     if (sentAt.has(echo)) { echoes.push(at - sentAt.get(echo)!); echoLog.push({ at, ms: at - sentAt.get(echo)!, sync, echo, sent: clientTick, ours: takeover.stats.localTick }); sentAt.delete(echo); }
+    const me = localId ? g.players?.[localId] : null;
+    if (me && lookAt.has(echo)) yawLog.push({ echo, look: lookAt.get(echo)!, yaw: me.yaw, pitch: me.pitch });
     takeover.onState(state, echo, sync, localId);
     const { buffer } = packer.pack(g);
     clock.push(buffer, sync);
@@ -202,8 +205,9 @@ async function main() {
       if (s.part !== lastPart) { partStart[s.part] ??= t; lastPart = s.part; }
       const sample: InputSample = { held: s.held, pressed: [], released: [], look: [s.look * dt / 1000, 0] };
       yaw += sample.look[0];
+      lookSum[0] += sample.look[0]; lookSum[1] += sample.look[1];
       const r = takeover.frame(sample);
-      for (const p of r?.packets ?? []) { const d = decode(p) as unknown[]; sentAt.set(d[4] as number, t); maxSent = Math.max(maxSent, d[4] as number); if (!env.EVIO_NOSEND) ws.send(p as Uint8Array<ArrayBuffer>); }
+      for (const p of r?.packets ?? []) { const d = decode(p) as unknown[]; sentAt.set(d[4] as number, t); maxSent = Math.max(maxSent, d[4] as number); lookAt.set(d[4] as number, [...lookSum]); if (!env.EVIO_NOSEND) ws.send(p as Uint8Array<ArrayBuffer>); }
       if (r?.pose && (r.pose as PoseMessage).type === "pose") { const ps = r.pose as PoseMessage; poses.push({ at: t + HOP, pose: ps }); if (ps.tick !== ticks.at(-1)?.tick) ticks.push({ tick: ps.tick, at: ps.at, period: ps.period, pos: ps.cur.position as unknown as number[], prevPos: ps.prev.position as unknown as number[] }); }
       inputsSinceDraw++;
       if (SINGLE) nextDraw = t; // drawn in the same frame
@@ -233,6 +237,15 @@ async function main() {
   console.log(`state packets: ${receivedBefore} before the takeover, ${received - receivedBefore} during the script; our joinState ${localId ? state.fullGameState.players?.[localId]?.joinState : "-"}; socket ${closedAt || "open"}`);
   if (signals.length) console.log("server signals (!):", [...new Set(signals)].join(", "));
   report(drawn, partStart, t0, gaps, echoes);
+  // the mouse to the server: our look sent against the yaw the server gave us, over the whole script
+  if (yawLog.length > 10) {
+    const a = yawLog[0], b = yawLog.at(-1)!;
+    const unwrap = (xs: number[]) => { const o = [xs[0]]; for (let i = 1; i < xs.length; i++) { let d = xs[i] - xs[i - 1]; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; o.push(o[i - 1] + d); } return o; };
+    const yaws = unwrap(yawLog.map((x) => x.yaw));
+    const resid = yawLog.map((x, i) => yaws[i] - yaws[0] - (x.look[0] - a.look[0]));
+    if (env.EVIO_YAW) for (let i = 0; i < yawLog.length; i++) if (Math.abs(resid[i]) > 0.001 || (i > 0 && Math.abs(resid[i - 1]) > 0.001)) console.log(`  echo ${yawLog[i].echo}: server - ours ${resid[i].toFixed(4)} rad (${(resid[i] / (TURN / 20)).toFixed(2)} ticks of turning); sent look ${(yawLog[i].look[0] - a.look[0]).toFixed(4)}`);
+    console.log(`mouse to the server: look sent ${(b.look[0] - a.look[0]).toFixed(4)} rad, the server's yaw moved ${(yaws.at(-1)! - yaws[0]).toFixed(4)} rad (ratio ${((yaws.at(-1)! - yaws[0]) / (b.look[0] - a.look[0])).toFixed(4)}); per echoed tick the server's yaw minus ours: max ${Math.max(...resid.map(Math.abs)).toFixed(5)} rad over ${yawLog.length} ticks`);
+  }
   // the server's echo of our ticks, second by second: how late the server applies our input, and its sync
   const scriptEchoes = rawEcho.filter((x) => x.at >= t0).map((x) => x.sentMax - x.echo);
   const behindSecs = new Set(rawEcho.filter((x) => x.at >= t0 && x.sentMax - x.echo < -1).map((x) => Math.floor((x.at - t0) / 1000))).size;

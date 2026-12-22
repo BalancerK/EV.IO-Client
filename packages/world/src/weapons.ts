@@ -69,6 +69,31 @@ export const WEAPON_SKIN_FIELDS: Record<number, string> = {
   701: "sweeperSkinUrl", // WPN_ID_SWEEPER
 };
 
+/**
+ * Weapon skins' own sounds (ev.io's all-skins list: field_fire_sound, field_reload_sound, kept when
+ * longer than 3 characters), by the skin's model (skinKey). ev.io plays them in place of the weapon's
+ * shoot and reload sounds (getSkinDataForPlayer). Sound paths become ev.io URLs.
+ */
+export interface SkinSounds { shoot: string | null; reload: string | null }
+/** A model URL without its origin and leading slashes (ev.io compares cmsBaseURL + field_model). */
+export const skinKey = (url: string) => url.replace(/^https?:\/\/[^/]+/, "").replace(/^\/+/, "");
+export function parseSkinSounds(list: unknown): Map<string, SkinSounds> {
+  const out = new Map<string, SkinSounds>();
+  if (!Array.isArray(list)) return out;
+  const url = (v: unknown) => typeof v === "string" && v.length > 3 ? (/^https?:/.test(v) ? v : CMS_BASE + "/" + v.replace(/^\/+/, "")) : null;
+  for (const v of list) {
+    if (!v || typeof v.field_model !== "string") continue;
+    const shoot = url(v.field_fire_sound), reload = url(v.field_reload_sound);
+    if (shoot || reload) out.set(skinKey(v.field_model), { shoot, reload });
+  }
+  return out;
+}
+/** A player's skin sounds for a weapon, from their user info (the weapon skin's model URL). */
+export function skinSoundsFor(weaponId: number, userInfo: Record<string, string> | undefined, sounds: Map<string, SkinSounds>): SkinSounds | null {
+  const field = WEAPON_SKIN_FIELDS[weaponId], skin = field ? userInfo?.[field] : undefined;
+  return skin ? sounds.get(skinKey(skin)) ?? null : null;
+}
+
 /** The JSON:API document out of a game-server reply, if the reply is a weapon list. */
 export function weaponListOf(reply: unknown): any | null {
   const r = reply as any;

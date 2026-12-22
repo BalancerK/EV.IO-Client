@@ -11,7 +11,7 @@ import { parseColorShaders, shaderName, type ColorShader } from "../../world/src
 import { MuzzleFlashes } from "./muzzle-flash.ts";
 import { IMPULSE, Ragdoll, type RagdollImpulse } from "./ragdoll.ts";
 import { CollisionWorld, collisionTriangles } from "../../world/src/collision.ts";
-import { buildCharacterTemplate, CharacterInstance, type CharacterTemplate, type PlayerFrame } from "./character.ts";
+import { buildCharacterTemplate, CharacterInstance, SLIDE_SPEED_THRESHOLD, type CharacterTemplate, type PlayerFrame } from "./character.ts";
 import { applyLegacyColour, GAME, LAYER, setLayer } from "./look.ts";
 import { buildMapScene, decodeMapImages, type MapImages } from "./map-scene.ts";
 import type { Shading } from "./materials.ts";
@@ -22,10 +22,20 @@ import { PlayerEffects, loadPublicTexture, type EffectPlayer } from "./player-ef
 import { Pickups } from "./pickups.ts";
 import { Bullets } from "./bullets.ts";
 import { Projectiles } from "./projectiles.ts";
+import { PlayerMarks } from "./player-marks.ts";
+import { ZoneWall } from "./zone-wall.ts";
+import { Minimap } from "./minimap.ts";
+import { Fairies } from "./fairies.ts";
+import { Flags } from "./flags.ts";
+import { isLightningStrikeTick } from "../../world/src/sounds.ts";
+import { zoneAt, type FlagState, type FpPlayer, type ZoneInfo } from "../../world/src/snapshot.ts";
+import { flashAlpha } from "../../world/src/projectiles.ts";
 import type { ProjectileState } from "../../world/src/projectiles.ts";
 import type { NewBullet, ServerNumber } from "../../world/src/snapshot.ts";
 import { fieldOfView, placeEye, ViewModel, zoomLevel, type FovSettings, type FpFrame } from "./first-person.ts";
 import { poseLerp } from "./eye.ts";
+import { MeleeEffects, type MeleeFrame } from "./melee-effects.ts";
+import { AbilityPreviews } from "./ability-previews.ts";
 import { WEAPON_SKIN_FIELDS } from "../../world/src/weapons.ts";
 import { crosshairState, sameCrosshair, type CrosshairMessage } from "../../client/src/crosshair.ts";
 import { placeNumber, type DamageNumber, type ScreenNumber } from "../../world/src/damage-numbers.ts";
@@ -54,17 +64,23 @@ export interface CameraMessage { type: "camera"; mode?: "follow" | "first" | "fr
 export interface ProbeMessage { type: "probe" }
 /** Perf runs: switch parts of the drawing off to see what each costs. */
 /** colorShaders (checks): an "allColorShaders" value for every player; null: back to their own. */
-export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean; tags?: boolean; ragdolls?: boolean; colorShaders?: string | null; gun?: boolean }
+export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean; tags?: boolean; ragdolls?: boolean; colorShaders?: string | null; gun?: boolean;
+  /** look checks (refused online): every player holds this weapon id; null: their own */
+  heldWeapon?: number | null }
 /** The player's ev.io view settings (first person): field of view, zoomed fields of view, gun options. */
-export interface ViewMessage { type: "view"; settings: FovSettings & { lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean; disableBulletTracers: boolean; disableBulletImpactSmoke: boolean; disableBulletSparks: boolean } }
+export interface ViewMessage { type: "view"; settings: FovSettings & { disableFairy?: boolean; lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean; disableBulletTracers: boolean; disableBulletImpactSmoke: boolean; disableBulletSparks: boolean } }
 /** Drawing on or off: off while our canvas is hidden (mode "off"), so a hidden client costs no frames. */
 export interface DrawMessage { type: "draw"; on: boolean }
+/** ev.io's full map key (X) held or let go */
+export interface FullMapMessage { type: "fullMap"; down: boolean }
 /** Smoothness check (harness): per drawn frame for n frames, the time, our camera's position and the
  * drawn position of the first other visible player; answered with a "trace" message. */
 export interface TraceMessage { type: "trace"; frames: number }
-export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage | TraceMessage;
+export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage | TraceMessage | FullMapMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
-export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; gapMax?: number; workMax?: number; slowFrames?: number; fetchedFiles?: number; /** server states waiting to be drawn */ behind?: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number }; projectiles?: number; projectilesMax?: number }
+export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; gapMax?: number; workMax?: number; slowFrames?: number; fetchedFiles?: number; /** server states waiting to be drawn */ behind?: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number }; projectiles?: number; projectilesMax?: number;
+  /** the weapon models players hold now ("path#colour shader": how many), and the one in first person (M4 4.4 look checks) */
+  held?: Record<string, number>; gun?: string }
 
 const DEFAULT_SKIN = "/sites/default/files/skins/default_2.evskin";
 const ZOMBIE_SKIN = "/sites/default/files/skins/zombiebot_0.evskin";
@@ -127,7 +143,7 @@ function ragdollImpulse(o: number, E: { x: number; y: number; z: number }): { im
   if (shock) k = { falloff: 0.5, power: 0.01, direction: k.direction, focus: 0.01, origin: k.origin, randomize: 0 };
   return { impulse: k, shock };
 }
-const eyePos = new THREE.Vector3();
+const eyePos = new THREE.Vector3(), markEye = new THREE.Vector3(), markV = new THREE.Vector3();
 // ev.io's death and victory cameras (PlayerModelRenderer.setDeathCamPosition, setVictoryCamPosition;
 // step 3.7b). ev.io keeps one target between uses, first at the world's origin: ours starts on the body.
 const deathTarget = new THREE.Vector3(), camV = new THREE.Vector3(), camW = new THREE.Vector3();
@@ -189,6 +205,8 @@ function onLook(m: LookMessage) {
   specPitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, specPitch + m.look[1]));
   for (const a of m.held) if (!specHeld.has(a)) specPressed.add(a);
   specHeld = new Set(m.held);
+  // ev.io's wheel while spectating: closer (from 2 m: first person, 0) or further (2-8 m)
+  if (specOn) for (const d of m.leash ?? []) specLeash = d < 0 ? (specLeash <= 2 ? 0 : Math.max(specLeash - 1.2, 2)) : Math.max(Math.min(specLeash + 1.2, 8), 2);
 }
 function specValid(r: RosterEntry, local: RosterEntry, rf: number): boolean {
   const o = HEADER + r.slot * PLAYER_STRIDE;
@@ -210,7 +228,42 @@ function nextFollow(local: RosterEntry, rf: number, back: boolean): string | nul
   }
   return back ? prev : first;
 }
-function spectatorCamera(local: RosterEntry, dt: number) {
+/** first-person spectating (ev.io's leash at 0): the followed player's slot, else −1 */
+let specFirst = -1, specFpTick = -1, specCrouchTick = -1e9, specFpSlot = -1;
+/** The followed player's state as the first-person view reads it (fields ev.io's state lacks: idle). */
+function fpPlayerAt(b: Float32Array, o: number): FpPlayer {
+  const fl = b[o + P.FLAGS], w = b[o + P.EQUIPPED_WEAPON];
+  return {
+    position: [b[o + P.X], b[o + P.Y], b[o + P.Z]], yaw: b[o + P.YAW], pitch: b[o + P.PITCH],
+    crouching: !!(fl & F.CROUCHING), sprinting: !!(fl & F.SPRINTING), grounded: !!(fl & F.GROUNDED), zooming: false, justTeleported: !!(fl & F.JUST_TELEPORTED),
+    ticksSinceSwitchedZoom: 99, ticksSinceBounceGround: 99, lastBounceGroundStrength: b[o + P.BOUNCE_STRENGTH], ticksSinceLastShot: b[o + P.TICKS_SINCE_LAST_SHOT],
+    health: b[o + P.HEALTH], equippedWeaponId: w, spread: 0, examining: false,
+    switchCountdown: 0, switchDuration: 1, oldEquippedWeaponId: w, reloadCountdown: 0, lastReloadDuration: 0, clip: 1,
+  };
+}
+/** ev.io's setFPCam for a spectated player: their eye, their view, their gun. */
+function spectateFirstPerson(r: RosterEntry, dt: number, t: number, timeScale: number) {
+  const o = HEADER + r.slot * PLAYER_STRIDE, c = cur!;
+  if (r.slot !== specFpSlot) { specFpSlot = r.slot; specFpTick = -1; specCrouchTick = -1e9; viewModel.restart(); }
+  const curP = fpPlayerAt(c, o), prevP = prev && o + PLAYER_STRIDE <= prev.length && (prev[o + P.FLAGS] & F.PRESENT) ? fpPlayerAt(prev, o) : curP;
+  const newTick = c[0] !== specFpTick;
+  specFpTick = c[0];
+  if (newTick && curP.crouching !== prevP.crouching) specCrouchTick = c[0];
+  const lerp = Math.max(0, Math.min(1, t));
+  const f: FpFrame = { cur: curP, prev: prevP, tick: c[0], lerp, newTick, timeScale, yaw: lerpAngle(prevP.yaw, curP.yaw, lerp), pitch: lerpAngle(prevP.pitch, curP.pitch, lerp), held: new Set(curP.sprinting ? [7] : []) };
+  placeEye(camera, f, specCrouchTick);
+  const weapon = weapons[curP.equippedWeaponId]?.fp;
+  const fov = fieldOfView(viewSettings, weapon, 0, camera.aspect);
+  if (fov !== camera.fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  fpFov = true;
+  updateViewWeapon(curP.equippedWeaponId);
+  camera.updateMatrixWorld();
+  gunShown = gunOn && viewModel.frame(f, camera, 0, {
+    hideWhenAiming: viewSettings.disableGunVisibilityADS, sees: collision ? (a, b) => collision!.visible(a, b) : null,
+    shot: newTick && curP.ticksSinceLastShot === 0, melee: !!weapons[curP.equippedWeaponId]?.melee, muzzleFlash: !viewSettings.disableMuzzleFlash, shells: !viewSettings.disableBulletShells,
+  }, dt * 1000);
+}
+function spectatorCamera(local: RosterEntry, dt: number, t: number, timeScale: number) {
   const rf = cur![3];
   if (!specOn) {
     specOn = true; specFollow = null; specFree = false;
@@ -226,6 +279,7 @@ function spectatorCamera(local: RosterEntry, dt: number) {
   const id = specFree && (rf & RF.FREE_SPEC_CAM) ? null : specFollow;
   spectating = id === null ? "" : roster.find((r) => r.id === id)?.name ?? "";
   spectatingFree = id === null;
+  specFirst = -1;
   if (id === null) {
     specQ.setFromEuler(specE.set(specPitch, specYaw, 0));
     const fwd = camV.set(0, 0, -1).applyQuaternion(specQ), right = camW.set(1, 0, 0).applyQuaternion(specQ);
@@ -241,6 +295,11 @@ function spectatorCamera(local: RosterEntry, dt: number) {
   }
   const r = roster.find((x) => x.id === id)!;
   if (cur![8] === 1 && specLeash < 2) specLeash = 2;
+  if (specLeash === 0) {
+    // ev.io: first person, or the followed player's death camera once they die
+    if (cur![HEADER + r.slot * PLAYER_STRIDE + P.DEAD_COUNTER] > 0) { deathCamera(r, dt); return; }
+    specFirst = r.slot; spectateFirstPerson(r, dt, t, timeScale); return;
+  }
   const p = bodyAt(r.slot, camV).add(camW.set(0, 1.7, 0));
   const back = camera.getWorldDirection(camW).multiplyScalar(-1).setLength(specLeash);
   if (collision) collision.moveSphere(p, back, 0.5); else p.add(back);
@@ -273,6 +332,7 @@ function deadBody(r: RosterEntry, c: CharacterInstance, p: PlayerFrame, o: numbe
     const { impulse, shock } = ragdollImpulse(o, p);
     d = { ragdoll: null, hidden: true, shock };
     deaths.set(c, d);
+    if (shock && c.object.visible) marks?.shockDeath(c.object.position, markEye, clock.ticks + clock.subtick);
     const cc = cur!;
     // ev.io: a ragdoll only for a body drawn when it dies, and only if the camera sees it (or it is the
     // spectated first-person player, or the local player killed it); otherwise it is hidden
@@ -350,6 +410,11 @@ let projectiles: Projectiles | null = null, projectileTick = -1, projectilesMax 
 const projectilesByTick = new Map<number, ProjectileState[]>();
 const NO_PROJECTILES: ProjectileState[] = [];
 const pendingBullets: { tick: number; list: NewBullet[] }[] = [];
+// our melee swing and hit (melee-effects.ts); hits: the states with a damage event of ours, until drawn
+let melee: MeleeEffects | null = null;
+let previews: AbilityPreviews | null = null;
+const pendingMyHits: number[] = [];
+const meleeFrame: MeleeFrame = { alive: false, melee: false, singleHand: false, ticksSinceLastShot: 99, tickExact: 0 };
 const ownShots: number[] = [];
 // damage numbers (step 3.5b): the server's queued until the view reaches their state; ours at once
 let hudPort: MessagePort | null = null, numbersShown = false, cssW = 1, cssH = 1;
@@ -358,7 +423,7 @@ const liveNumbers: { n: DamageNumber; at: number; angle: number }[] = [];
 const numberFrustum = new THREE.Frustum(), numberMatrix = new THREE.Matrix4(), numberPos = new THREE.Vector3();
 const bulletFrom = new THREE.Vector3();
 let lastShots = -1;
-let crouchTick = -1e9, poseTick = -1;
+let crouchTick = -1e9, poseTick = -1, poseRun = -1;
 let armsAsked = false;
 function loadArms() {
   if (armsAsked) return;
@@ -451,6 +516,7 @@ async function loadMap(url: string, name: string) {
   // the previous map, if any (map change in a running game)
   for (const o of mapObjects) o.removeFromParent();
   mapObjects = [built.model, ...built.lights];
+  mapLights = built.lights.map((l) => ({ light: l, base: l.intensity, directional: (l as THREE.DirectionalLight).isDirectionalLight === true })); lightning = 0;
   sky = null;
   scene.add(built.model);
   viewModel.setLights(built.lights, built.shading.inverseStrength);
@@ -462,6 +528,12 @@ async function loadMap(url: string, name: string) {
   const s = map.playerSpawns[0]?.position;
   if (s) freePos.set(-s.x, s.y + 10, s.z);
   mapStats = { ...built.stats, mb: +(bytes.length / 1048576).toFixed(1), fetchMs, parseMs, waitMs: Math.round(t2 - asked), buildMs: Math.round(t3 - t2) };
+  zoneWall?.setFog(new THREE.Color(map.fogColor.r, map.fogColor.g, map.fogColor.b));
+  // (a map without the circle: ev.io would fail; we take 300 m around the middle)
+  mapCircle = map.battleRoyaleCircle ? { x: map.battleRoyaleCircle.x, z: map.battleRoyaleCircle.z, w: map.battleRoyaleCircle.w } : { x: 0, z: 0, w: 300 };
+  mapBackground = scene.background instanceof THREE.Color ? scene.background.clone() : new THREE.Color(1, 1, 1);
+  minimap.builtFor = "";
+  padPlaces = (map.teleporters ?? []).map((t) => new THREE.Vector3(-t.position.x, t.position.y, t.position.z));
   pickups?.setMap((map.weaponSpawnsEx?.map((w) => w.position) ?? map.weaponSpawns ?? []).map((p) => new THREE.Vector3(-p.x, p.y, p.z)));
   await warmCharacters();
   status = "map ready";
@@ -547,7 +619,7 @@ function drawnPlayerAt(id: string): THREE.Vector3 | null {
   return o + PLAYER_STRIDE <= cur.length ? new THREE.Vector3(cur[o + P.X], cur[o + P.Y], cur[o + P.Z]) : null;
 }
 // ev.io: no shaders on a renamed player (name ≠ displayName); bots have their own user info
-let forcedShaders: string | null = null;
+let forcedShaders: string | null = null, forcedWeapon: number | null = null;
 const shaderOf = (id: string, part: "skin" | "gun" | "sword") =>
   forcedShaders !== null ? shaderName(forcedShaders, part) : rosterById.get(id)?.renamed ? undefined : shaderName(profiles[id]?.allColorShaders, part);
 
@@ -564,7 +636,12 @@ function template(skinKey: string): Promise<CharacterTemplate | null> {
         (timeline.templates as unknown as number[][] ?? ((timeline as any).templates = [])).push([Math.round(t1 - t0), Math.round(t2 - t1), Math.round(performance.now() - t2)]);
         return built;
       }))
-      .catch((e) => { status = "character failed: " + e; return null; });
+      .catch((e) => {
+        status = "character failed: " + e;
+        // a failed download is tried again later (M4 4.4: a joining player's skin sometimes never showed)
+        setTimeout(() => { if (templates.get(skinKey) === t) templates.delete(skinKey); }, SKIN_RETRY_MS);
+        return null;
+      });
     templates.set(skinKey, t);
   }
   return t;
@@ -576,12 +653,28 @@ const skinOf = (id: string, zombie: boolean) => { const s = profiles[id]?.skinUr
 // Weapons in hand (ev.io's GameRenderer + setWeaponModel). A player whose weapon has no model keeps
 // the previous one, as in ev.io (setWeaponModel(null) changes nothing).
 let weapons: WeaponTable = {};
+let marks: PlayerMarks | null = null;
+let fairies: Fairies | null = null, fairyTick = -1;
+let flags: Flags | null = null;
+const flagsByTick = new Map<number, [FlagState, FlagState]>();
+/** the map's lights at their own brightness, and ev.io's lightning (0: off, 1: dimmed, 2: a strike) */
+let mapLights: { light: THREE.Light; base: number; directional: boolean }[] = [], lightning = 0;
+let zoneWall: ZoneWall | null = null, zoneInfo: ZoneInfo | null = null;
+const minimap = new Minimap();
+let minimapSent = 0, fullMapDown = false, mapCircle: { x: number; z: number; w: number } | null = null, mapBackground = new THREE.Color(1, 1, 1);
+/** the map's teleporters (mirrored like ev.io's), and the pads used in the newest state */
+let padPlaces: THREE.Vector3[] = [], padsUsed: number[] = [];
 const weaponTemplates = new Map<string, Promise<WeaponTemplate | null>>();
 const held = new Map<CharacterInstance, { path: string; object: THREE.Object3D | null; loading: string | null }>();
+// Weapon models (in hand, on pickups, the first-person gun) are built without the map's shadow: in the
+// map's scene the shadow-receiving version of a model with an emission-masked material (ev.io's LOD
+// weapons other than the auto rifle) lost its masks and glowed green all over (M4 4.4; seen in the
+// dev viewer, held-shot.ts; the model bench draws them right, the cause inside three is not found). ev.io
+// darkens a gun in a player's hand in shade; ours do not: a small object, and cheaper to draw.
 function weaponTemplate(key: string): Promise<WeaponTemplate | null> {
   let t = weaponTemplates.get(key);
   if (!t) {
-    t = splitKey(key).then(([path, shader]) => fetchBytes(path).then((b) => buildWeaponTemplate(readObjectModel(b), shading, shader))).catch(() => null);
+    t = splitKey(key).then(([path, shader]) => fetchBytes(path).then((b) => buildWeaponTemplate(readObjectModel(b), undefined, shader))).catch(() => null);
     weaponTemplates.set(key, t);
   }
   return t;
@@ -610,17 +703,29 @@ const SWORD_ID = 262;
 const slotOf = new Map<CharacterInstance, number>();
 const characterSkin = new Map<number, string>();
 const pending = new Map<number, string>();
+// a slot drawn with the default skin because its own failed: when to try the player's skin again
+const SKIN_RETRY_MS = 10_000;
+const skinRetryAt = new Map<number, number>();
+const templateOf = new WeakMap<CharacterInstance, CharacterTemplate>();
 function ensureCharacter(slot: number, id: string, zombie: boolean) {
   const skin = withShader(skinOf(id, zombie), shaderOf(id, "skin"));
-  if (characterSkin.get(slot) === skin || pending.get(slot) === skin) return;
+  if (pending.get(slot) === skin) return;
+  if (characterSkin.get(slot) === skin) {
+    const retry = skinRetryAt.get(slot);
+    if (retry === undefined || performance.now() < retry) return;
+  }
+  skinRetryAt.delete(slot);
   pending.set(slot, skin);
-  template(skin).then((t) => t ?? template(DEFAULT_SKIN)).then((t) => {
+  template(skin).then((own) => (own ? own : template(DEFAULT_SKIN).then((d) => { if (d && skin !== DEFAULT_SKIN) skinRetryAt.set(slot, performance.now() + SKIN_RETRY_MS + 500); return d; }))).then((t) => {
     if (pending.get(slot) !== skin) return; // asked for another skin meanwhile
     pending.delete(slot);
     if (!t) return;
+    // the default again after a failed retry: the character drawn is already that
+    if (characterSkin.get(slot) === skin && skinRetryAt.has(slot) && templateOf.get(characters.get(slot)!) === t) return;
     const old = characters.get(slot);
     if (old) { dropDeath(old); old.dispose(); held.delete(old); slotOf.delete(old); effects?.dropFeet(old); }
     const c = new CharacterInstance(t, zombie);
+    templateOf.set(c, t);
     setLayer(c.object, LAYER.PLAYERS);
     characters.set(slot, c);
     mark("firstCharacter");
@@ -634,9 +739,16 @@ function onWorld(m: WorldMessage) {
   if (m.type === "local") localId = m.id;
   if (m.type === "look") { onLook(m); return; }
   if (m.type === "pose") { livePose = m; livePoseAt = performance.timeOrigin + performance.now(); return; }
-  if (m.type === "shots") { ownShots.push(...m.rays); if (m.numbers && hudPort) for (const n of m.numbers) addNumber(n); return; }
+  if (m.type === "shots") {
+    ownShots.push(...m.rays);
+    if (m.numbers && hudPort) for (const n of m.numbers) addNumber(n);
+    const h: number[] | undefined = m.hits;
+    if (h && effects) for (let i = 0; i + 2 < h.length; i += 3) effects.hitSparks(new THREE.Vector3(h[i], h[i + 1], h[i + 2]), camera.position, clock.ticks + clock.subtick, (cur ? cur[1] : 0) || 1);
+    return;
+  }
   else if (m.type === "profiles") profiles = m.profiles;
   else if (m.type === "weapons") { weapons = m.weapons; pickups?.refresh(weapons); if (projectiles && m.projectiles) projectiles.looks = m.projectiles; else if (m.projectiles) pendingLooks = m.projectiles; }
+  else if (m.type === "zone") zoneInfo = m.zone;
   else if (m.type === "spawns") pickups?.setSpawns(m.spawns, m.gameModeId, weapons);
   else if (m.type === "map") loadMap(mapOverride || m.url, mapOverride ? pathOf(mapOverride) : m.name).catch((e) => { status = "map failed: " + e; });
   else if (m.type === "roster") {
@@ -645,9 +757,12 @@ function onWorld(m: WorldMessage) {
     for (const r of roster) rosterById.set(r.id, r);
     for (const id of tagged) if (!roster.some((r) => r.id === id)) tagged.delete(id);
     const slots = new Set(roster.map((r) => r.slot));
-    for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); held.delete(c); slotOf.delete(c); effects?.dropFeet(c); flashes?.drop(c); dropDeath(c); characters.delete(slot); characterSkin.delete(slot); }
+    for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); held.delete(c); slotOf.delete(c); effects?.dropFeet(c); flashes?.drop(c); dropDeath(c); characters.delete(slot); characterSkin.delete(slot); skinRetryAt.delete(slot); }
   } else if (m.type === "tick") { if (m.projectiles) projectilesByTick.set(m.tick, m.projectiles); if (projectilesByTick.size > 60) for (const k of projectilesByTick.keys()) { if (k < m.tick - 50) projectilesByTick.delete(k); else break; }
     clock.push(m.buffer, m.sync); if (m.bullets) { pendingBullets.push({ tick: m.tick, list: m.bullets }); if (pendingBullets.length > 40) pendingBullets.shift(); }
+    if (m.pads) padsUsed.push(...m.pads);
+    if (m.flags) { flagsByTick.set(m.tick, m.flags); if (flagsByTick.size > 8) flagsByTick.delete(flagsByTick.keys().next().value!); }
+    if (m.myHit) { pendingMyHits.push(m.tick); if (pendingMyHits.length > 20) pendingMyHits.shift(); }
     if (m.numbers && hudPort) { pendingNumbers.push({ tick: m.tick, list: m.numbers }); if (pendingNumbers.length > 40) pendingNumbers.shift(); } }
 }
 
@@ -674,6 +789,12 @@ function playerAt(slot: number, t: number): PlayerFrame | null {
   frame.crouching = (flags & F.CROUCHING) !== 0; frame.grounded = (flags & F.GROUNDED) !== 0;
   frame.sprinting = (flags & F.SPRINTING) !== 0; frame.zombie = (flags & F.ZOMBIE) !== 0;
   frame.ticksSinceLastShot = cur[o + P.TICKS_SINCE_LAST_SHOT]; frame.bounceStrength = cur[o + P.BOUNCE_STRENGTH];
+  // ev.io's isSliding, isGliding (joinState 1), isDancing, and a melee weapon (the sword poses)
+  frame.vy = cur[o + P.VY];
+  frame.sliding = frame.crouching && cur[o + P.MAX_MOVE_SPEED] > 0 && Math.hypot(frame.vx, frame.vz) >= cur[o + P.MAX_MOVE_SPEED] * SLIDE_SPEED_THRESHOLD;
+  frame.gliding = frame.vy < -1.4 && cur[o + P.JOIN_STATE] === 1 && (flags & F.CAN_GLIDE) !== 0;
+  frame.dancing = (flags & F.DANCING) !== 0;
+  frame.melee = !!weapons[cur[o + P.EQUIPPED_WEAPON]]?.melee;
   return frame;
 }
 
@@ -791,6 +912,18 @@ function render() {
   let eye: PlayerFrame | null = null;
   if (cur) updateTagRoom(localId !== null ? roster.find((r) => r.id === localId) : undefined);
   flashes?.begin();
+  marks?.begin();
+  camera.getWorldPosition(markEye); // last frame's eye (the camera is placed after the players)
+  const revives = !!cur && !!(cur[3] & RF.RESURRECTION) && !!local;
+  if (marks && cur && newTick) {
+    const reviving: THREE.Vector3[] = [];
+    for (const r of roster) {
+      const o = HEADER + r.slot * PLAYER_STRIDE, s = cur[o + P.RESURRECTING_SLOT];
+      if (cur[o + P.RESURRECTING] > 0 && cur[o + P.HEALTH] > 0 && s >= 0) { const q = HEADER + s * PLAYER_STRIDE; reviving.push(new THREE.Vector3(cur[q + P.X], cur[q + P.Y], cur[q + P.Z])); }
+    }
+    marks.padsTick(padPlaces, padsUsed, reviving, markEye, cur[0], f, cur[7] || GAME_GRAVITY);
+    padsUsed = [];
+  }
 
   for (const r of roster) {
     const p = playerAt(r.slot, t);
@@ -805,33 +938,42 @@ function render() {
         e.ticksSinceLastJump = cur![o + P.TICKS_SINCE_LAST_JUMP]; e.airJumps = cur![o + P.AIR_JUMPS];
         e.wall.set(cur![o + P.WALL_X], cur![o + P.WALL_Y], cur![o + P.WALL_Z]);
         effects.onTick(e, clock.ticks, timeScale);
+        if (cur![o + P.FLAGS] & F.JUST_TELEPORTED)
+          effects.teleport(new THREE.Vector3(prev[o + P.X], prev[o + P.Y], prev[o + P.Z]), new THREE.Vector3(e.x, e.y, e.z), e.scale, clock.ticks, timeScale);
       }
     }
     // tags stand on the drawn model (after it moves this frame), or on the player's position without one
     if (p && !alive && c && drawPlayers) {
       const o = HEADER + r.slot * PLAYER_STRIDE;
       deadBody(r, c, p, o, dt, timeScale, followed, local);
+      if (revives && r.team === local!.team) marks?.deadTeammate(r.id, markV.set(p.x, p.y, p.z), f);
       effects?.feet(c, c.feet, 0, 0, 1, timeScale, false);
       flashes?.frame(c, cur![o + P.TICKS_SINCE_LAST_SHOT], true, null, p.scale, f, false);
       continue;
     }
     if (c && alive) dropDeath(c);
     if (!p || !alive || !drawPlayers) {
+      if (p && !alive && revives && r.team === local!.team) marks?.deadTeammate(r.id, markV.set(p.x, p.y, p.z), f);
       if (p) queueTag(r, p.x, p.y, p.z, t); if (c) { if (!alive) dropDeath(c); c.object.visible = false; effects?.feet(c, c.feet, 0, 0, 1, timeScale, false); } continue; }
     if (r === followed) eye = { ...p };
     ensureCharacter(r.slot, r.id, p.zombie);
     if (!c) { queueTag(r, p.x, p.y, p.z, t); continue; }
     // first person, or ev.io's own camera (a fixed pose): the eye's own body is not drawn
-    c.object.visible = !((mode === "first" || (fixedPose && r === local)) && r === followed);
+    c.object.visible = !((mode === "first" || (fixedPose && r === local)) && r === followed) && r.slot !== specFirst;
     const o = HEADER + r.slot * PLAYER_STRIDE;
     effects?.feet(c, c.feet, cur![o + P.TICKS_SINCE_LAST_JUMP], t % 1, p.scale, timeScale, c.object.visible);
     const u0 = performance.now();
     c.update(p, f, dt, timeScale, poseInterval(c, p.scale));
     updateMsSum += performance.now() - u0;
+    if (marks) {
+      const seen = c.object.visible, ownEye = mode === "first" && r === followed;
+      const blind = ownEye ? 0 : flashAlpha(timeScale, cur![o + P.FLASH_STRENGTH], cur![o + P.TICKS_SINCE_FLASH], t % 1);
+      marks.player(seen ? c.object.position : markV.set(p.x, p.y, p.z), p.scale, cur![o + P.INVINCIBLE], seen, seen ? blind : 0, markEye, f);
+    }
     if (c.object.visible) queueTag(r, c.object.position.x, c.object.position.y, c.object.position.z, t);
     else if (!(mode === "first" && r === followed)) queueTag(r, p.x, p.y, p.z, t);
     if (c.landed) effects?.onLand(cur![o + P.X], cur![o + P.Y], cur![o + P.Z], p.scale, clock.ticks, timeScale);
-    if (drawWeapons) updateHeldWeapon(c, r.id, cur![HEADER + r.slot * PLAYER_STRIDE + P.EQUIPPED_WEAPON]);
+    if (drawWeapons) updateHeldWeapon(c, r.id, forcedWeapon ?? cur![HEADER + r.slot * PLAYER_STRIDE + P.EQUIPPED_WEAPON]);
     if (flashes) {
       const wid = cur![o + P.EQUIPPED_WEAPON];
       flashes.frame(c, cur![o + P.TICKS_SINCE_LAST_SHOT], !weapons[wid] || weapons[wid].melee, drawWeapons ? held.get(c)?.object ?? null : null, p.scale, f, c.object.visible);
@@ -839,6 +981,36 @@ function render() {
   }
 
   flashes?.end();
+  if (marks) {
+    // our homing lock (ev.io's _refreshLockOn), between the two states
+    const ls = local && cur ? cur[HEADER + local.slot * PLAYER_STRIDE + P.LOCKED_SLOT] : -1;
+    const lp = ls >= 0 ? playerAt(ls, t) : undefined;
+    marks.locked(lp ? ls : -1, lp ? markV.set(lp.x, lp.y, lp.z) : null, lp?.scale ?? 1, f);
+    marks.group.visible = drawPlayers && effectsOn;
+    marks.end(f, timeScale);
+  }
+  const zoneNow = zoneInfo && cur ? zoneAt(zoneInfo, cur[0] + t) : null;
+  zoneWall?.frame(zoneNow, zoneInfo?.color ?? 0, f, camera.far);
+  // ev.io's minimap: built once the map is in, shown while we play (joinState 1-3)
+  const minimapMode = !!cur && (!!(cur[3] & RF.MINIMAP) || !!zoneInfo);
+  if (minimapMode && mapCircle && status === "map ready" && minimap.builtFor !== loadedMap) {
+    const hide = ([sky, effects?.group, marks?.group, zoneWall?.mesh] as (THREE.Object3D | null | undefined)[]).filter((o): o is THREE.Object3D => !!o);
+    minimap.build(renderer, scene, loadedMap, mapCircle, zoneInfo ? 3 : 2, !!zoneInfo, mapBackground, hide);
+  }
+  {
+    const lj = local && cur ? cur[HEADER + local.slot * PLAYER_STRIDE + P.JOIN_STATE] : -1;
+    const show = minimapMode && !!eye && (local ? lj >= 1 && lj <= 3 : true);
+    const allies: [number, number, number][] = [];
+    if (show && !zoneInfo && local && (cur![3] & RF.TEAMS)) for (const r of roster) {
+      if (r === local || r.team !== local.team) continue;
+      const q = playerAt(r.slot, t);
+      if (q && cur![HEADER + r.slot * PLAYER_STRIDE + P.HEALTH] > 0) allies.push([q.x, q.z, q.yaw]);
+    }
+    const yaw = mode === "first" && eye ? camera.rotation.y : eye?.yaw ?? 0;
+    const shownNow = show && minimap.builtFor !== "" ? (fullMapDown ? 2 : 1) : 0;
+    if (shownNow !== minimapSent) { minimapSent = shownNow; post({ type: "minimap", shown: shownNow > 0, full: shownNow === 2 }); }
+    minimap.frame(show, [eye?.x ?? 0, eye?.z ?? 0, yaw], zoneNow, zoneInfo ? [zoneInfo.end[0], zoneInfo.end[1], zoneInfo.end[2]] : null, allies, fullMapDown);
+  }
   if (effects) { effects.group.visible = drawPlayers && effectsOn; effects.render(localNow); }
   if (pickups && cur) pickups.frame(cur[0] + t, timeScale); // ev.io: serverTick + lerpTime
 
@@ -848,7 +1020,7 @@ function render() {
   const localJoin = mode === "first" && local && cur ? cur[HEADER + local.slot * PLAYER_STRIDE + P.JOIN_STATE] : -1;
   const spectate = localJoin === 2 || localJoin === 3 || (localJoin === 4 && !!(cur![3] & RF.SURVIVAL));
   if (localJoin !== 4 || spectate) deathCamOn = false;
-  if (!spectate) { if (specOn) specLeash = 8; specOn = false; spectating = null; }
+  if (!spectate) { if (specOn) specLeash = 8; specOn = false; spectating = null; specFirst = -1; specFpSlot = -1; }
   if (fixedPose) {
     camera.position.set(...fixedPose.position);
     camera.quaternion.set(...fixedPose.quaternion);
@@ -858,7 +1030,7 @@ function render() {
     victoryCamera(local, dt); camBranch = "victory";
   } else if (spectate) {
     // dead in survival, or out of the match: ev.io's spectator camera
-    spectatorCamera(local!, dt); camBranch = "spectate";
+    spectatorCamera(local!, dt, t, timeScale); camBranch = specFirst >= 0 ? "spectate first" : "spectate";
   } else if (localJoin === 4) {
     // we are dead and wait to respawn: ev.io's death camera
     deathCamera(local!, dt); camBranch = "death";
@@ -866,10 +1038,15 @@ function render() {
     takingOver = true;
     // our own prediction, drawn one tick behind as ev.io draws it: lerp(previous tick, last tick) (eye.ts)
     const lp = livePose, lerp = poseLerp(lp, performance.timeOrigin + performance.now());
+    if (lp.run !== poseRun) {
+      // a new takeover: its ticks are not the last one's (eye.ts, first-person.ts restart)
+      poseRun = lp.run; poseTick = -1; crouchTick = -1e9; lastShots = lp.shots;
+      viewModel.restart(); melee?.restart();
+    }
     const newTick = lp.tick !== poseTick;
     poseTick = lp.tick;
     if (newTick && lp.cur.crouching !== lp.prev.crouching) crouchTick = lp.tick;
-    const f: FpFrame = { cur: lp.cur, prev: lp.prev, tick: lp.tick, lerp, newTick, timeScale, yaw: lp.yaw, pitch: lp.pitch, held: new Set(lp.held) };
+    const f: FpFrame = { cur: lp.cur, prev: lp.prev, tick: lp.tick, lerp, newTick, timeScale, yaw: lp.yaw, pitch: lp.pitch, held: new Set(lp.held), hurtTick: lp.hurtTick, flinch: lp.flinch };
     placeEye(camera, f, crouchTick);
     const zoom = zoomLevel(lp.cur, lerp, timeScale), weapon = weapons[lp.cur.equippedWeaponId]?.fp;
     const fov = fieldOfView(viewSettings, weapon, zoom, camera.aspect);
@@ -884,6 +1061,14 @@ function render() {
       hideWhenAiming: viewSettings.disableGunVisibilityADS, sees: collision ? (a, b) => collision!.visible(a, b) : null,
       shot, melee: !!weapons[shown]?.melee, muzzleFlash: !viewSettings.disableMuzzleFlash, shells: !viewSettings.disableBulletShells,
     }, dt * 1000);
+    if (melee) {
+      const w = weapons[lp.cur.equippedWeaponId], mf = meleeFrame;
+      mf.alive = lp.cur.health > 0; mf.melee = !!w?.melee; mf.singleHand = !!w?.fp?.singleHand;
+      mf.ticksSinceLastShot = lp.cur.ticksSinceLastShot; mf.tickExact = lp.tick + lerp;
+      while (pendingMyHits.length && cur && pendingMyHits[0] <= cur[0]) { pendingMyHits.shift(); melee.hit(mf); }
+      melee.frame(mf);
+    }
+    previews?.frame(lp.tp, lp.arc, lp.tick + lerp);
     if (viewModel.smoke.pending) {
       viewModel.smoke.pending = false;
       if (!viewSettings.disableGunSmoke) effects?.gunSmoke(viewModel.smoke.at, viewModel.smoke.forward, localNow, timeScale);
@@ -904,8 +1089,36 @@ function render() {
     const back = new THREE.Vector3(GAME.THIRD_PERSON_CAM_OFFSET_X, 0, GAME.THIRD_PERSON_CAM_DIST * zoom).applyEuler(camera.rotation);
     camera.position.set(eye.x, eye.y + GAME.PLAYER_HEIGHT_CAMERA + GAME.THIRD_PERSON_CAM_OFFSET_Y, eye.z).add(back);
   }
+  if (!takingOver) { melee?.off(); previews?.frame(undefined, undefined, 0); pendingMyHits.length = 0; }
   if (sky) sky.position.copy(camera.position);
   if (bullets) drawBullets(bullets, localNow, timeScale, takingOver, followed?.id);
+  if (cur) {
+    // ev.io's lightning maps: every light at 0.7, the sun at twice its own on a strike tick
+    const lj = local ? cur[HEADER + local.slot * PLAYER_STRIDE + P.JOIN_STATE] : 1;
+    const want = cur[3] & RF.LIGHTNING ? (isLightningStrikeTick(clock.ticks, lj) ? 2 : 1) : 0;
+    if (want !== lightning) {
+      lightning = want;
+      for (const m of mapLights) m.light.intensity = m.base * (want === 0 ? 1 : want === 2 && m.directional ? 2 : 0.7);
+    }
+  }
+  if (flags) {
+    const fc = cur ? flagsByTick.get(cur[0]) ?? null : null, fp = prev ? flagsByTick.get(prev[0]) ?? null : null;
+    flags.frame(fc, fp, Math.max(0, Math.min(1, t)), f, local?.team ?? 0, local?.slot ?? -1, (slot) => {
+      const q = playerAt(slot, t);
+      return q ? { x: q.x, y: q.y, z: q.z, crouching: q.crouching } : null;
+    });
+  }
+  if (fairies && cur) {
+    // ev.io's FairyRenderer: drifts once a new state is in; explosions are the projectiles gone from it
+    if (cur[0] !== fairyTick) {
+      fairyTick = cur[0];
+      const now = projectilesByTick.get(cur[0]) ?? NO_PROJECTILES, before = (prev && projectilesByTick.get(prev[0])) || NO_PROJECTILES;
+      const gone = before.filter((p) => p.aoe !== null && !now.some((q) => q.id === p.id)).map((p) => ({ x: p.x, y: p.y, z: p.z, aoe: p.aoe! }));
+      fairies.tick(cur[3] & RF.SNOW ? "snow" : cur[3] & RF.RAIN ? "rain" : "fairy", !!viewSettings?.disableFairy, camera.position, clock.ticks, gone);
+    }
+    fairies.group.visible = effectsOn;
+    fairies.frame(Math.max(0, Math.min(1, t)));
+  }
   if (projectiles && cur) {
     const serverTick = cur[0], newProjectileTick = serverTick !== projectileTick;
     projectileTick = serverTick;
@@ -938,6 +1151,7 @@ function render() {
   }
   renderer.render(scene, camera);
   if (gunShown) viewModel.render(renderer, camera); else viewModel.hide();
+  minimap.render(renderer, cssW, cssH);
   gunShown = false;
   if (forced) for (const [o, visible] of forced) { o.count = 0; o.visible = visible; }
   if (warmGroup && ++warmFrames >= WARM_FRAMES) { warmGroup = null; warmDrawn?.(); warmDrawn = null; }
@@ -968,12 +1182,19 @@ function render() {
       tags: tags ? { shown: tags.shown, draws: tags.draws } : undefined,
       flashes: flashes ? { shown: flashes.shown, draws: flashes.draws, fired: flashes.fired } : undefined,
       ragdolls: [...deaths.values()].filter((d) => d.ragdoll).length, dead: deaths.size, collisionTris: collision?.triangleCount, billboards: { slots: billboards.slots, shown: billboards.shown }, projectiles: projectiles?.count, projectilesMax, timeline, rawCache: raw?.stats,
+      held: heldSummary(), gun: viewWeaponPath || undefined,
     };
     post(s);
     frames = 0; frameMsSum = 0; renderMsSum = 0; updateMsSum = 0; CharacterInstance.mixerMs = 0; statsAt = now;
     gapMax = 0; workMax = 0; slowFrames = 0; fetchedFiles = 0;
     if (gpuN) { gpuMs = gpuSum / gpuN; gpuSum = 0; gpuN = 0; }
   }
+}
+
+function heldSummary(): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const h of held.values()) if (h.path) out[h.path] = (out[h.path] ?? 0) + 1;
+  return out;
 }
 
 // Load timeline (ms since the worker started): where the time to the first drawn game goes.
@@ -1008,13 +1229,20 @@ async function init(m: InitMessage) {
   renderer.info.autoReset = false;
   resize(m.width, m.height, m.dpr);
   effects = new PlayerEffects(scene, fetchBytes);
+  marks = new PlayerMarks(fetchBytes); scene.add(marks.group);
+  zoneWall = new ZoneWall(); scene.add(zoneWall.mesh);
+  fairies = new Fairies(fetchBytes); scene.add(fairies.group);
   bullets = new Bullets(scene, fetchBytes);
   projectiles = new Projectiles(scene, fetchBytes, weaponTemplate);
   if (pendingLooks) { projectiles.looks = pendingLooks; pendingLooks = null; }
   loadPublicTexture(fetchBytes, "muzzleflash.png").then((t) => viewModel.setFlashTexture(t)).catch(() => { /* no flash */ });
   tags = new NameTags(scene);
+  scene.add(camera); // its children (melee sprites) are drawn with the world
+  melee = new MeleeEffects(camera, fetchBytes);
+  previews = new AbilityPreviews(scene);
   flashes = new MuzzleFlashes(scene, Promise.all([loadPublicTexture(fetchBytes, "enemy_muzzle_flash.png"), loadPublicTexture(fetchBytes, "enemy_muzzle_flash_side.png")]).catch(() => null));
   pickups = new Pickups(scene, weaponTemplate, GAME.PUBLIC_DIR, pathOf, loadPublicTexture(fetchBytes, "white_light.png").catch(() => null));
+  flags = new Flags(() => weaponTemplate(GAME.PUBLIC_DIR + "data/flag.evobj"), loadPublicTexture(fetchBytes, "white_light.png").catch(() => null)); scene.add(flags.group);
   m.world.onmessage = (e) => onWorld(e.data as WorldMessage);
   for (const w of early.splice(0)) onWorld(w);
   looping = true;
@@ -1034,6 +1262,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
   const m = e.data;
   if (m.type === "init") init(m).catch((err) => post({ type: "error", message: String(err?.stack ?? err) }));
   else if (m.type === "resize") resize(m.width, m.height, m.dpr);
+  else if (m.type === "fullMap") fullMapDown = m.down;
   else if (m.type === "draw") { drawOn = m.on; loop(); }
   else if (m.type === "perf") {
     if (m.shadows !== undefined) for (const o of mapObjects) if ((o as THREE.DirectionalLight).isDirectionalLight && (o as any).userData.castsShadow !== false) {
@@ -1045,6 +1274,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
     if (m.gun !== undefined) gunOn = m.gun;
     if (m.effects !== undefined) effectsOn = m.effects;
     if (m.colorShaders !== undefined) forcedShaders = m.colorShaders;
+    if (m.heldWeapon !== undefined) forcedWeapon = m.heldWeapon;
     if (m.tags !== undefined) tagsOn = m.tags;
     if (m.ragdolls !== undefined) ragdollsOn = m.ragdolls;
     if (m.map !== undefined) for (const o of mapObjects) if (!(o as THREE.Light).isLight) o.visible = m.map;

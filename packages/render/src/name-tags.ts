@@ -33,7 +33,10 @@ class TagBatch {
     this.sprite = new THREE.Sprite(this.material());
     this.sprite.name = depthTest ? "name tags" : "name tags (over walls)";
     this.sprite.frustumCulled = false;
-    this.sprite.renderOrder = 10; // after the other transparent things, as ev.io adds tags last
+    // ev.io sorts every tag and smoke puff by distance, so smoke in front of a tag covers it. Our
+    // smoke is one batch (not sorted), so instead the tags go first among the transparent things and
+    // their solid pixels write depth: what is in front is drawn over them, what is behind is hidden
+    this.sprite.renderOrder = -1;
     this.sprite.layers.set(LAYER.PLAYERS);
     this.sprite.count = 0;
     this.sprite.visible = false;
@@ -44,7 +47,7 @@ class TagBatch {
     this.size = new THREE.InstancedBufferAttribute(new Float32Array(this.capacity * 3), 3);
     this.bar = new THREE.InstancedBufferAttribute(new Float32Array(this.capacity * 4), 4);
     const size = instancedDynamicBufferAttribute(this.size, "vec3" as const), bar = varying(instancedDynamicBufferAttribute(this.bar, "vec4" as const)), cell = varying(size.z);
-    const m = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false, depthTest: this.depthTest });
+    const m = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: true, depthTest: this.depthTest, alphaTest: 0.3 });
     m.sizeAttenuation = false;
     m.fog = false;
     m.positionNode = instancedDynamicBufferAttribute(this.pos, "vec3" as const);

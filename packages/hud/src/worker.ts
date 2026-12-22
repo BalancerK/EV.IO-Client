@@ -242,6 +242,11 @@ function draw() {
   else if (state.panels) drawPanels(state);
   if (state.timer) drawTimer(state.timer, state.timerIcon);
   drawTimerLines(state.timerLines);
+  if (state.alive) {
+    const y = 55 + 27 * state.timerLines.length;
+    text(state.alive.text, w / 2, y, 17, "#fff", "center", 2);
+    if (state.alive.placed) text(state.alive.placed, w / 2, y + 26, 22, "#ffd400", "center", 3);
+  }
   if (caption) drawCaption(caption);
   if (state.reload && drawReload(state.reload, now)) ask();
   drawNumbers();
