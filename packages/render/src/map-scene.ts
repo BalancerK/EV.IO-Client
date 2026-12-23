@@ -92,7 +92,7 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions, imag
   }
   // With shadows off ev.io still has the patched shader for the main light (no mesh receives):
   // the facing cut and shadow strength still apply, through the lighting model.
-  const shading: Shading = { main, inverseStrength: 1 - shadowStrength, facingCut: true };
+  const shading: Shading = { main, inverseStrength: 1 - shadowStrength, facingCut: true, roughness: !!(map.featuresExt & 16) };
   if (main && !options.shadows) main.castShadow = false;
   const materials = new MaterialSet(map.materials, map.materialsEx, textures, shading);
   const t2 = performance.now();

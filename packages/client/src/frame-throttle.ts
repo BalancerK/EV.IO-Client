@@ -12,6 +12,8 @@ export interface FrameThrottle {
    * slow beat's frame runs five. Woken, it played the seconds it missed, faster than real time.
    */
   skip(ms: number): void;
+  /** after each slow beat's frame, once all its ticks have run */
+  onBeat: (() => void) | null;
   /** the browser's requestAnimationFrame (not slowed) */
   readonly native: (cb: FrameRequestCallback) => number;
 }
@@ -36,13 +38,14 @@ export function installFrameThrottle(): FrameThrottle {
     set asleep(v) { asleep = v; if (!v && slow.size) flush(); },
     native: raf,
     skip(ms) { ahead += ms; },
+    onBeat: null,
   };
   const flush = () => {
     if (beat) clearTimeout(beat);
     beat = 0;
     const due = [...slow.values()];
     slow.clear();
-    if (due.length) raf((time) => { for (const cb of due) { try { cb(time); } catch (e) { setTimeout(() => { throw e; }); } } });
+    if (due.length) raf((time) => { for (const cb of due) { try { cb(time); } catch (e) { setTimeout(() => { throw e; }); } } if (asleep) t.onBeat?.(); });
   };
   w.requestAnimationFrame = (given: FrameRequestCallback) => {
     const cb = framed(given);

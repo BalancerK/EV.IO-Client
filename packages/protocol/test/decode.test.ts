@@ -67,8 +67,14 @@ test("an out-of-order opcode is read at its own place; everything it passed is l
   const body = [7, 2400, 42, 1, 8, 3, 15, "maps/x.evmap"];
   const r = decoder.decode(null, body);
   assert.equal(r.consumed, 4); // 7 and 42 read; 8 and 15 were passed by the scan
-  assert.equal(r.state.fullGameState.roundCounter, undefined);
-  assert.equal(r.state.fullGameState.roomParams.mapUrl, undefined);
+  assert.equal(r.state.fullGameState.roundCounter, 0); // ev.io's starting values, not the packet's
+  assert.equal(r.state.fullGameState.roomParams.mapUrl, "");
+});
+
+test("what the server leaves out has ev.io's starting value", () => {
+  const g = decoder.decode(null, [7, 999998, 280, 4]).state.fullGameState;
+  assert.equal(g.gameStartedAt, 999999); // a battle royale not started: its ship burns only after the start
+  assert.equal(g.zoneStartRadius, 70);
 });
 
 // Cross-check with the UI Enhancer's server: what it writes, a decoder taken from ev.io's client

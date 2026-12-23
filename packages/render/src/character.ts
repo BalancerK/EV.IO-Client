@@ -112,7 +112,7 @@ export async function buildCharacterTemplate(skin: SkinnedModel, anim: Animation
     groups[i].quaternion.set(t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w);
     groups[i].scale.set(t.scale.x, t.scale.y, t.scale.z);
   });
-  const charShading = shading ? { ...shading, facingCut: false } : undefined;
+  const charShading = shading ? { ...shading, facingCut: false, roughness: false } : undefined;
   const opaque = (i: number) => {
     const m = skin.materialsEx ? (skin.materialsEx[i]?.shader === 0 ? skin.materialsEx[i].material as any : null) : skin.materials![i];
     return !m || (m.colorAlpha ?? 1) >= 0.99;

@@ -100,12 +100,9 @@ function onTap(e: TapEvent) {
   if (e.kind === "open") { stats.connections++; reset(); sinceOpen = 0; openLog.length = 0; return; }
   if (e.kind === "close") { if (takeover.active) { takeover.stop(); post({ type: "takeover", started: false, stats: takeover.stats }); } return; }
   if (e.kind === "sent") {
-    // how far ev.io's game is behind the newest state, once per run of its ticks (one frame's)
+    // how far ev.io's game is behind the newest state at its latest tick
     const at = takeover.onEvioSent(e.data), newest = state?.tick;
-    if (at !== null && at > 0 && typeof newest === "number") {
-      if (behind === null) setTimeout(() => { post({ type: "behind", ticks: behind, tickMs: takeover.stats.room?.tickMs ?? 50 }); behind = null; });
-      behind = newest - at;
-    }
+    if (at !== null && at > 0 && typeof newest === "number") behind = newest - at;
     return;
   }
   if (e.kind === "text") {
@@ -163,6 +160,11 @@ self.onmessage = (ev: MessageEvent) => {
   const m = ev.data;
   if (m.type === "start") { port = m.port; for (const p of pending.splice(0)) port!.postMessage(p); }
   else if (m.type === "tap") onTap(m.event as TapEvent);
+  else if (m.type === "beat") {
+    // ev.io's slow frame is over: only its last tick counts (a frame's first ticks are behind by the ones to come)
+    if (behind !== null) post({ type: "behind", ticks: behind, tickMs: takeover.stats.room?.tickMs ?? 50 });
+    behind = null;
+  }
   else if (m.type === "debug") postBodies = !!m.bodies;
   else if (m.type === "hud") { hudPort = m.port; hudKey = ""; hudSend({ type: "weapons", list: hudWeapons }); updateHud(); }
   else if (m.type === "physics") takeover.setPhysics(m.sources).then(() => post({ type: "takeover", started: takeover.active, stats: takeover.stats }), (err) => post({ type: "error", message: "movement code: " + err }));

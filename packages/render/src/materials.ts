@@ -18,7 +18,7 @@
 // view-space light direction, so its ramp moves as the camera turns. r116 used the view-space
 // normal; our toon lighting model does too.
 import * as THREE from "three/webgpu";
-import { uniform, BRDF_Lambert, diffuseColor, Fn, float, lightTargetDirection, max, mix, normalView, smoothstep, vec2, vec3 } from "three/tsl";
+import { uniform, materialShininess, positionViewDirection, BRDF_Lambert, diffuseColor, Fn, float, lightTargetDirection, max, mix, normalView, smoothstep, vec2, vec3 } from "three/tsl";
 import type { Material, MaterialEx } from "../../assets/src/evformat.ts";
 import { LEGACY_LIGHT_SCALE } from "./look.ts";
 
@@ -29,6 +29,8 @@ export interface Shading {
   main: THREE.DirectionalLight | null;
   /** 1 - the map's shadow strength. */
   inverseStrength: number;
+  /** the map's flag 16: its materials' roughness sets how sharp their highlight is */
+  roughness?: boolean;
   /** ev.io's facing cut (map materials). */
   facingCut: boolean;
   /** Models that outlive a map (characters): 1 - shadow strength as a uniform, set for each map. */
@@ -56,6 +58,18 @@ const toonIrradiance = Fn(([lightDirection]: [any]) => {
   return mix(vec3(0.7), vec3(1.0), smoothstep(float(0.7).sub(fw.x), float(0.7).add(fw.x), coord.x));
 });
 
+/**
+ * r116's toon materials also shine (Blinn-Phong, colour 0x111111), which three dropped later. Faint on light
+ * colours; on nearly black ones (Issitoq, the drop ship) it is most of the light seen.
+ */
+const SPECULAR = 0x11 / 255;
+const highlight = Fn(([lightDirection]: [any]) => {
+  const half = lightDirection.add(positionViewDirection).normalize(), nh = normalView.dot(half).clamp(0, 1), lh = lightDirection.dot(half).clamp(0, 1);
+  const fresnel = lh.mul(-5.55473).sub(6.98316).mul(lh).exp2().mul(1 - SPECULAR).add(SPECULAR);
+  const shine = materialShininess as TslAny;
+  return fresnel.mul(shine.mul(0.5).add(1)).mul(nh.pow(shine)).mul(0.25 / Math.PI);
+});
+
 class EvToonLightingModel extends ToonLightingModel {
   private readonly cut: { main: THREE.Light; inverse: TslAny } | null;
   constructor(cut: { main: THREE.Light; inverse: TslAny } | null) { super(); this.cut = cut; }
@@ -64,11 +78,18 @@ class EvToonLightingModel extends ToonLightingModel {
     if (this.cut && lightNode?.light === this.cut.main) colour = colour.mul(max(this.cut.inverse, facingLight(lightDirection)));
     const irradiance = toonIrradiance(lightDirection).mul(colour);
     reflectedLight.directDiffuse.addAssign(irradiance.mul(BRDF_Lambert({ diffuseColor: diffuseColor.rgb as TslAny }) as TslAny));
+    reflectedLight.directSpecular.addAssign(irradiance.mul(highlight(lightDirection)));
   }
 }
 
 class EvToonMaterial extends THREE.MeshToonNodeMaterial {
   evCut: { main: THREE.Light; inverse: TslAny } | null = null;
+  /** ev.io's: 30, or a map material's 100 * (1 - roughness) */
+  shininess = 30;
+  // three shares a shader between materials alike but for their pictures. One picture used for both colour and
+  // glow makes a shader with one place for it: shared, it gave the others their colour picture as their glow
+  // (battle royale's Issitoq: orange, not blue).
+  customProgramCacheKey() { return super.customProgramCacheKey() + (this.map && this.map === this.emissiveMap ? ":one picture" : ""); }
   // (the lighting model's class comes from three at runtime, so its type is declared here)
   setupLightingModel() { return new EvToonLightingModel(this.evCut) as unknown as ReturnType<THREE.MeshToonNodeMaterial["setupLightingModel"]>; }
 }
@@ -80,6 +101,7 @@ export function buildMaterial(m: Material, textures: Tex[], lightmap: Tex, shadi
   mat.transparent = (m.colorAlpha ?? 1) < 0.99;
   mat.side = THREE.FrontSide;
   mat.shadowSide = THREE.DoubleSide;
+  if (shading?.roughness) mat.shininess = Math.max(1e-4, 100 * (1 - (m.roughness ?? 1)));
   if (m.features & 2) mat.map = textures[m.colorMapIndex!] ?? null;
   if (m.features & 4) mat.emissive = colour(m.emissionColor);
   if (m.features & 8) mat.emissiveMap = textures[m.emissionMapIndex!] ?? null;

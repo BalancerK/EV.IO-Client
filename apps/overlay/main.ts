@@ -85,6 +85,8 @@ async function start() {
     } else if (speedLinesShown) { speedLinesShown = false; d.style.display = "none"; }
   };
   let evioBehind = 0;
+  // (posted after the frame's packets, on the same way: the worker has seen them all)
+  frames.onBeat = () => net!.postMessage({ type: "beat" });
   let probeReply: ((v: unknown) => void) | null = null, traceReply: ((v: unknown) => void) | null = null;
   net.onmessage = (ev) => {
     if (ev.data.type === "body") bodies.push(ev.data.body);
@@ -380,7 +382,7 @@ async function start() {
     if (ev.data.type === "probe") { probeReply?.(ev.data); probeReply = null; return; }
     if (ev.data.type === "trace") { traceReply?.(ev.data.rows); traceReply = null; return; }
     if (ev.data.type === "crosshair") { crosshairView.update(ev.data.hide ? null : ev.data); return; }
-    if (ev.data.type === "minimap") { minimapShown = ev.data.shown; minimapFull = ev.data.full; if (gate.on) minimapHelp(minimapShown, minimapFull); return; }
+    if (ev.data.type === "minimap") { minimapShown = ev.data.shown; minimapFull = ev.data.full; screenFx.setMinimap(minimapShown, minimapFull); if (gate.on) minimapHelp(minimapShown, minimapFull); return; }
     const s = renderStats, l = liveStats;
     label.textContent = `EV.IO Client · ${s ? `${s.backend} ${s.fps} fps ${s.frameMs} ms · ${s.map || "no map"} · ${s.players} players · ${s.status}` : "starting"}` +
       (l ? `\nlive: ${l.packets} packets · scans stopped ${l.scansStopped} · you ${l.localId ?? "?"}` : "\nlive: waiting for the game socket") + "   [F9]" +

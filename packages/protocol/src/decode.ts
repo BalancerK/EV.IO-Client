@@ -41,7 +41,27 @@ export interface StateView { tick?: number; tickVer?: number; fullGameState: Obj
  * which ev.io then counts from 0. The sim always sends it.
  */
 export function emptyStateView(): StateView {
-  return { tick: 0, tickVer: 0, fullGameState: { tick: 0, tickVer: 0, ticksLeftInRound: 4800, roundWillEndIn: -1 } };
+  const team = () => ({ kills: 0, deaths: 0, clan_kills: 0, guest_kills: 0, bot_kills: 0, registered_kills: 0, round_wins: 0, score: 0, bot_deaths: 0, boss_kills: 0, revives: 0, flags: 0, assists: 0 });
+  // ev.io's own starting state: the server sends only what differs from it. (Left out before: on official
+  // servers a battle royale not started yet read as started at tick 0, so the ship burned: a purple screen.)
+  return { tick: 0, tickVer: 0, fullGameState: {
+    tick: 0, tickVer: 0, debugServerTickMillis: 0, ticksLeftInRound: 4800, roundCounter: 0, winnerId: null,
+    roomParams: {
+      public: false, playerCount: 8, mapId: 0, mapUrl: "", mapImage: null, mapName: null, lightning: false, rain: false, snow: false, dust: false, wind: false,
+      ambientURL: "", mapRotationIndex: -1, gameModeId: "social", timeScale: 1, dmgMultiplier: 1, kills2win: 50, team1Lives: null, team2Lives: null, twitchUsername: "",
+      maxActivePlayers: null, gravity: 0.07, duration: 4800, botCount: 0, botStrength: 5, matchId: null, matchJson: null, lobby: false, tournament: false, globalVars: null,
+      isDoubleTicks: false, ticksPerSec: 20,
+    },
+    players: {}, events: { newBullets: {}, damageEvents: {}, debugPlayerPositions: {}, debugServerMessages: {}, playerScoreEvents: {} }, projectiles: {}, weaponSpawns: {},
+    roundEndAt: null, subRoundCounter: 0, matchState: 3, roundWillEndIn: -1, teamScores: { 1: team(), 2: team() }, gameStartsIn: -1, gameStartedAt: 999999,
+    zoneStartX: 0, zoneStartZ: 0, zoneEndX: 0, zoneEndZ: 0, zoneStartRadius: 70, zoneEndRadius: 70, zoneStartTime: 0, lastTickTeleportersUsed: [], shipCenterX: 0, shipCenterY: 0, shipCenterZ: 0,
+    survivalSpecialWaveName: null, lastKilledNFTBossId: null, tickOfLastNFTBossKillMsg: -99999, winnerIDOfLastBossNFTDrop: null, lastBossNFTDropEReward: null,
+    nextMapId: null, nextBotCount: 0, nextBotLvl: 1, nextDmgMultiplier: 1, nextDuration: 9600, nextGravity: 0.07, nextTimeScale: 1, nextKills2Win: 0, allowJoinWhileRunning: true, blockedPlayers: [],
+    team1FlagCarriedByPlId: null, team1FlagPosX: null, team1FlagPosY: null, team1FlagPosZ: null, team2FlagCarriedByPlId: null, team2FlagPosX: null, team2FlagPosY: null, team2FlagPosZ: null,
+    team1FlagIsInDefaultSpot: true, team2FlagIsInDefaultSpot: true, team1FlagSpawnX: null, team1FlagSpawnY: null, team1FlagSpawnZ: null, team2FlagSpawnX: null, team2FlagSpawnY: null, team2FlagSpawnZ: null,
+    team1FlagVX: null, team1FlagVY: null, team1FlagVZ: null, team2FlagVX: null, team2FlagVY: null, team2FlagVZ: null, team1FlagRespawnCounter: 0, team2FlagRespawnCounter: 0,
+    bombHasBeenDefused: false, bombHasBeenPlantedAt: null, bombVX: 0, bombVY: 0, bombVZ: 0, bombPosX: null, bombPosY: null, bombPosZ: null, noDropBombEventUntil: -99999, hostId: "",
+  } };
 }
 
 export interface DecodeResult {

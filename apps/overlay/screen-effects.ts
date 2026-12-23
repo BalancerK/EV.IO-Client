@@ -45,6 +45,15 @@ export class ScreenEffects {
     if (v) v.style.display = on ? "" : "none";
   }
 
+  /**
+   * ev.io draws its minimap after these effects, so it keeps its colours: its place is cut out of the tint
+   * (the render worker's: 150 px, 10 from the top right corner; the full map 3/4 of the height, in the middle).
+   */
+  setMinimap(shown: boolean, full: boolean) {
+    const hole = (l: string, t: string, r: string, b: string) => `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${l} ${t}, ${r} ${t}, ${r} ${b}, ${l} ${b}, ${l} ${t})`;
+    this.flash.style.clipPath = !shown ? "" : full ? hole("calc(50% - 37.5vh)", "12.5%", "calc(50% + 37.5vh)", "87.5%") : hole("calc(100% - 160px)", "10px", "calc(100% - 10px)", "160px");
+  }
+
   /** every page frame while we play; off() when we stop */
   frame() {
     // added here, not when made: we are made at document start, before the page has any element

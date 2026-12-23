@@ -60,6 +60,8 @@ const HOOK: FilePatch = { file: "sim/bundle.js", from: "  function tickMatch(ses
       move: (s, x, y, z) => { const p = s.playerState; Object.assign(p.position, { x, y, z }); if (p._ps) { Object.assign(p._ps.Qdsukt4, { x, y, z }); } } }) ?? "ok"; } catch (e) { globalThis.__hookResult = "error " + e.message; } }` };
 // EVIO_DUST=1: the sim copy's maps have drifting dust (no map of ev.io's list has it now)
 const DUST: FilePatch = { file: "sim/bundle.js", from: "  function currentMapEffects() {", to: "  function currentMapEffects() {\n    return { lightning: false, rain: false, snow: false, dust: true, wind: false };" };
+// ev.io's HUD as the page has it: place, shown or not, classes, text
+const HUD = `JSON.stringify([...document.querySelectorAll("#game_hud, #game_hud *, #canvas, #minimap_canvas, #canvas_crosshair, #chat-window, #killMessagesDiv, #vignetteDiv, #speedLinesDiv, body > *")].filter((e) => !e.id.startsWith("evio-client") && !["SCRIPT", "STYLE", "LINK"].includes(e.tagName)).map((e, i) => { const s = getComputedStyle(e), r = e.getBoundingClientRect(); return [e.id || e.className || e.tagName + i, s.display === "none" ? "hidden" : s.visibility + " o" + s.opacity + " z" + s.zIndex + " " + [r.x, r.y, r.width, r.height].map(Math.round), String(e.className).slice(0, 60), e.children.length ? "" : (e.textContent || "").slice(0, 40)]; }))`;
 const recorder = process.env.EVIO_RECORDER as "heavy" | "light" | undefined;
 // EVIO_JITTER=period,min,max (ms): the sim's packets held back in bursts, as an official server's arrive
 const jitter = process.env.EVIO_JITTER ? process.env.EVIO_JITTER.split(",").map(Number) : null;
@@ -74,6 +76,8 @@ await ctx.route(codeBase + "**", (route) => {
   // EVIO_DRIFT=n: our ticks start n ahead of ev.io's, as after a long game (its clock runs on its own while it sleeps)
   let body = built(name);
   if (name === "live-worker.js" && process.env.EVIO_DRIFT) { const was = body; body = body.replace(/localTick\s*=\s*this\.evioTick/, `localTick=this.evioTick+${Number(process.env.EVIO_DRIFT)}`); if (body === was) throw new Error("EVIO_DRIFT: the takeover's start was not found"); }
+  // EVIO_PATCH="from=>to": one text of the render worker replaced, to try a variant
+  if (name === "render-worker.js" && process.env.EVIO_PATCH) { const [from, to] = process.env.EVIO_PATCH.split("=>"); if (!body.includes(from)) throw new Error("EVIO_PATCH: not found: " + from); body = body.replaceAll(from, to); }
   return route.fulfill({ status: 200, contentType: "text/javascript", body });
 });
 
@@ -105,6 +109,13 @@ try {
   for (const w of page.workers()) w.on("close", () => console.error("[worker closed]", w.url().slice(-40), since()));
   page.on("worker", (w) => w.on("close", () => console.error("[worker closed]", w.url().slice(-40), since())));
   await page.evaluate(() => { const l: number[][] = (globalThis as any).__longTasks = []; new PerformanceObserver((o) => { for (const e of o.getEntries()) if (e.duration > 60) l.push([Math.round(performance.timeOrigin + e.startTime), Math.round(e.duration)]); }).observe({ entryTypes: ["longtask"] }); });
+  if (official) {
+    // never in a room with other people: ev.io's home page joins a public game behind its menu, and "CLICK TO PLAY"
+    // can be that game's. Our private room has just started: its first state is one of its first ticks
+    await page.waitForFunction(() => (globalThis as any).__evioClient?.stats?.live?.packets >= 40, null, { timeout: 30000 });
+    const first = await page.evaluate(() => Number(/tick (\d+)$/.exec((globalThis as any).__evioClient.stats.live.openLog?.[0] ?? "")?.[1] ?? NaN));
+    if (!(first <= 100)) throw new Error(`not our new private room (its first tick was ${first}): stopped before joining`);
+  }
   await page.locator("#canvas").click();
   await page.waitForFunction((off) => off ? (globalThis as any).__evioClient?.stats?.live?.packets > 0 : !!(globalThis as any).__EVIO_EXT_GAME_SOCKET__, official, { timeout: 60000 });
   for (let i = 0; i < 20 && !(await page.evaluate(() => !!document.pointerLockElement)); i++) {
@@ -138,6 +149,8 @@ try {
     if (process.env.EVIO_TAKEOVER_AFTER) { await page.keyboard.down("KeyW"); await page.waitForTimeout(1000 * Number(process.env.EVIO_TAKEOVER_AFTER)); await page.keyboard.up("KeyW"); }
     // take over (as F8 does), then take the pointer lock for our canvas with a click
     const t0 = Date.now();
+    if (/toggle/.test(process.env.EVIO_PHASES ?? "")) { await page.waitForTimeout(7000); await page.evaluate(`globalThis.__hudBefore = ${HUD}`); }
+    await page.evaluate(() => { (globalThis as any).__uiBefore = JSON.stringify([...document.querySelectorAll<HTMLElement>("body [id], html > [id]")].filter((e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 4 && r.height > 4 && s.display !== "none" && s.visibility !== "hidden" && +s.opacity > 0; }).map((e) => e.id)); });
     await page.screenshot({ path: path.join(outDir, "takeover-evio-before.png") });
     await page.keyboard.press("F8"); // the player's way; the API below only if it does not take
     for (let i = 0; i < 50 && !(await state(page)).on; i++) await page.waitForTimeout(200);
@@ -625,7 +638,7 @@ try {
     ["shipgone", async () => {
       const scene = async (at: string) => console.log("ship", at, JSON.stringify(await page.evaluate(async () => (await (globalThis as any).__evioClient.probe()).brScene)), await hook(`({ match, me, bots }) => "mode " + match.gameMode + " heights " + [me, ...bots].map((s) => s.playerState.position.y.toFixed(0))`));
       await scene("at first"); await shot("ship-first");
-      await hook(`({ match }) => { match.timer = Math.min(match.timer, 20); }`); // (its 40 s countdown, cut short)
+      await hook(`({ match }) => { match.timer = Math.min(match.timer, 999999 - 800); }`); // (its 40 s countdown, cut short; it counts down from 999999, and below 0 both clients and the server take the round as over)
       await running(); await page.waitForTimeout(1500); await scene("running"); await shot("ship-running");
       await hook(`({ me, bots, move }) => { for (const s of [me, ...bots]) { const p = s.playerState.position; move(s, p.x + 100, p.y - 300, p.z); } }`);
       await page.waitForTimeout(1500); await scene("all down"); await shot("ship-gone");
@@ -678,12 +691,56 @@ try {
         await page.waitForTimeout(700); await now(how + ": closed");
       }
     }],
+    // F8 off, on and off again, each with ev.io's page as the player sees it (pictures and its HUD's elements)
+    ["toggle", async () => {
+      // EVIO_LATER=1: battle royale's 40 s countdown cut short (its timer counts down from 999999: never near 0, that reads as the round over)
+      if (process.env.EVIO_LATER) console.log("countdown cut:", await hook(`({ match }) => { match.timer = Math.min(match.timer, 999999 - 800); }`));
+      await running();
+      // EVIO_LATER=1: battle royale's match running, on the ground
+      const where = async (what: string) => console.log(`where ${what}:`, JSON.stringify(await page.evaluate(async () => { const c = (globalThis as any).__evioClient, p = (await c.players()).find((q: any) => q.local), s = c.stats.takeover; return { match: c.stats.live?.matchState, join: c.stats.live?.joinState, health: p?.health, at: p && [p.x, p.y, p.z].map((v: number) => +v.toFixed(1)), tick: s?.localTick, evio: s?.evioTick, predicted: s?.predicted, checked: s?.checked, noMatch: s?.noMatch, corrected: s?.corrections, behind: c.stats.evioBehind }; })), "ev.io corrected", evioDiverged);
+      // EVIO_LATER=burn / dead: we stay on the ship (the bots leave it) until it burns us / has killed us
+      if (/burn|dead/.test(process.env.EVIO_LATER ?? "")) {
+        const me = () => page.evaluate(async () => { const c = (globalThis as any).__evioClient, p = (await c.players()).find((q: any) => q.local); return { join: c.stats.live?.joinState as number, health: p ? p.health as number : -1 }; });
+        await hook(`({ bots, move }) => { for (const s of bots) { const p = s.playerState.position; move(s, p.x + 100, p.y - 300, p.z); } }`);
+        const dead = process.env.EVIO_LATER === "dead"; let m = await me();
+        for (let k = 0; k < 160 && !(dead ? m.health <= 0 || m.join !== 1 : m.health < 1); k++) { await page.waitForTimeout(250); m = await me(); if (dead && m.health < 1 && m.health > 0.1) await hook(`({ me }) => { me.playerState._ps.Qq7zdfv = 0.02; }`); } // (the burn takes 40 s from full; lowered before it, health grows back)
+        await where(dead ? "dead" : "burning"); await shot("ship-end"); if (!dead) { await page.keyboard.down("KeyX"); await page.waitForTimeout(400); await shot("ship-fullmap"); await page.keyboard.up("KeyX"); } if (dead) await page.waitForTimeout(4000);
+      }
+      // off the ship at once, as a player does (it burns 15 s after the start), gliding down to the ground
+      if (process.env.EVIO_LATER === "1") {
+        await where("start"); await page.keyboard.press("Space", { delay: 80 }); await page.waitForTimeout(250);
+        await hook(`({ me, bots, move }) => { for (const s of [me, ...bots]) { const p = s.playerState.position; move(s, p.x + 100, p.y - 120, p.z); } }`);
+        await page.keyboard.down("KeyW"); for (let k = 0; k < 6; k++) { await page.waitForTimeout(1500); await where("down " + k); } await page.keyboard.up("KeyW");
+      }
+      const ui = () => page.evaluate(() => JSON.stringify([...document.querySelectorAll<HTMLElement>("body [id], html > [id]")].filter((e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 4 && r.height > 4 && s.display !== "none" && s.visibility !== "hidden" && +s.opacity > 0; }).map((e) => e.id)));
+      const was = JSON.parse(await page.evaluate(() => (globalThis as any).__uiBefore ?? "[]")) as string[];
+      // EVIO_AT="x,y,z;x,y,z": the pairs taken from there instead, once each
+      for (const [i, at] of (process.env.EVIO_AT ?? "").split(";").filter(Boolean).entries()) {
+        await hook(`({ me, move }) => move(me, ${at})`); await page.waitForTimeout(1500);
+        await shot(`at-${i}-ours`); await page.keyboard.press("F8"); await page.waitForTimeout(1200); await shot(`at-${i}-evio`);
+        await page.keyboard.press("F8"); for (let k = 0; k < 16 && !(await state(page)).on; k++) await page.waitForTimeout(250);
+        await page.waitForTimeout(400);
+      }
+      if (process.env.EVIO_AT) return;
+      await where("ours 0"); await shot("toggle-0-ours");
+      for (let i = 1; i <= 3; i++) {
+        await page.keyboard.press("F8"); await page.waitForTimeout(1500); await where("evio " + i); await shot(`toggle-${i}-evio`);
+        const now = JSON.parse(await ui()) as string[];
+        console.log(`toggle ${i} ev.io:`, JSON.stringify(await page.evaluate(() => ({ cls: document.documentElement.className, lock: document.pointerLockElement?.id ?? null }))), "gone", was.filter((x) => !now.includes(x)).join(","), "| new", now.filter((x) => !was.includes(x)).join(","));
+        const [h0, h1] = (await page.evaluate(`[globalThis.__hudBefore, ${HUD}]`) as string[]).map((x) => new Map((JSON.parse(x ?? "[]") as string[][]).map((e) => [e[0], e.slice(1).join(" | ")])));
+        for (const [id, v] of h1) if (h0.get(id) !== v) console.log(`   hud ${id}: ${h0.get(id) ?? "(not there)"}  ->  ${v}`);
+        await page.keyboard.press("F8"); for (let k = 0; k < 16 && !(await state(page)).on; k++) await page.waitForTimeout(250);
+        await page.waitForTimeout(800); await where("ours " + i); await shot(`toggle-${i}-ours`);
+      }
+    }],
     // how far ev.io's sleeping game is behind the server while we play (EVIO_SECONDS), and after M (EVIO_CATCHUP=0: not kept up)
     ["behind", async () => {
       await running();
       const read = () => page.evaluate(() => (globalThis as any).__evioClient.stats.evioBehind as number), asleep: number[] = [], woken: number[] = [];
+      const pair = () => page.evaluate(() => { const s = (globalThis as any).__evioClient.stats; return [Date.now(), s.takeover.evioTick, s.takeover.localTick, s.live.packets] as number[]; }), p0 = await pair();
       await page.keyboard.down("KeyW");
       for (let i = 0; i < seconds; i++) { await page.waitForTimeout(1000); asleep.push(await read()); }
+      const p1 = await pair(); console.log(`behind: in ${p1[0] - p0[0]} ms ev.io ran ${p1[1] - p0[1]} ticks, we ${p1[2] - p0[2]}, the server ${p1[3] - p0[3]}`);
       await page.keyboard.up("KeyW"); await page.keyboard.down("KeyS"); await page.waitForTimeout(1200); await page.keyboard.up("KeyS"); await shot("behind-before"); await page.keyboard.press("KeyM"); await page.waitForTimeout(100); await shot("behind-after-M");
       for (let i = 0; i < 24; i++) { await page.waitForTimeout(250); woken.push(await read()); }
       console.log("behind asleep, each second:", asleep.join(" ")); console.log("behind after M, each 1/4 s:", woken.join(" "));
