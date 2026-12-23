@@ -19,6 +19,7 @@ import { SnapshotPacker, type WorldMessage } from "../../world/src/snapshot.ts";
 import { CMS_BASE, parseSkinSounds, parseWeaponList, weaponIcons, weaponListOf } from "../../world/src/weapons.ts";
 import { packProjectiles, projectileLooks } from "../../world/src/projectiles.ts";
 import { hudState } from "../../hud/src/state.ts";
+import { setPhrases } from "../../hud/src/texts.ts";
 import type { HudPortIn } from "../../hud/src/worker.ts";
 import type { TapEvent } from "./socket-tap.ts";
 import names from "../../physics/names/1-7-1.json" with { type: "json" };
@@ -190,6 +191,8 @@ self.onmessage = (ev: MessageEvent) => {
       if (r.packets.length && takeover.stats.packetsSent % 10 === 0) post({ type: "takeover", started: true, stats: takeover.stats });
     }
   }
+  else if (m.type === "tally") post({ type: "tally", tally: { ...takeover.tally } });
+  else if (m.type === "phrases") { setPhrases(m.phrases); hudKey = ""; updateHud(); }
   else if (m.type === "stats") post({ type: "live", ...stats, localId });
   else if (m.type === "players") {
     // harness: where everyone is, as decoded by us

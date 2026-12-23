@@ -22,7 +22,9 @@ import { PlayerEffects, loadPublicTexture, type EffectPlayer } from "./player-ef
 import { Pickups } from "./pickups.ts";
 import { Bullets } from "./bullets.ts";
 import { Projectiles } from "./projectiles.ts";
+import { nextFollowId } from "../../world/src/follow.ts";
 import { PlayerMarks } from "./player-marks.ts";
+import { BossMarks } from "./boss-marks.ts";
 import { ZoneWall } from "./zone-wall.ts";
 import { uniform } from "three/tsl";
 import { AutoResolution, fixedResolution, GpuTimer, tooSoon } from "./resolution.ts";
@@ -80,7 +82,9 @@ export interface FullMapMessage { type: "fullMap"; down: boolean }
 /** Smoothness check (harness): per drawn frame for n frames, the time, our camera's position and the
  * drawn position of the first other visible player; answered with a "trace" message. */
 export interface TraceMessage { type: "trace"; frames: number }
-export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage | TraceMessage | FullMapMessage;
+/** The team's avatars on ev.io's page (search and destroy's minimap): who has one now, and the new ones. */
+export interface AvatarsMessage { type: "avatars"; present: string[]; added: { id: string; picture: ImageBitmap }[] }
+export type RenderIn = AvatarsMessage | InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage | TraceMessage | FullMapMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
 export interface RenderStats { type: "stats"; /** pixel ratio, width, height drawn */ resolution?: number[]; gpuFrameMs?: number; stalls?: Stall[]; mapSteps?: [string, number][]; built?: [number, string][];
   /** what three holds on the graphics card (diagnose) */ memory?: { textures: number; geometries: number; targets: number; mb: number; skins: number; weapons: number }; backend: string; fps: number; frameMs: number; gapMax?: number; workMax?: number; slowFrames?: number; fetchedFiles?: number; /** server states waiting to be drawn */ behind?: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number }; projectiles?: number; projectilesMax?: number;
@@ -225,15 +229,7 @@ function specValid(r: RosterEntry, local: RosterEntry, rf: number): boolean {
 }
 /** ev.io's _getNextFollowPlayerId: the next valid player after the followed one (back: the one before), wrapping. */
 function nextFollow(local: RosterEntry, rf: number, back: boolean): string | null {
-  let pass = false, prev: string | null = null, first: string | null = null;
-  for (const r of roster) {
-    const ok = specValid(r, local, rf);
-    if (first === null && ok) first = r.id;
-    if (pass && ok) return r.id;
-    if (r.id === specFollow) { if (back && prev !== null) return prev; if (!back) pass = true; }
-    if (ok) prev = r.id;
-  }
-  return back ? prev : first;
+  return nextFollowId(roster, (r) => specValid(r, local, rf), specFollow, back);
 }
 /** first-person spectating (ev.io's leash at 0): the followed player's slot, else −1 */
 let specFirst = -1, specFpTick = -1, specCrouchTick = -1e9, specFpSlot = -1;
@@ -346,6 +342,8 @@ function deadBody(r: RosterEntry, c: CharacterInstance, p: PlayerFrame, o: numbe
     camera.getWorldPosition(eyePos);
     const seen = !collision || collision.visible(eyePos, { x: cc[o + P.X], y: cc[o + P.Y] + 1, z: cc[o + P.Z] })
       || (mode === "first" && r === followed) || (local !== undefined && cc[o + P.DAMAGER_SLOT] === local.slot);
+    // a boss explodes instead (ev.io: no body left)
+    if (cc[o + P.FLAGS] & F.BOSS && c.object.visible && seen) bossMarks?.death(c.object.position, cc[o + P.SCALE] || 1, clock.ticks + clock.subtick);
     // our own body too: hidden in first person, but ev.io ragdolls it and the death camera looks at it
     if ((c.object.visible || (mode === "first" && r === followed)) && seen && ragdollsOn && c.ragdollSpec && !(cc[o + P.FLAGS] & F.BOSS)) {
       try {
@@ -362,7 +360,7 @@ function deadBody(r: RosterEntry, c: CharacterInstance, p: PlayerFrame, o: numbe
 const tagged = new Set<string>();
 const tagRoom: TagRoom = { teams: false, hideHealthBars: false, hideEnemyNonBossHealthBars: false, showEnemyBarsAfter: -1, ticksLeftInRound: 0, ticksPerSec: 20, localTeam: 0, localJoinState: -1 };
 /** this frame's tags: name, model position, player scale, look; placed once the camera is */
-const tagQueue: { name: string; x: number; y: number; z: number; scale: number; health: number; armor: number; friend: boolean; throughWalls: boolean }[] = [];
+const tagQueue: { boss: string | null; name: string; x: number; y: number; z: number; scale: number; health: number; armor: number; friend: boolean; throughWalls: boolean }[] = [];
 function updateTagRoom(local: RosterEntry | undefined) {
   const c = cur!, flags = c[3];
   tagRoom.teams = !!(flags & RF.TEAMS); tagRoom.hideHealthBars = !!(flags & RF.HIDE_HEALTH_BARS);
@@ -380,16 +378,32 @@ function queueTag(r: RosterEntry, x: number, y: number, z: number, t: number) {
     tagged.add(r.id);
   }
   const look = tagLook({ health0: q[o + P.HEALTH], health1: c[o + P.HEALTH], armor0: q[o + P.ARMOR], armor1: c[o + P.ARMOR], maxHealth: c[o + P.MAX_HEALTH], team: r.team, boss: !!(c[o + P.FLAGS] & F.BOSS) }, tagRoom, t);
-  if (look) tagQueue.push({ name: r.name, x, y, z, scale: c[o + P.SCALE] || 1, ...look });
+  if (look) tagQueue.push({ boss: c[o + P.FLAGS] & F.BOSS ? r.id : null, name: r.name, x, y, z, scale: c[o + P.SCALE] || 1, ...look });
 }
+/** Is the place in view but behind something (ev.io's test for a boss's skull and the flags' icons)? */
+function occludedInView(at: THREE.Vector3): boolean {
+  if (!collision) return false;
+  camera.getWorldPosition(eyePos);
+  bossFrustum.setFromProjectionMatrix(bossView.multiplyMatrices(camera.projectionMatrix, bossView.copy(camera.matrixWorld).invert()), camera.coordinateSystem);
+  return bossFrustum.containsPoint(at) && !collision.visible(eyePos, at);
+}
+const bossHead = new THREE.Vector3(), bossView = new THREE.Matrix4(), bossFrustum = new THREE.Frustum();
+let bossTick = -1;
 function drawTags() {
   if (!tags) return;
-  tags.begin();
+  tags.begin(); bossMarks?.begin();
+  const bossNew = bossTick !== clock.ticks; bossTick = clock.ticks;
   if (tagsOn) for (const q of tagQueue) {
     const d = camera.position.distanceTo(tmpTag.set(q.x, q.y, q.z));
+    if (q.boss !== null) bossMarks?.boss(q.boss, q.x, q.y + tagHeight(q.scale, GAME.PLAYER_HEIGHT), q.z, tagScale(camera.fov, d), bossNew, () => occludedInView(bossHead.set(q.x, q.y + GAME.PLAYER_HEIGHT * q.scale, q.z)));
     tags.add(q.name, q.x, q.y + tagHeight(q.scale, GAME.PLAYER_HEIGHT), q.z, tagScale(camera.fov, d), q.health, q.armor, d >= BAR_MIN_DISTANCE, q.friend, q.throughWalls);
   }
   tags.end();
+  if (bossMarks) {
+    bossMarks.noBigSprites = !!viewSettings.noBigAnimatedSprites;
+    bossMarks.group.visible = drawPlayers && effectsOn;
+    bossMarks.end(clock.ticks + clock.subtick, Number(cur?.[1]) || 1);
+  }
   tagQueue.length = 0;
 }
 const tmpTag = new THREE.Vector3();
@@ -722,6 +736,7 @@ const skinOf = (id: string, zombie: boolean) => { const s = profiles[id]?.skinUr
 // the previous one, as in ev.io (setWeaponModel(null) changes nothing).
 let weapons: WeaponTable = {};
 let marks: PlayerMarks | null = null;
+let bossMarks: BossMarks | null = null;
 let dust: Fairies | null = null, dustWind: DustWind | null = null;
 let fairies: Fairies | null = null, fairyTick = -1;
 let flags: Flags | null = null, bomb: Bomb | null = null;
@@ -1180,22 +1195,22 @@ function render() {
     // (search and destroy: the one mode with a minimap and no zone)
     const allies: [number, number, number][] = [], marks: MapMark[] = [], bombMode = show && !zoneInfo;
     if (show && !zoneInfo && local && (cur![3] & RF.TEAMS)) for (const r of roster) {
-      if (r === local || r.team !== local.team) continue;
-      const q = playerAt(r.slot, t);
-      if (q && cur![HEADER + r.slot * PLAYER_STRIDE + P.HEALTH] > 0) {
-        if (bombMode && cur![HEADER + r.slot * PLAYER_STRIDE + P.FLAGS] & F.HAS_BOMB) marks.push({ x: q.x, z: q.z, kind: "bomb" });
-        else allies.push([q.x, q.z, q.yaw]);
-      } else if (q && bombMode) marks.push({ x: q.x, z: q.z, kind: "skull" });
+      if (r.team !== local.team) continue;
+      const me = r === local, o = HEADER + r.slot * PLAYER_STRIDE, q = me && eye ? eye : playerAt(r.slot, t);
+      if (!q) continue;
+      if (bombMode && cur![o + P.JOIN_STATE] !== 1 && cur![o + P.JOIN_STATE] !== 4) continue; // (ev.io's)
+      const kind = !(cur![o + P.HEALTH] > 0) ? "skull" : cur![o + P.FLAGS] & F.HAS_BOMB ? "bomb" : "avatar";
+      if (bombMode && (kind !== "avatar" || minimap.hasAvatar(r.id))) marks.push({ x: q.x, z: q.z, kind, id: r.id, me });
+      else if (!me && cur![o + P.HEALTH] > 0) allies.push([q.x, q.z, q.yaw]);
     }
     if (bombMode && local && cur) {
-      if (eye && cur[HEADER + local.slot * PLAYER_STRIDE + P.FLAGS] & F.HAS_BOMB) marks.push({ x: eye.x, z: eye.z, kind: "bomb" });
       const lying = local.team === 2 ? bombByTick.get(cur[0]) : undefined;
       if (lying) marks.push({ x: lying[0], z: lying[2], kind: "bomb" });
     }
     const yaw = mode === "first" && eye ? camera.rotation.y : eye?.yaw ?? 0;
     const shownNow = show && minimap.builtFor !== "" ? (fullMapDown ? 2 : 1) : 0;
     if (shownNow !== minimapSent) { minimapSent = shownNow; post({ type: "minimap", shown: shownNow > 0, full: shownNow === 2 }); }
-    minimap.frame(show, [eye?.x ?? 0, eye?.z ?? 0, yaw], zoneNow, zoneInfo ? [zoneInfo.end[0], zoneInfo.end[1], zoneInfo.end[2]] : null, allies, fullMapDown, marks);
+    minimap.frame(show, [eye?.x ?? 0, eye?.z ?? 0, yaw], zoneNow, zoneInfo ? [zoneInfo.end[0], zoneInfo.end[1], zoneInfo.end[2]] : null, allies, fullMapDown, marks, f);
   }
   if (effects) { effects.group.visible = drawPlayers && effectsOn; effects.render(localNow); }
   if (pickups && cur) pickups.frame(cur[0] + t, timeScale); // ev.io: serverTick + lerpTime
@@ -1296,7 +1311,7 @@ function render() {
     flags.frame(fc, fp, Math.max(0, Math.min(1, t)), f, local?.team ?? 0, local?.slot ?? -1, (slot) => {
       const q = playerAt(slot, t);
       return q ? { x: q.x, y: q.y, z: q.z, crouching: q.crouching } : null;
-    });
+    }, occludedInView);
   }
   if (bomb && cur) {
     const now = (performance.now() / 1000) * timeScale, fx = cur[0] !== bombFxTick ? bombFxByTick.get(cur[0]) : undefined;
@@ -1440,6 +1455,7 @@ async function init(m: InitMessage) {
   resize(m.width, m.height, m.dpr);
   effects = new PlayerEffects(scene, fetchBytes);
   marks = new PlayerMarks(fetchBytes); scene.add(marks.group);
+  bossMarks = new BossMarks(fetchBytes); scene.add(bossMarks.group);
   zoneWall = new ZoneWall(); scene.add(zoneWall.mesh);
   fairies = new Fairies(fetchBytes); scene.add(fairies.group);
   bullets = new Bullets(scene, fetchBytes);
@@ -1452,7 +1468,7 @@ async function init(m: InitMessage) {
   previews = new AbilityPreviews(scene);
   flashes = new MuzzleFlashes(scene, Promise.all([loadPublicTexture(fetchBytes, "enemy_muzzle_flash.png"), loadPublicTexture(fetchBytes, "enemy_muzzle_flash_side.png")]).catch(() => null));
   pickups = new Pickups(scene, weaponTemplate, GAME.PUBLIC_DIR, pathOf, loadPublicTexture(fetchBytes, "white_light.png").catch(() => null));
-  flags = new Flags(() => weaponTemplate(GAME.PUBLIC_DIR + "data/flag.evobj"), loadPublicTexture(fetchBytes, "white_light.png").catch(() => null)); scene.add(flags.group);
+  flags = new Flags(() => weaponTemplate(GAME.PUBLIC_DIR + "data/flag.evobj"), loadPublicTexture(fetchBytes, "white_light.png").catch(() => null), ["flag_green.png", "flag_red.png"].map((n) => loadPublicTexture(fetchBytes, n).catch(() => null))); scene.add(flags.group);
   loadPublicTexture(fetchBytes, "bomb.png").then((t) => minimap.setMark("bomb", t)).catch(() => {});
   loadPublicTexture(fetchBytes, "skull_small.png").then((t) => minimap.setMark("skull", t)).catch(() => {});
   bomb = new Bomb(() => { const w = weapons[BOMB_WEAPON]; return w?.model ? weaponTemplate(pathOf(w.model)) : null; }, loadPublicTexture(fetchBytes, "white_light.png").catch(() => null),
@@ -1507,6 +1523,13 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
       if (c) players[r.id] = { pos: c.object.position.toArray().map((v) => +v.toFixed(3)), visible: c.object.visible };
     }
     post({ type: "probe", brScene: { ship: !!ship?.parent, doors: shipDoors.filter((d) => d.parent).length, far: camera.far }, flags: cur ? flagsByTick.get(cur[0]) ?? null : null, players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), camBranch, spec: { on: specOn, follow: specFollow, free: specFree, looks: specLooks, yaw: +specYaw.toFixed(2), pitch: +specPitch.toFixed(2), held: [...specHeld] }, victors: cur ? roster.map((r) => { const o = HEADER + r.slot * PLAYER_STRIDE; return [r.slot, cur![o + P.SCORE], cur![o + P.JOIN_STATE], cur![o + P.HEALTH], cur![o + P.DEAD_COUNTER]]; }) : null, gameOverTicks, deathTarget: deathTarget.toArray(), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] }, camera: { position: camera.position.toArray().map((v) => +v.toFixed(3)), rotation: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)], fov: +camera.fov.toFixed(2), mode, live: !!livePose, zooming: livePose?.cur.zooming, weapon: livePose?.cur.equippedWeaponId, fp: livePose ? weapons[livePose.cur.equippedWeaponId]?.fp : undefined, zooms: viewSettings.zooms } } as any);
+  }
+  else if (m.type === "avatars") {
+    minimap.setAvatars(m.present, m.added.map(({ id, picture }) => {
+      const map = new THREE.Texture(picture);
+      map.flipY = false; map.colorSpace = THREE.NoColorSpace; map.needsUpdate = true;
+      return { id, map };
+    }));
   }
   else if (m.type === "view") {
     const ratio = pixelRatio(), off = !!viewSettings.disableShadows;

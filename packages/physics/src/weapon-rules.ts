@@ -17,7 +17,7 @@ export type WeaponTable = { dataById: Record<number, WeaponData> };
 
 // physics names (ev.io 1-7-1)
 const N = {
-  weapons: "Qwf7j5k", ammo: "Qwhxdz7", clip: "Qwhw4u9", equipped: "Qslw9vf", oldEquipped: "Qsqzq8e",
+  weapons: "Qwf7j5k", ammo: "Qwhxdz7", clip: "Qwhw4u9", tier: "Qwhlcdr", equipped: "Qslw9vf", oldEquipped: "Qsqzq8e",
   switchCountdown: "Q3igok2", reloadCountdown: "Qv7w1q0", lastReloadDuration: "Qip7nqm",
   attributes: "Qz8l93a", switchTicks: "Qhswtsz", clipMultiplier: "Qe2qk8v", reloadBonus: "Qvven1v",
   sinceShot: "Qezh4wz", sinceBurst: "Qwx5aeh", lastFired: "Qql6t28",
@@ -139,6 +139,25 @@ export function armRecoil(ps: Ps, weapons: WeaponTable) {
   ps[N.knockMin] = 20 * num(ps[N.yOffsetStack], 0);
   ps[N.knockMax] = ps[N.knockMin] + 0.5 * (max - ps[N.knockMin]) * k * (ps[N.zooming] ? 0.6 : 1);
   if (ps[N.knockMin] > ps[N.knockMax]) ps[N.knockMin] = ps[N.knockMax];
+}
+
+/**
+ * ev.io's _applyServerPlayerWeaponState, each tick before the player's own: the server says which weapons
+ * we have (pickups, the flag, the bomb), their reserve and tier; its magazine count is taken when neither
+ * side reloads or switches and it is lower, or higher with our last shot old enough for it to know.
+ * ahead: ticks our prediction is ahead of that server state. server: readable names (a decoded player).
+ */
+export function syncWeapons(ps: Ps, server: Record<string, any>, ahead: number, translate: (slot: Record<string, unknown>) => Record<string, unknown>): void {
+  const theirs = server.weapons as Record<string, Record<string, any>> | undefined;
+  if (!theirs) return;
+  const mine: Record<string, Ps> = (ps[N.weapons] ??= {});
+  const settled = ps[N.reloadCountdown] < 1 && num(server.weaponReloadingCooldownCountdown, 0) < 1 && ps[N.switchCountdown] < 1 && num(server.switchWeaponCountdown, 0) < 1;
+  for (const id in theirs) {
+    const s = theirs[id], m = (mine[id] ??= translate(s) as Ps);
+    m[N.ammo] = s.ammo; m[N.tier] = s.tier;
+    if (settled && (m[N.clip] > s.clip || (ps[N.sinceShot] >= ahead && m[N.clip] < s.clip))) m[N.clip] = s.clip;
+  }
+  for (const id in mine) if (!(id in theirs)) delete mine[id];
 }
 
 /** The equipped weapon's rounds: [clip, ammo] (the HUD's numbers). */

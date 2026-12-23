@@ -1,6 +1,7 @@
 // Shared by the harness tools: a copy of the UI Enhancer in work/<dir> with extra bundle patches
 // (never in the UI Enhancer itself), a browser with it loaded, and a private custom lobby hosted in
 // the extension. Official servers are not contacted: game WebSockets are closed by the page route.
+import { pickLanguage, readPhrases } from "../packages/client/src/phrases.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -142,10 +143,14 @@ export async function openOfficialPrivate(ctx: BrowserContext, o: { mode?: strin
   if (o.botStrength !== undefined) await page.fill("#bot_strength_input", String(o.botStrength)).catch(() => {});
   await snap("2-form");
   await page.evaluate(() => (document.querySelector("#start_game_button") as HTMLElement).click()); // (it can be below the menu's fold)
-  await page.getByText("CLICK TO PLAY", { exact: true }).waitFor({ timeout: 90000 }).catch(async (e) => { await snap("3-failed"); throw e; });
+  await page.getByText(PLAY, { exact: true }).waitFor({ timeout: 90000 }).catch(async (e) => { await snap("3-failed"); throw e; });
   await snap("3-joined");
   return page;
 }
+
+// EVIO_LANG: ev.io's own word for its button in that language
+const lang = process.env.EVIO_LANG ? pickLanguage(process.env.EVIO_LANG) : null;
+export const PLAY = (lang && readPhrases(fs.readFileSync("C:/Users/Balan/OneDrive/Desktop/renderer-tests/snapshot/bundle.js", "utf8"), ["CLICK TO PLAY"], lang)["CLICK TO PLAY"]) || "CLICK TO PLAY";
 
 /** Opens ev.io's own client on a lobby already hosted (a second player: another tab, the same sim). */
 export async function joinCustomLobby(ctx: BrowserContext, code: string, initScript?: (() => void) | string): Promise<Page> {
@@ -154,7 +159,7 @@ export async function joinCustomLobby(ctx: BrowserContext, code: string, initScr
   if (typeof initScript === "string") await page.addInitScript({ content: initScript });
   else if (initScript) await page.addInitScript(initScript);
   await page.goto(`https://ev.io/?evioCustom=${encodeURIComponent(code)}`, { waitUntil: "domcontentloaded", timeout: 60000 });
-  await page.getByText("CLICK TO PLAY", { exact: true }).waitFor({ timeout: 90000 });
+  await page.getByText(PLAY, { exact: true }).waitFor({ timeout: 90000 });
   return page;
 }
 

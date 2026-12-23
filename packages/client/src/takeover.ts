@@ -169,6 +169,8 @@ export class Takeover {
   private forceFire = false;
   private lastHeld = new Set<number>();
   private firedThisTick = false;
+  /** our shots, hits and damage since the page loaded, as ev.io counts them for its results (no shotgun) */
+  readonly tally = { shots: 0, hits: 0, damage: 0 };
   private ticksPerSec = 20;
   /** the room's mode's rules, and its tick length (ms) */
   private mode: ModeRules = modeRules("");
@@ -359,6 +361,7 @@ export class Takeover {
     if (this.alive && pressed.includes(18)) {
       const p = this.predictor!, code = p.canFire(!!this.mode.noShooting);
       if (code === 0) { this.firedThisTick = true; this.stats.shots++; this.shoot(rays, bullets, numbers, hits); }
+      else if (code === 2) this.sounds.push({ name: "emptyClip", volume: 0.5 });
       else if (code === 4) this.fireWait = Number(p.get("switchWeaponCountdown")) / this.ticksPerSec;
       else if (code === 5) this.fireWait = Number(p.get("weaponReloadingCooldownCountdown")) / this.ticksPerSec;
     }
@@ -394,9 +397,10 @@ export class Takeover {
     const skin = this.localId ? skinSoundsFor(cur.equippedWeaponId, this.profiles[this.localId], this.skinSounds) : null;
     if (skin?.shoot) this.sounds.push({ name: skin.shoot, volume: ws.shootVolume });
     else if (ws.shoot) this.sounds.push({ name: ws.shoot + (ws.primary ? "_me" : ""), volume: ws.shootVolume });
-    const damage: { victim: any; damage: number; mult: number }[] = [];
+    const damage: { victim: any; damage: number; mult: number }[] = [], counts = cur.equippedWeaponId !== 7; // (7: the shotgun)
     for (const r of shotRays(weapon, this.localId, this.view1.tick, origin, yaw, pitch, cur.spread, cur.zooming)) {
       rays.push(shotMessage(r));
+      if (counts) this.tally.shots++;
       bullets.push(r.origin.x, r.origin.y, r.origin.z, r.direction.x, r.direction.y, r.direction.z);
       const hit = p.shoot(r.origin, r.direction, c, !!weapon.melee);
       const victim = hit ? this.players[hit.victimSid] : undefined, me = this.players[this.localId];
@@ -406,7 +410,9 @@ export class Takeover {
       this.predictedHits.set(r.id, { tick: this.localTick, victim: hit.victimSid, note: `subtick ${c.toFixed(2)}, victim health ${victim.health}${hit.headshot ? ", head" : ""}${at}` });
       this.stats.hits.predicted++;
       if (hit.point) hits.push(hit.point.x, hit.point.y, hit.point.z);
-      damage.push({ victim, ...hitDamage(cur.equippedWeaponId, weapon, cur.zooming, hit.headshot, this.dmgMultiplier, { instagib: this.room.gameModeId === "instagib", godMode: !!victim.godMode }, { battleRoyale: this.mode.battleRoyale, useWeaponTiers: this.mode.useWeaponTiers, tier: Number(p.heldSlot("tier")) || 0 }) });
+      const done = { victim, ...hitDamage(cur.equippedWeaponId, weapon, cur.zooming, hit.headshot, this.dmgMultiplier, { instagib: this.room.gameModeId === "instagib", godMode: !!victim.godMode }, { battleRoyale: this.mode.battleRoyale, useWeaponTiers: this.mode.useWeaponTiers, tier: Number(p.heldSlot("tier")) || 0 }) };
+      damage.push(done);
+      if (counts) { this.tally.hits++; this.tally.damage += 100 * done.damage; }
       // ev.io: each local hit's sound 200 ms later (critical for a headshot), at volume 3 (so 1)
       this.sounds.push({ name: hit.headshot ? "enemyHitCritical" : "enemyHit", volume: 1, delayMs: 200 });
     }
@@ -593,6 +599,7 @@ export class Takeover {
       if (resurrection !== undefined && Number(q.resurrectingTimer) === Math.floor(resurrection * tps - 1) && health > 0) this.sounds.push({ name: "resurrect_finish", volume: 1, x: q.position.x, y: q.position.y, z: q.position.z });
       if (before !== undefined && before > 0 && health <= 0 && Number(q.joinState) === 1) {
         if (q.isZombie) this.sounds.push({ name: "zombie_death", volume: 0.5, ...at });
+        if (q.isBoss) this.sounds.push({ name: "explosion", volume: 1, x: q.position.x, y: q.position.y, z: q.position.z });
         if (data[Number(q.lastHitByWeaponId)]?.shockDeath) this.sounds.push({ name: "shock", volume: 1, x: q.position.x, y: q.position.y, z: q.position.z });
       }
       this.healthBefore.set(id, health);

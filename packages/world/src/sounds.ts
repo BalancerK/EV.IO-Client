@@ -24,7 +24,7 @@ export const SOUND_FILES: Record<string, string[]> = {
   sniper: ["sniper1.mp3", "sniper2.mp3"], reload_rl: ["sniper_reload.mp3"],
   shotgun: ["shotgun.mp3"], shotgun_reload_long: ["shotgun_reload.mp3"],
   rocketLaunch: ["rocket_launch.mp3"], laser: ["laser1.mp3", "laser2.mp3", "laser3.mp3", "laser4.mp3"], laser_me: ["laser1.mp3", "laser2.mp3", "laser3.mp3", "laser4.mp3"], laserRecharge: ["laser_reload.mp3"],
-  slide: ["slide.mp3"], sword: ["sword.mp3"], deagle: ["deagle.mp3", "deagle2.mp3"], deagle_reload: ["deagle_reload.mp3"], smg: ["smg.mp3"], smg_reload: ["smg_reload.mp3"],
+  emptyClip: ["empty-clip.mp3"], slide: ["slide.mp3"], sword: ["sword.mp3"], deagle: ["deagle.mp3", "deagle2.mp3"], deagle_reload: ["deagle_reload.mp3"], smg: ["smg.mp3"], smg_reload: ["smg_reload.mp3"],
   grenade_launch: ["grenade_launch.mp3"], burst_rifle: ["burst.mp3"], burst_rifle_me: ["burst.mp3"], bullup: ["bullup.mp3"], bullup_me: ["bullup.mp3"],
   // projectiles (step 3.7a)
   grenadeThrow: ["grenade_throw.mp3"], explosion: ["explo.mp3"], explosion_big: ["explo_big.mp3"], impulse_grenade: ["impulse_grenade.mp3"], rocketFly: ["rocket-fly.mp3"],

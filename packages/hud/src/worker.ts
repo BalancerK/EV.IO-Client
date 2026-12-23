@@ -23,6 +23,8 @@ export type HudIn =
   | { type: "show"; on: boolean }
   /** ev.io's cinematic mode: its #game_hud_inner hidden, so all of ours but the damage numbers and the flash */
   | { type: "cinematic"; on: boolean }
+  /** survival: ev.io's own best-time line, as its page shows it (null: none, a guest or another mode) */
+  | { type: "bestTime"; text: string | null; isNew: boolean }
   | { type: "keys"; map: Record<string, number> }
   /** the abilities' icons (by icon name: grey and coloured) and the bullets icon, decoded by the page */
   | { type: "images"; abilities: Record<string, { l0: ImageBitmap; l1: ImageBitmap }>; bullets: ImageBitmap | null };
@@ -43,6 +45,7 @@ let cv: OffscreenCanvas | null = null, g: OffscreenCanvasRenderingContext2D | nu
 let w = 0, h = 0, dpr = 1, shown = false, cinematic = false, dirty = true, frameAsked = false;
 let state: HudState | null = null, stateAt = 0;
 let numbers: ScreenNumber[] = [];
+let bestTime: { text: string; isNew: boolean } | null = null;
 /** ev.io's spec_target_div while spectating (step 3.7b) */
 let caption: { name: string; freeKey: boolean; health: number | null } | null = null;
 let keys: Record<string, number> = {};
@@ -301,6 +304,7 @@ function drawHud(state: HudState, now: number) {
   if (state.goal) text(state.goal.text, w / 2, state.goal.big ? 72 : 66, state.goal.big ? 26 : 18, state.goal.big ? "#60e2ff" : "#fff", "center");
   const linesTop = state.goal ? 92 : 55;
   drawTimerLines(state.timerLines, linesTop);
+  if (bestTime) text(bestTime.text, w / 2, linesTop + 27 * state.timerLines.length - 1, 12, bestTime.isNew ? "rgb(255, 237, 137)" : "rgb(158, 158, 158)", "center", 2);
   if (state.alive) {
     // ev.io's #left_alive: 25 px from the right, 166 down; .top_position: 40 down, centred, 22 px
     const { top, placed } = state.alive, x = top ? w / 2 : w - 25, y = top ? Math.max(62, linesTop + 27 * state.timerLines.length) : 180, size = top ? 22 : 14, align = top ? "center" : "right";
@@ -352,6 +356,7 @@ self.onmessage = (ev: MessageEvent<HudIn>) => {
   } else if (m.type === "size") { w = m.w; h = m.h; dpr = m.dpr; resize(); }
   else if (m.type === "show") { shown = m.on; changed(); }
   else if (m.type === "cinematic") { cinematic = m.on; changed(); }
+  else if (m.type === "bestTime") { bestTime = m.text ? { text: m.text, isNew: m.isNew } : null; changed(); }
   else if (m.type === "keys") { keys = m.map; changed(); }
   else if (m.type === "images") {
     abilityImgs = {};

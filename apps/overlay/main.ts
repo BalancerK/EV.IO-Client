@@ -25,6 +25,9 @@ import { ScreenEffects } from "./screen-effects.ts";
 import type { RenderIn, RenderStats } from "../../packages/render/src/worker.ts";
 import type { HudIn } from "../../packages/hud/src/worker.ts";
 import { ABILITIES } from "../../packages/hud/src/state.ts";
+import { addToResults, type Tally } from "../../packages/client/src/match-stats.ts";
+import { pickLanguage, readPhrases } from "../../packages/client/src/phrases.ts";
+import { HUD_TEXTS } from "../../packages/hud/src/texts.ts";
 import { buildProblem, evioBuild } from "../../packages/client/src/guards.ts";
 
 type Mode = "pip" | "full" | "off";
@@ -98,6 +101,18 @@ async function start() {
     } else if (speedLinesShown) { speedLinesShown = false; d.style.display = "none"; }
   };
   let evioBehind = 0;
+  let phrases: Record<string, string> = {}, onTally: ((t: Tally) => void) | null = null, ammoLine: Animation | null = null, ammoFree = 0;
+  function outOfAmmo(): boolean {
+    const d = document.getElementById("error_message");
+    if (!d || ammoLine?.playState === "running") return false;
+    d.textContent = phrases["Out of ammo"] ?? "Out of ammo"; d.style.display = "block";
+    // ev.io's fadeOut(500).delay(2e3): the pause holds back the next one's fade
+    const now = performance.now(), wait = Math.max(0, ammoFree - now);
+    ammoFree = now + wait + 2500;
+    ammoLine = d.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 500, delay: wait });
+    ammoLine.onfinish = ammoLine.oncancel = () => { d.style.display = "none"; };
+    return true;
+  }
   // (posted after the frame's packets, on the same way: the worker has seen them all)
   frames.onBeat = () => net!.postMessage({ type: "beat" });
   let probeReply: ((v: unknown) => void) | null = null, traceReply: ((v: unknown) => void) | null = null;
@@ -107,7 +122,11 @@ async function start() {
       else if (ev.data.type === "live") liveStats = ev.data;
     // a shot's ray: only a custom lobby's server reads it: sent only on the in-page sim's socket, never to a network server (M4 4.3)
     else if (ev.data.type === "ray") { if (gate.on && gate.local && g.__EVIO_EXT_CUSTOM__?.enabled) gate.sendOwn(ev.data.ray); }
-    else if (ev.data.type === "sounds") { if (gate.on) audio.play(ev.data.list); }
+    else if (ev.data.type === "sounds") {
+      // ev.io's "Out of ammo": its line and the empty click once, while the line fades
+      if (gate.on) audio.play(ev.data.list.filter((s: { name: string }) => s.name !== "emptyClip" || outOfAmmo()));
+    }
+    else if (ev.data.type === "tally") onTally?.(ev.data.tally);
     else if (ev.data.type === "behind") {
       evioBehind = ev.data.ticks;
       // asleep, ev.io keeps up with the server (1-3 ticks behind is its usual), so the give-back does not replay
@@ -138,10 +157,10 @@ async function start() {
   Object.assign(hudCanvas.style, { position: "fixed", left: "0", top: "0", width: "100vw", height: "100vh", zIndex: "2147483646", pointerEvents: "none", display: "none" });
   // ev.io's own page HUD that changes only on events, raised over our drawing while we play (step
   // 3.5b): the chat (box, input, channel hint), the scoreboard, the kill feed, the kill banner and
-  // "Killed by". ev.io keeps them up to date as it sleeps; none has a stacking parent, so z-index lifts them.
+  // "Killed by", and the teams' portraits (modes that show who is alive). ev.io keeps them up to date as it sleeps; none has a stacking parent, so z-index lifts them.
   const raise = document.createElement("style");
   raise.id = "evio-client-raise";
-  raise.textContent = "#chat-window,#chat_input,.chat-input-sending-to,#statsTableDivCont,#killMessagesDiv,#my_kill_div,#killed_by_div,#speedLinesDiv,#vignetteDiv,#ping_div,.evio-client-help,html.in_menu #game_menu_overlay{z-index:2147483647!important}.mini_map_view_full:not(.evio-client-help),#fps_div{display:none!important}";
+  raise.textContent = "#chat-window,#chat_input,.chat-input-sending-to,#statsTableDivCont,#killMessagesDiv,#my_kill_div,#killed_by_div,#speedLinesDiv,#vignetteDiv,#ping_div,#teamAlivePlayersDiv,.team_tags,#achievement-completed-popup,#clan_notify,#error_message,#emoji-popup,#hamburger,#menu_hotkey_top,.evio-client-help,html.in_menu #game_menu_overlay{z-index:2147483647!important}.mini_map_view_full:not(.evio-client-help),#fps_div{display:none!important}";
   // while we play, ev.io's own canvas under ours is hidden: the page then has one layer less to
   // combine into every frame (on a busy CPU that frame hand-off is what misses the display's deadline)
   const hideEvio = document.createElement("style");
@@ -161,7 +180,7 @@ async function start() {
       width: full ? "100vw" : "36vw", height: full ? "100vh" : "calc(36vw * 9 / 16)", border: full ? "none" : "1px solid rgba(255,255,255,.4)",
     });
     render.postMessage({ type: "draw", on: mode !== "off" } satisfies RenderIn); // hidden: no drawing at all
-    Object.assign(label.style, { display: mode === "off" ? "none" : "block", right: full ? "auto" : "12px", left: full ? "8px" : "auto", top: full ? "8px" : "auto", bottom: full ? "auto" : `calc(36vw * 9 / 16 + 16px)` });
+    Object.assign(label.style, { display: mode === "off" ? "none" : "block", right: full ? "auto" : "12px", left: full ? "8px" : "auto", top: full ? "64px" : "auto", bottom: full ? "auto" : `calc(36vw * 9 / 16 + 16px)` });
   };
   layout();
   addEventListener("keydown", (e) => {
@@ -200,6 +219,37 @@ async function start() {
     if (viewKept && (liveStats?.matchState !== 0 || !resumeAfterMenu && !wantTakeover || performance.now() - menuClosedAt > 3000)) dropView();
   };
   setInterval(watchMenu, 250);
+  // survival: ev.io writes "Your Best time" / "New best time!" under its (hidden) clock for logged-in players
+  let bestShown = "";
+  setInterval(() => {
+    const p = gate.on ? document.querySelector("#roundCountdown .bestTimeP") : null, line = p?.textContent?.trim() || null;
+    const isNew = !!p?.classList.contains("newBest"), key = isNew + "|" + (line ?? "");
+    if (key !== bestShown) { bestShown = key; sendHud({ type: "bestTime", text: line, isNew }); }
+  }, 500);
+  // search and destroy: the team's pictures ev.io puts in its page, for our minimap
+  const avatarUrls = new Map<string, string>();
+  let avatarsBusy = false;
+  const avatars = async () => {
+    const now = new Map<string, string>();
+    for (const d of document.querySelectorAll<HTMLElement>("#teamAlivePlayersDiv .teamAlivePlayer")) {
+      const id = d.dataset.playerId, url = /^url\(["']?(.*?)["']?\)$/.exec(getComputedStyle(d).backgroundImage)?.[1];
+      if (id && url) now.set(id, url);
+    }
+    const fresh = [...now].filter(([id, url]) => avatarUrls.get(id) !== url);
+    if (!fresh.length && now.size === avatarUrls.size) return;
+    avatarUrls.clear(); for (const [id, url] of now) avatarUrls.set(id, url);
+    const added: { id: string; picture: ImageBitmap }[] = [];
+    await Promise.all(fresh.map(async ([id, url]) => {
+      try {
+        const img = await createImageBitmap(await (await fetch(url)).blob()), c = new OffscreenCanvas(64, 64), g = c.getContext("2d")!;
+        // upside down (textures start at the bottom), with ev.io's thin black edge
+        g.translate(0, 64); g.scale(1, -1); g.drawImage(img, 0, 0, 64, 64); g.strokeRect(1, 1, 62, 62); img.close();
+        added.push({ id, picture: c.transferToImageBitmap() });
+      } catch { /* the arrow stays */ }
+    }));
+    send({ type: "avatars", present: [...now.keys()], added }, added.map((a) => a.picture));
+  };
+  setInterval(() => { if (gate.on && !avatarsBusy) { avatarsBusy = true; avatars().finally(() => { avatarsBusy = false; }); } }, 1000);
   const reader = new InputReader(readInputConfig(null));
   // ev.io's pressButton: a refused ability key's sound (centred)
   reader.onRefused = () => audio.play([{ name: "negative", volume: 1, pan: 0 }]);
@@ -222,6 +272,32 @@ async function start() {
     a.download = `evio-client-session-${record.started.replace(/[:.]/g, "-")}.json`;
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   }, true);
+  // ev.io's results: our shots added to its table each time it makes one
+  let counted: Tally = { shots: 0, hits: 0, damage: 0 }, watched: HTMLElement | null = null;
+  function watchResults() {
+    const div = document.getElementById("performanceDiv");
+    if (!div || div === watched) return;
+    watched = div;
+    const look = new MutationObserver(() => {
+      onTally = (t) => {
+        onTally = null;
+        const ours = { shots: t.shots - counted.shots, hits: t.hits - counted.hits, damage: t.damage - counted.damage };
+        counted = t; addToResults(div, ours); look.takeRecords();
+      };
+      net!.postMessage({ type: "tally" });
+    });
+    look.observe(div, { childList: true });
+  }
+  // the HUD's texts in the browser's language, from ev.io's own file
+  const language = pickLanguage(navigator.language);
+  let phrasesAsked = false;
+  async function askPhrases() {
+    if (phrasesAsked || !language) return;
+    phrasesAsked = true;
+    const url = [...[...document.scripts].map((x) => x.src), ...performance.getEntriesByType("resource").map((x) => x.name)].find((u) => evioBuild([u]) !== null);
+    if (!url) return;
+    try { phrases = readPhrases(await (await fetch(url)).text(), HUD_TEXTS, language); net!.postMessage({ type: "phrases", phrases }); } catch { /* English */ }
+  }
   let askedAt = 0;
   function askTakeover() {
     askedAt = performance.now();
@@ -237,7 +313,7 @@ async function start() {
     send({ type: "view", settings: viewSettings });
     reader.oneClickTP = viewSettings.oneClickTP;
     sendHud({ type: "cinematic", on: viewSettings.enableCinematicMode });
-    crosshairView.copyFromPage();
+    crosshairView.copyFromPage(); watchResults(); askPhrases();
     net!.postMessage({ type: "takeover", on: true, settings: { disableFairy: viewSettings.disableFairy } });
   }
   function onTakeover(m: { started: boolean; stats: any }) {
@@ -329,7 +405,9 @@ async function start() {
   document.addEventListener("pointerlockchange", () => {
     const lost = hadLock && !document.pointerLockElement && !typing();
     hadLock = document.pointerLockElement === canvas;
-    if (lost && gate.on) setTimeout(() => { if (!locked() && document.hasFocus() && !document.hidden) openMenu(); }, 60);
+    // (not when a match or round is over: ev.io frees the mouse itself then, for its results)
+    const results = document.getElementById("roundOverMessage"), over = liveStats?.matchState === 1 || liveStats?.matchState === 2 || (!!results && getComputedStyle(results).display !== "none");
+    if (lost && gate.on && !over) setTimeout(() => { if (!locked() && document.hasFocus() && !document.hidden) openMenu(); }, 60);
   });
   addEventListener("keydown", (e) => {
     if (e.code === "F8" || e.code === "F9" || !gate.on) return;

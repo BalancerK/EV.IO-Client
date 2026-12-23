@@ -18,7 +18,7 @@
 // players (readable names) convert through the name table (names/<build>.json).
 
 import { portalAt, stepPortals, type Portal } from "./portals.ts";
-import { applyShot, armRecoil, canFire, handleReloading, switchWeapons, tickWeaponCounters, type WeaponTable } from "./weapon-rules.ts";
+import { applyShot, armRecoil, canFire, handleReloading, switchWeapons, syncWeapons, tickWeaponCounters, type WeaponTable } from "./weapon-rules.ts";
 
 /** The parts of the sim's physics_extracted.js module used here. */
 export interface Physics {
@@ -228,6 +228,7 @@ export class Predictor {
     const alive = Number(c.player.health) > 0 && !(Number(c.player.deadCounter) > 0) && Number.isFinite(ps[this.toQ.mana]);
     for (const k of SERVER_OWNED) if (k !== "mana" || !alive) this.assign(ps, k, c.player[k], V);
     if (c.matchState === 1 || c.matchState === 2) { this.stats.held++; this.stats.heldWhy = `matchState ${c.matchState}`; return false; }
+    syncWeapons(ps, c.player, serverTick - c.tick, (slot) => this.translate(slot, {}));
     // held only when the round's time is known to be out (an unknown tick does not stop the player)
     const run = !(c.ticksLeft - (serverTick - c.tick) <= 0);
     if (!run) { this.stats.held++; this.stats.heldWhy = `ticksLeft ${c.ticksLeft} - (serverTick ${serverTick} - state tick ${c.tick})`; }

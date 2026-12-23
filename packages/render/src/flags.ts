@@ -11,7 +11,8 @@ const GREEN = new THREE.Color("#00ff00"), RED = new THREE.Color("#ff0000");
 /** ev.io's GameConstants (both 2.86 in its build) */
 const PLAYER_HEIGHT = 2.86, PLAYER_HEIGHT_DUCKED = 2.86;
 
-interface Flag { model: THREE.Object3D | null; light: THREE.Sprite }
+/** icon: ev.io's flag picture over walls while the flag is in view but behind something */
+interface Flag { model: THREE.Object3D | null; light: THREE.Sprite; icon: THREE.Sprite | null; hidden: boolean }
 
 export class Flags {
   readonly group = new THREE.Group();
@@ -20,9 +21,13 @@ export class Flags {
   private asked = false;
   private readonly loadModel: () => Promise<WeaponTemplate | null>;
   private readonly glow: Promise<THREE.Texture | null>;
+  /** ev.io's flag_green.png (our flag) and flag_red.png */
+  private readonly icons: [THREE.Texture | null, THREE.Texture | null] = [null, null];
+  private tick = -1;
 
-  constructor(loadModel: () => Promise<WeaponTemplate | null>, glow: Promise<THREE.Texture | null>) {
+  constructor(loadModel: () => Promise<WeaponTemplate | null>, glow: Promise<THREE.Texture | null>, icons: Promise<THREE.Texture | null>[] = []) {
     this.loadModel = loadModel; this.glow = glow;
+    icons.forEach((p, i) => p.then((t) => { this.icons[i] = t; }).catch(() => {}));
     this.group.name = "flags";
   }
 
@@ -34,7 +39,7 @@ export class Flags {
       this.glow.then((t) => { if (t) { m.map = t; m.needsUpdate = true; } }).catch(() => {});
       const light = new THREE.Sprite(m); light.layers.set(LAYER.PLAYERS); light.scale.setScalar(7);
       this.group.add(light);
-      f = this.flags[i] = { model: null, light };
+      f = this.flags[i] = { model: null, light, icon: null, hidden: false };
     }
     if (!f.model && this.template) {
       f.model = this.template.object.clone();
@@ -48,9 +53,10 @@ export class Flags {
    * Every frame. cur, prev: the flags in the last two states; lerp: between them; ourTeam: the local
    * player's (1, 2); localSlot: ours; carrierAt: a carrier's place between the states and crouching.
    */
-  frame(cur: [FlagState, FlagState] | null, prev: [FlagState, FlagState] | null, lerp: number, tickExact: number, ourTeam: number, localSlot: number, carrierAt: (slot: number) => { x: number; y: number; z: number; crouching: boolean } | null) {
+  frame(cur: [FlagState, FlagState] | null, prev: [FlagState, FlagState] | null, lerp: number, tickExact: number, ourTeam: number, localSlot: number, carrierAt: (slot: number) => { x: number; y: number; z: number; crouching: boolean } | null, occluded: (p: THREE.Vector3) => boolean = () => false) {
     this.group.visible = !!cur;
     if (!cur) return;
+    const newTick = this.tick !== Math.floor(tickExact); this.tick = Math.floor(tickExact);
     for (let i = 0; i < 2; i++) {
       const c = cur[i], p = prev?.[i], f = this.flag(i);
       if (!f) continue;
@@ -67,6 +73,17 @@ export class Flags {
         if (q) { f.light.position.set(q.x, q.y + 0.5 * (q.crouching ? PLAYER_HEIGHT_DUCKED : PLAYER_HEIGHT), q.z); light = true; }
       }
       f.light.visible = light;
+      // ev.io's _refreshFlagIcons: 1 m over a lying flag, at the carrier's middle; none while we carry it
+      if (!f.icon && this.icons[0] && this.icons[1]) {
+        f.icon = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false, depthTest: false, opacity: 0.8, fog: false, map: this.icons[0] }));
+        f.icon.scale.setScalar(4); f.icon.renderOrder = 1; f.icon.layers.set(LAYER.PLAYERS); this.group.add(f.icon);
+      }
+      if (f.icon) {
+        f.icon.position.copy(f.light.position); if (c.carrier < 0) f.icon.position.y += 1;
+        if (newTick) f.hidden = light && occluded(f.icon.position);
+        f.icon.visible = light && f.hidden;
+        (f.icon.material as THREE.SpriteMaterial).map = this.icons[i + 1 === ourTeam ? 0 : 1];
+      }
       if (light) {
         f.light.scale.setScalar(7 + 0.5 * Math.sin(0.1932744 * tickExact));
         const m = f.light.material as THREE.SpriteMaterial;

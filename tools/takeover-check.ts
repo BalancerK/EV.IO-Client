@@ -58,6 +58,8 @@ const PLACE: FilePatch = { file: "sim/bundle.js", from: "        applyMapTelepor
 const HOOK: FilePatch = { file: "sim/bundle.js", from: "  function tickMatch(sessions) {", to: `  function tickMatch(sessions) {
     if (globalThis.__hook) { const f = globalThis.__hook; globalThis.__hook = null; try { globalThis.__hookResult = f({ sessions, match, world: physics_world_default, me: [...sessions.values()].find((s) => s.accepted && !s.isBot), bots: [...sessions.values()].filter((s) => s.accepted && s.isBot), giveBomb: _giveBomb, newRound: () => startNewRound(sessions), brAgain: () => brBeginWaiting(sessions, true), switchMap: typeof switchMap === "function" ? switchMap : null, tick: _live.globalTick || 0,
       move: (s, x, y, z) => { const p = s.playerState; Object.assign(p.position, { x, y, z }); if (p._ps) { Object.assign(p._ps.Qdsukt4, { x, y, z }); } } }) ?? "ok"; } catch (e) { globalThis.__hookResult = "error " + e.message; } }` };
+// the "ammo" phase: every gun empty, no reserve (the sim itself never lets a gun run dry)
+const EMPTY: FilePatch = { file: "sim/bundle.js", from: "    if (WEAPON_MELEE[nid]) return { reserve: 999999, magazine: 999999 };", to: "    if (globalThis.__empty && !WEAPON_MELEE[nid]) return { reserve: 0, magazine: 0 };\n    if (WEAPON_MELEE[nid]) return { reserve: 999999, magazine: 999999 };" };
 // EVIO_DUST=1: the sim copy's maps have drifting dust (no map of ev.io's list has it now)
 const DUST: FilePatch = { file: "sim/bundle.js", from: "  function currentMapEffects() {", to: "  function currentMapEffects() {\n    return { lightning: false, rain: false, snow: false, dust: true, wind: false };" };
 // ev.io's HUD as the page has it: place, shown or not, classes, text
@@ -65,7 +67,7 @@ const HUD = `JSON.stringify([...document.querySelectorAll("#game_hud, #game_hud 
 const recorder = process.env.EVIO_RECORDER as "heavy" | "light" | undefined;
 // EVIO_JITTER=period,min,max (ms): the sim's packets held back in bursts, as an official server's arrive
 const jitter = process.env.EVIO_JITTER ? process.env.EVIO_JITTER.split(",").map(Number) : null;
-const ext = makeHarnessExtension("harness-ext-takeover" + (process.env.EVIO_RUN ? "-" + process.env.EVIO_RUN : ""), [...(recorder ? [RECORDER_PATCH] : []), CAMERA_PATCH], [...(Number(process.env.EVIO_BOT_DAMAGE) > 0 ? [] : [HARMLESS_BOTS]), ...(/portal|bomb|glide/.test(process.env.EVIO_PHASES ?? "") ? [PLACE] : []), HOOK, ...(process.env.EVIO_DUST === "1" ? [DUST] : []), ...BOT_DEBUG, ...(jitter ? [JITTER] : [])]);
+const ext = makeHarnessExtension("harness-ext-takeover" + (process.env.EVIO_RUN ? "-" + process.env.EVIO_RUN : ""), [...(recorder ? [RECORDER_PATCH] : []), CAMERA_PATCH], [...(Number(process.env.EVIO_BOT_DAMAGE) > 0 ? [] : [HARMLESS_BOTS]), ...(/boss|specnext|portal|bomb|glide/.test(process.env.EVIO_PHASES ?? "") ? [PLACE] : []), HOOK, ...(/ammo/.test(process.env.EVIO_PHASES ?? "") ? [EMPTY] : []), ...(process.env.EVIO_DUST === "1" ? [DUST] : []), ...BOT_DEBUG, ...(jitter ? [JITTER] : [])]);
 const simFiles = new Set(["three.core.min.js", "three.module.min.js", "physics_extracted.js"]);
 // EVIO_HEADLESS=1: no window (a Chromium with extensions, e.g. Playwright's own)
 const { ctx, profile } = await launchWithExtension(ext, process.env.EVIO_HEADLESS === "1");
@@ -90,6 +92,8 @@ try {
   // EVIO_START_MODE: the game mode from the first join (EVIO_GAME_MODE changes it only from the next game,
   // which ev.io's client does not read: it takes the mode at join)
   if (recorder) await ctx.addInitScript({ content: recorderScript(recorder === "heavy") });
+  // EVIO_LANG=es-ES: the browser's language, for ev.io's and our translated texts
+  if (process.env.EVIO_LANG) await ctx.addInitScript({ content: `Object.defineProperty(navigator, "language", { get: () => ${JSON.stringify(process.env.EVIO_LANG)} });` });
   if (jitter) await ctx.addInitScript({ content: `globalThis.__evioJitter = ${JSON.stringify(jitter)};` });
   // EVIO_SETTINGS: ev.io's stored settings (localStorage "ev_settings_k", ev.io's format) before ev.io loads
   if (process.env.EVIO_SETTINGS) await ctx.addInitScript({ content: `if (location.hostname === "ev.io" && window.top === window && !sessionStorage.getItem("evioSettingsSet")) { localStorage.setItem("ev_settings_k", ${JSON.stringify(JSON.stringify(fullSettings(JSON.parse(process.env.EVIO_SETTINGS))))}); sessionStorage.setItem("evioSettingsSet", "1"); }` });
@@ -681,6 +685,125 @@ try {
     }],
     // EVIO_SETTINGS='{"showFPS":true,"showPing":true}' (or enableCinematicMode, thirdPersonCam, disableBulletGlow): where
     // ev.io's page elements for them are and what is on the screen; ours beside it (M5 5.2, battle royale's counter 5.3)
+    ["watch", async () => {
+      // our player once every half second for 12 s: health, team, join state, whether the menu is up (both clients)
+      await page.evaluate(() => {
+        const w = globalThis as any, seen: string[] = w.__menuTrace = [], note = (what: string) => seen.push(what + " " + (new Error().stack ?? "").split("\n").slice(2, 12).map((l) => l.trim().replace(/https?:[^ )]*[/]/g, "")).join(" < "));
+        const ex = document.exitPointerLock.bind(document); document.exitPointerLock = () => { note("exitPointerLock"); ex(); };
+        const set = Element.prototype.setAttribute; Element.prototype.setAttribute = function (k, v) { if (this === document.documentElement && k === "class" && String(v).includes("in_menu")) note("in_menu"); set.call(this, k, v); };
+        document.addEventListener("pointerlockchange", () => seen.push("lock now " + (document.pointerLockElement?.id ?? "none")), true);
+      });
+      for (let i = 0; i < 24; i++) {
+        console.log("watch:", JSON.stringify(await page.evaluate(async () => { const c = (globalThis as any).__evioClient, l = c.stats.live, p = (await c.players()).find((q: any) => q.local) ?? {}; return [l?.tick, "on", !!c.takeoverState?.on, "menu", document.documentElement.classList.contains("in_menu"), "join", l?.joinState, "match", l?.matchState, "hp", p.health, "team", p.team, "resets", c.takeoverState?.stats?.resets, "predicted", c.takeoverState?.stats?.predicted]; })));
+        await page.waitForTimeout(500);
+      }
+      console.log("menu trace:\n  " + (await page.evaluate(() => (globalThis as any).__menuTrace as string[])).slice(0, 8).join("\n  "));
+    }],
+    ["ammo", async () => {
+      await running(); await worker?.evaluate("globalThis.__empty = true"); await page.waitForTimeout(1500);
+      const line = () => page.evaluate(() => { const e = document.getElementById("error_message")!, s = getComputedStyle(e), r = e.getBoundingClientRect(); return [s.display, Number(s.opacity).toFixed(2), e.textContent, s.color, s.fontSize, [r.x, r.y, r.width, r.height].map(Math.round).join(",")].join(" "); });
+      const plays = () => page.evaluate(() => (globalThis as any).__evioClient.stats.sounds?.emptyClip ?? 0);
+      const p0 = await plays(); await page.mouse.down(); await page.waitForTimeout(120); await shot("ammo");
+      const seen: string[] = []; for (let i = 0; i < 14; i++) { seen.push(await line()); await page.waitForTimeout(100); }
+      await page.mouse.up(); await page.waitForTimeout(900);
+      console.log("ammo line:", seen.join(" | "), "| after:", await line(), "| our empty clicks:", (await plays()) - p0);
+      await worker?.evaluate("globalThis.__empty = false"); await page.waitForTimeout(500);
+    }],
+    ["results", async () => {
+      // a table as ev.io writes it (updateEarnPanel: only when the server sends its reward values, which the sim does not)
+      const table = (rows: string) => page.evaluate((r) => { document.getElementById("performanceDiv")!.innerHTML = "<table>" + r + "</table>"; }, rows);
+      const cells = () => page.evaluate(() => [...document.querySelectorAll("#performanceDiv tr")].map((r) => [...r.children].map((d) => d.textContent!.trim()).join("=")));
+      // shots, then the match's end (EVIO_ROUND_TICKS=160): ev.io's results stay up, its table has our shots
+      for (let i = 0; i < 4; i++) { await page.mouse.down(); await page.waitForTimeout(350); await page.mouse.up(); await page.waitForTimeout(150); }
+      for (let i = 0; i < 60 && (await page.evaluate(() => (globalThis as any).__evioClient.stats.live?.matchState)) !== 1; i++) await page.waitForTimeout(250);
+      await page.waitForTimeout(4000); await shot("results");
+      console.log("results:", JSON.stringify(await page.evaluate(() => { const c = (globalThis as any).__evioClient; return { on: !!c.takeoverState?.on, menu: document.documentElement.classList.contains("in_menu"), over: getComputedStyle(document.getElementById("roundOverMessage")!).display, ourShots: c.stats.takeover?.shots, table: [...document.querySelectorAll("#performanceDiv tr")].map((r) => [...r.children].map((d) => d.textContent!.trim()).join("=")) }; })));
+      const row = (l: string, v: string) => `<tr><td>${l}</td><td><div id="currency_image_rewards"> </div>${v}</td></tr>`;
+      await table(row("K/D this match", "2") + row("Shots Fired", "10") + row("Shots Missed", "6") + row("Shots Hit", "4") + row("Percent of shots landed", "40%") + row("Total damage done", "50") + row("Assists", "1"));
+      await page.waitForTimeout(500); console.log("table with 10 of ev.io's shots:", JSON.stringify(await cells()));
+      await table(""); await page.waitForTimeout(500); console.log("next table, no new shots:", JSON.stringify(await cells()));
+      // the next match goes on, and Esc still opens the menu
+      for (let i = 0; i < 160 && (await page.evaluate(() => (globalThis as any).__evioClient.stats.live?.matchState)) !== 0; i++) await page.waitForTimeout(250);
+      await page.mouse.click(640, 360); await page.waitForTimeout(1500); await shot("next-match");
+      const now = () => page.evaluate(() => ({ on: !!(globalThis as any).__evioClient.takeoverState?.on, menu: document.documentElement.classList.contains("in_menu"), lock: document.pointerLockElement?.id ?? null }));
+      console.log("next match:", JSON.stringify(await now()));
+      if (!baseline) { await page.evaluate(() => document.exitPointerLock()); await page.waitForTimeout(600); console.log("lock lost in play:", JSON.stringify(await now())); await page.mouse.click(640, 360); await page.waitForTimeout(2500); console.log("back:", JSON.stringify(await now())); }
+    }],
+    ["pickup", async () => {
+      // the shotgun picked up with 3 rounds: the wheel reaches it at once, and it goes when they are spent
+      await running(); await page.waitForTimeout(800);
+      const hud = async () => (await page.evaluate(async () => { const c = (globalThis as any).__evioClient, me = (await c.players()).find((p: any) => p.local); return { server: me.weapon, ours: (await c.probe()).camera.weapon, corrections: c.stats.takeover?.corrections, last: c.stats.takeover?.diffs?.at(-1)?.slice(0, 60) }; }));
+      console.log("pickup: before", JSON.stringify(await hud()), await hook("(h) => { const p = h.me.playerState; if (!p.weaponList.includes(7)) p.weaponList.push(7); (p.pickupAmmo ??= {})[7] = 3; return 'given'; }"));
+      await page.waitForTimeout(500);
+      for (let i = 0; i < 4 && (await hud()).ours !== 7; i++) { await page.mouse.wheel(0, 100); await page.waitForTimeout(700); console.log("  wheel:", JSON.stringify(await hud())); }
+      await shot("pickup");
+      for (let i = 0; i < 5; i++) { await page.mouse.down(); await page.waitForTimeout(120); await page.mouse.up(); await page.waitForTimeout(1000); console.log("  shot:", JSON.stringify(await hud())); }
+      await shot("pickup-spent");
+    }],
+    ["turnaround", async () => {
+      await running(); await page.waitForTimeout(1500);
+      console.log("flags:", JSON.stringify(await page.evaluate(async () => ({ us: (await (globalThis as any).__evioClient.players()).filter((p: any) => p.local).map((p: any) => [p.team, p.x, p.y, p.z]), flags: (await (globalThis as any).__evioClient.probe?.())?.flags, slider: !!document.getElementById("ui_scale_slider"), scalable: [...document.querySelectorAll(".ui-scalable")].map((e) => e.id || e.className) }))));
+      for (let k = 0; k < 4; k++) { await shot("turn" + k); await page.mouse.move(640, 360); for (let i = 1; i <= 12; i++) await page.mouse.move(640 + 50 * i, 360); await page.waitForTimeout(400); }
+    }],
+    ["covered", async () => {
+      // what ev.io's page shows (text or a picture) under ours: each must be drawn by us or raised
+      await running(); await page.waitForTimeout(2500); await shot("covered");
+      // EVIO_POPUPS=1: ev.io's rare notices, put in or shown as its code does
+      if (process.env.EVIO_POPUPS === "1") console.log("popups:", JSON.stringify(await page.evaluate(() => {
+        document.getElementById("game_hud_inner")?.insertAdjacentHTML("beforeend", '<div id="clan_notify">+5 CP</div>');
+        const a = document.createElement("div"); a.id = "achievement-completed-popup"; a.innerHTML = "<h1>ACHIEVEMENT COMPLETED</h1>"; document.body.append(a); a.style.transform = "scale(1)"; a.style.opacity = "1";
+        const er = document.getElementById("error_message"); if (er) { er.style.display = "block"; er.textContent = "error text"; }
+        const em = document.getElementById("emoji-popup"); if (em) em.style.display = "block";
+        return ["clan_notify", "achievement-completed-popup", "error_message", "emoji-popup", "spectatorsLabel", "team_chat_toggle", "quest_progress_cont", "local_game_warning"].map((id) => { if (id === "local_game_warning") return ["scalable:", ...[...document.querySelectorAll(".ui-scalable")].map((x) => (x.id || x.className) + " " + getComputedStyle(x).transform + " " + getComputedStyle(x).transformOrigin)]; const e = document.getElementById(id); if (!e) return [id, "not in the page"]; const s = getComputedStyle(e), r = e.getBoundingClientRect(); return [id, s.display, s.position, s.zIndex, [r.x, r.y, r.width, r.height].map(Math.round).join(","), e.parentElement?.id || e.parentElement?.tagName]; });
+      })));
+      console.log("covered:", (await page.evaluate(() => {
+        const out: string[] = [];
+        for (const e of document.querySelectorAll<HTMLElement>("body *")) {
+          const s = getComputedStyle(e), r = e.getBoundingClientRect();
+          const own = [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim()) || s.backgroundImage !== "none" || e.tagName === "IMG" || e.tagName === "CANVAS";
+          if (!own || !e.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || r.width < 2 || r.height < 2 || r.right <= 0 || r.bottom <= 0 || r.x >= innerWidth || r.y >= innerHeight || /^evio-client/.test(e.id)) continue;
+          let up = false, name = "";
+          for (let p: HTMLElement | null = e; p && p !== document.body; p = p.parentElement) { if (Number(getComputedStyle(p).zIndex) >= 2147483646) up = true; if (!name && p.id) name = p.id; }
+          if (!up) out.push(name + (e.id === name ? "" : ">" + (e.className || e.tagName)) + ' "' + (e.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 30) + '" ' + [r.x, r.y, r.width, r.height].map(Math.round).join(","));
+        }
+        return out;
+      })).join("\n  "));
+      await shot("popups");
+      await page.evaluate(() => { document.getElementById("clan_notify")?.remove(); document.getElementById("achievement-completed-popup")?.remove(); for (const id of ["error_message", "emoji-popup"]) { const e = document.getElementById(id); if (e) e.style.display = "none"; } });
+    }],
+    ["specnext", async () => {
+      // search and destroy (EVIO_BOTS=7): a dead team mate's skull and the pictures on the minimap (dead ourselves,
+      // ev.io spectates). Survival: left click goes to the next living player, right click back; its bots are
+      // never followed, so a run that tests with them needs EVIO_PATCH to let them count
+      const order = async () => (await page.evaluate(async () => (await (globalThis as any).__evioClient.players()).filter((p: any) => !p.local && p.health > 0).map((p: any) => p.id))) as string[];
+      const name = () => page.evaluate(async () => { const s = (globalThis as any).__evioClient?.probe ? await Promise.race([(globalThis as any).__evioClient.probe(), new Promise((r) => setTimeout(() => r(null), 1000))]) as any : null; return { ours: s ? [s.camBranch, s.spec?.follow] : null, evio: document.getElementById("spec_target_div")?.innerText ?? null }; });
+      await running(); await page.waitForTimeout(2500); // (the round's spawn)
+      // one of three team mates dead: a skull on the minimap, and passed over below
+      await hook(`({ me, bots }) => { const p = bots.filter((b) => b.teamId === me.teamId)[1].playerState; p.healthPoints = 0; p.deathStateTimer = 1; }`); await page.waitForTimeout(900); await shot("mate-dead");
+      console.log("pictures from:", JSON.stringify(await page.evaluate(() => [...new Set([...document.querySelectorAll("#teamAlivePlayersDiv .teamAlivePlayer")].map((d) => getComputedStyle(d).backgroundImage))])), "page", page.url().split("?")[0]);
+      console.log("team:", await hook(`({ me, bots }) => { me.playerState.healthPoints = 0; me.playerState.deathStateTimer = 1; return bots.filter((b) => b.teamId === me.teamId).map((b) => b.playerId + " hp " + b.playerState.healthPoints).join(", "); }`));
+      await page.waitForTimeout(4500); await shot("spec-first");
+      const seen = [await name()];
+      for (const b of ["left", "left", "left", "left", "right", "right", "right"] as const) { await page.mouse.down({ button: b }); await page.waitForTimeout(120); await page.mouse.up({ button: b }); await page.waitForTimeout(500); seen.push(await name()); }
+      if (!baseline) console.log("living, in ev.io's order:", JSON.stringify(await order()));
+      console.log("specnext (first, 4 next, 3 back):", JSON.stringify(seen.map((s) => baseline ? s.evio : s.ours)));
+      await shot("spec-last");
+    }],
+    ["boss", async () => {
+      // survival (EVIO_SIM=survivalBossEveryNWaves=1): a boss before us, behind the floor (its skull), killed in view;
+      // the best-time line ev.io writes for a logged-in player (we play as a guest: put in as ev.io would)
+      await page.evaluate(() => { const d = document.getElementById("roundCountdown")!; const add = () => { if (!d.querySelector(".bestTimeP")) d.insertAdjacentHTML("beforeend", '<p class="bestTimeP">Your Best time: 00:04:10</p>'); }; new MutationObserver(add).observe(d, { childList: true, subtree: true, characterData: true }); add(); });
+      let found = "none";
+      for (let i = 0; i < 40 && found.startsWith("none"); i++) { found = String(await hook(`({ me, bots, move }) => { const b = globalThis.__boss = bots.find((q) => q.isBoss && q.playerState.healthPoints > 0); if (!b) return "none of " + bots.length; const o = { ...me.playerState.position }, y = me.playerState.yaw; globalThis.__spot = [9, 0, 0]; globalThis.__pin = setInterval(() => { const [f, s, d] = globalThis.__spot; move(me, o.x, o.y, o.z); for (const q of bots) if (q !== b) move(q, o.x + 300, o.y + 300, o.z); if (b.playerState.healthPoints > 0) move(b, o.x - Math.sin(y) * f - Math.cos(y) * s, o.y + 0.1 - d, o.z - Math.cos(y) * f + Math.sin(y) * s); }, 5); return "boss " + b.playerId; }`)); await page.waitForTimeout(250); }
+      console.log("boss:", found);
+      await page.waitForTimeout(900); await shot("boss-seen");
+      for (const [i, s] of [[9, 0, 2], [14, 12, 0], [40, 0, 0]].entries()) { await hook(`() => { globalThis.__spot = ${JSON.stringify(s)}; }`); await page.waitForTimeout(700); await shot("boss-hidden" + (i + 1)); if (!baseline) console.log("boss at", JSON.stringify(s), JSON.stringify(await page.evaluate(async () => (await (globalThis as any).__evioClient.players()).filter((p: any) => p.local || p.health > 0).slice(0, 12).map((p: any) => [p.name, p.x, p.y, p.z].map((v) => typeof v === "number" ? +v.toFixed(1) : v))))); }
+      await hook(`() => { globalThis.__spot = [9, 0, 0]; }`); await page.waitForTimeout(700);
+      console.log("killed:", await hook(`() => { const p = globalThis.__boss.playerState; p.healthPoints = 0; p.deathStateTimer = 1; return "ok"; }`));
+      for (const k of [1, 2, 3, 4]) await shot("boss-death" + k);
+      await hook(`() => { clearInterval(globalThis.__pin); }`);
+      console.log("clock:", JSON.stringify(await page.evaluate(() => { const d = document.getElementById("roundCountdown")!, p = d.querySelector(".bestTimeP")!, c = getComputedStyle(p); const was = { color: c.color, size: c.fontSize }; p.classList.add("newBest"); const fresh = { color: c.color, size: c.fontSize, weight: c.fontWeight }; return { text: d.innerText, was, fresh, chat: document.getElementById("messages")?.innerText?.slice(-200) }; })));
+    }],
     ["display", async () => {
       await page.waitForTimeout(4500); await shot("display");
       await page.mouse.down(); await page.waitForTimeout(250); await shot("display-fire"); await page.mouse.up();

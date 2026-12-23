@@ -1,7 +1,7 @@
 // ev.io's weapon rules on a physics player (shortened names): switching, reloading, the fire check.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyShot, armRecoil, canFire, handleReloading, switchWeapons, tickWeaponCounters } from "../src/weapon-rules.ts";
+import { applyShot, armRecoil, canFire, handleReloading, switchWeapons, syncWeapons, tickWeaponCounters } from "../src/weapon-rules.ts";
 
 const weapons = { dataById: {
   4: { id: 4, primaryWeapon: true, cooldown: 3, clipSize: 30, cooldown2: 40, knockback: 1, knockbackMax: 2 },
@@ -65,4 +65,24 @@ test("fire check, shot and reload as ev.io's canPlayerFire, applyFiredWeaponStat
   ps.Qq7zdfv = 0;
   ps.Qv7w1q0 = -1;
   assert.equal(canFire(ps, weapons, 1), 3, "dead");
+});
+
+test("the server's weapons each tick: pickups in, spent ones out, magazines as ev.io takes them", () => {
+  const to = (s: Record<string, unknown>) => ({ Qwhxdz7: s.ammo, Qwhw4u9: s.clip, Qwhlcdr: s.tier });
+  const server = (w: object, more = {}) => ({ weaponReloadingCooldownCountdown: -1, switchWeaponCountdown: -1, weapons: w, ...more });
+  const ps = player();
+  syncWeapons(ps, server({ 4: { ammo: 60, clip: 28, tier: 2 }, 523: { ammo: 0, clip: 1, tier: 0 } }), 5, to);
+  assert.deepEqual(ps.Qwf7j5k, { 4: { Qwhxdz7: 60, Qwhw4u9: 28, Qwhlcdr: 2 }, 523: { Qwhxdz7: 0, Qwhw4u9: 1, Qwhlcdr: 0 } });
+  // the server has more: it may not know our last shots yet
+  ps.Qezh4wz = 2; syncWeapons(ps, server({ 4: { ammo: 60, clip: 30, tier: 2 } }), 5, to);
+  assert.equal(ps.Qwf7j5k[4].Qwhw4u9, 28);
+  ps.Qezh4wz = 5; syncWeapons(ps, server({ 4: { ammo: 60, clip: 30, tier: 2 } }), 5, to);
+  assert.equal(ps.Qwf7j5k[4].Qwhw4u9, 30);
+  // never while either side reloads or switches; the reserve still is
+  ps.Qv7w1q0 = 3; syncWeapons(ps, server({ 4: { ammo: 10, clip: 0, tier: 2 } }), 5, to);
+  assert.deepEqual([ps.Qwf7j5k[4].Qwhw4u9, ps.Qwf7j5k[4].Qwhxdz7], [30, 10]);
+  ps.Qv7w1q0 = -1; syncWeapons(ps, server({ 4: { ammo: 0, clip: 0, tier: 2 } }, { switchWeaponCountdown: 4 }), 5, to);
+  assert.equal(ps.Qwf7j5k[4].Qwhw4u9, 30);
+  syncWeapons(ps, server({ 4: { ammo: 0, clip: 0, tier: 2 } }), 5, to);
+  assert.equal(canFire(ps, weapons, 1), 2, "out of ammo");
 });

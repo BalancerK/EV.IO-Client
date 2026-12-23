@@ -1,3 +1,4 @@
+import { tr } from "./texts.ts";
 import { modeRules, tickMillis } from "../../world/src/modes.ts";
 import { ABILITIES as RULES, energyCost } from "../../physics/src/abilities.ts";
 import type { ModeRules } from "../../world/src/modes.ts";
@@ -123,29 +124,29 @@ export function roundClock(g: Record<string, any>, me: Record<string, any>, tps:
   let text = Number.isFinite(y) && y < 999999 ? formatTime(Math.max(0, y) / tps) : "", icon = text !== "";
   const plain = (t: string) => { text = t; icon = false; };
   if (g.matchState === 3) {
-    plain(startsIn > 0 && startsIn < prevStartsIn ? `Game starts in ${Math.ceil(startsIn / tps)} sec` : `Waiting for ${Math.max(mode.minPlayersToStartRound ?? 2, 2)} players`);
+    plain(startsIn > 0 && startsIn < prevStartsIn ? tr("Game starts in {0} sec", Math.ceil(startsIn / tps)) : tr("Waiting for {0} players", Math.max(mode.minPlayersToStartRound ?? 2, 2)));
   } else if (g.matchState === 4 && (mode.startDelayBR ?? 0) > 0) {
     const h = mode.startDelayBR! * tps - (999999 - Number(g.ticksLeftInRound));
-    plain(h >= 0 ? `Game starts in ${formatTime(h / tps)}` : "Waiting for a human player to join");
+    plain(h >= 0 ? tr("Game starts in {0}", formatTime(h / tps)) : tr("Waiting for a human player to join"));
   } else if (y > 0) {
     const since = g.tick - g.gameStartedAt;
     if (mode.survival && mode.survivalParams) {
       const z = mode.survivalParams.wavePeriod * tps, j = mode.survivalParams.waveInitialDelay * tps;
       const wave = Math.floor((since - j) / z) + 1, next = z - ((((since + z - j) % z) + z) % z);
       plain(formatTime(Math.max(0, since) / tps));
-      lines.push(`Wave ${wave} spawns in ${formatTime(next / tps)}`);
+      lines.push(tr("Wave {0} spawns in {1}", wave, formatTime(next / tps)));
       let bosses = 0, bots = 0;
       for (const id in g.players ?? {}) { const q = g.players[id]; if (q.health > 0 && q.isBoss) bosses++; if (q.health > 0 && q.isBot) bots++; }
       void bosses; // killingBossEndsGame: no mode has it
-      lines.push(`${bots} bots alive`);
+      lines.push(`${bots} ${tr("bots alive")}`);
       if (me.joinCounter > 0) lines.push(`You will join in ${formatTime(me.joinCounter / tps)}`);
     } else if (mode.zoneInterval !== undefined) {
       const le = g.zoneStartTime - since;
-      if (le > 0) plain(`CIRCLE MOVES IN ${formatTime(le / tps)}`);
-      else if (g.zoneStartRadius !== g.zoneEndRadius) plain("THE CIRCLE IS MOVING ...");
-      else if ((mode.shipDealsDmgAfter ?? 0) > 0) plain(le > -400 ? "JUMP OFF THE SHIP!" : "");
+      if (le > 0) plain(`${tr("CIRCLE MOVES IN")} ${formatTime(le / tps)}`);
+      else if (g.zoneStartRadius !== g.zoneEndRadius) plain(tr("THE CIRCLE IS MOVING") + " ...");
+      else if ((mode.shipDealsDmgAfter ?? 0) > 0) plain(le > -400 ? tr("JUMP OFF THE SHIP!") : "");
     }
-  } else if (Number.isFinite(y)) plain(`Next ${g.matchState === 1 ? "game" : "round"} in ${formatTime(Math.max(0, ROUND_COMPLETE_MESSAGE_TICKS + y) / tps)}`);
+  } else if (Number.isFinite(y)) plain(tr("Next {0} in {1}", tr(g.matchState === 1 ? "game" : "round"), formatTime(Math.max(0, ROUND_COMPLETE_MESSAGE_TICKS + y) / tps)));
   return { text, icon, lines };
 }
 
@@ -153,15 +154,15 @@ const BOMB_WEAPON = 635, has = (p: Record<string, any>, id: number) => (p.weapon
 
 /** ev.io's line on the bomb (search and destroy): team 1 defends, team 2 plants. */
 function bombGoal(g: Record<string, any>, me: Record<string, any>, mode: ModeRules, tps: number): string {
-  const won = (yes: boolean) => (yes ? "Your team won" : "Your team lost");
+  const won = (yes: boolean) => tr(yes ? "Your team won" : "Your team lost");
   if (g.bombHasBeenDefused) return won(me.team === 1);
   if (g.bombHasBeenPlantedAt != null && mode.bombDetonationSec !== undefined) {
     const left = mode.bombDetonationSec - (g.tick - g.bombHasBeenPlantedAt) / (Number(g.roomParams?.timeScale) || 1) / tps;
     return left <= 0 ? won(me.team === 2) : `The bomb will detonate in ${Math.ceil(left)} sec`;
   }
-  if (has(me, BOMB_WEAPON)) return "You have the bomb. Plant it at one of the bomb sites!";
-  if (me.team === 2) return Object.values<any>(g.players ?? {}).some((q) => q.team === 2 && q !== me && q.joinState === 1 && has(q, BOMB_WEAPON)) ? "Your team needs to plant the bomb!" : "The bomb has been dropped. Pick it up!";
-  return me.team === 1 ? "Prevent the other team from planting the bomb!" : "";
+  if (has(me, BOMB_WEAPON)) return tr("You have the bomb. Plant it at one of the bomb sites!");
+  if (me.team === 2) return Object.values<any>(g.players ?? {}).some((q) => q.team === 2 && q !== me && q.joinState === 1 && has(q, BOMB_WEAPON)) ? tr("Your team needs to plant the bomb!") : tr("The bomb has been dropped. Pick it up!");
+  return me.team === 1 ? tr("Prevent the other team from planting the bomb!") : "";
 }
 
 /** ev.io's line on the flags (capture the flag). */
@@ -189,13 +190,13 @@ export function teamLine(g: Record<string, any>, me: Record<string, any>, localI
       const score = (t: number) => String(g.teamScores?.[t]?.[flags ? "flags" : "kills"] ?? 0);
       out.teams = { ours: me.team === 2 ? 2 : 1, ...(mode.showTeamSizeInsteadOfScore ? { left: `${size(1)} Humans`, right: `${size(2)} Zombies` } : { left: score(1), right: score(2) }) };
     }
-    if (flags) text = flagGoal(g, me, localId);
+    if (flags) text = tr(flagGoal(g, me, localId));
     if (mode.defuseTheBomb) text = bombGoal(g, me, mode, tps);
   }
   if (mode.isInfection && me.joinState === 1) {
     const zombie = !!me.isZombie;
     if (!infected || infected.zombie !== zombie || g.tick < infected.since) infected = { zombie, since: g.tick };
-    if (g.tick - infected.since < INFECTION_SECONDS * tps) return { ...out, goal: { text: zombie ? "You are a zombie! Kill all humans!" : "You are a human! Kill all zombies!", big: true } };
+    if (g.tick - infected.since < INFECTION_SECONDS * tps) return { ...out, goal: { text: zombie ? tr("You are a zombie! Kill all humans!") : tr("You are a human! Kill all zombies!"), big: true } };
   } else if (!mode.isInfection) infected = null;
   if (text) out.goal = { text, big: false };
   return out;
@@ -210,16 +211,16 @@ export function promptLine(g: Record<string, any>, me: Record<string, any>, now:
   const reviving = now?.reviving ?? (Number(me.resurrectingTimer) || 0), planting = now?.planting ?? (Number(me.plantingBombTimer) || 0), defusing = now?.defusing ?? (Number(me.defuseTimer) || 0);
   if (mode.resurrectionTime !== undefined && reviving > 0 && alive) {
     const who = g.players?.[now?.revivingId ?? me.resurrectingPlayerId];
-    if (who) out = going(reviving, mode.resurrectionTime * tps, `Resurrecting player ${who.displayName}`, `Player ${who.displayName} has been resurrected`);
+    if (who) out = going(reviving, mode.resurrectionTime * tps, tr("Resurrecting player {0}", who.displayName), tr("Player {0} has been resurrected", who.displayName));
   } else if ((mode.resurrectionTime ?? 0) > 0 && playing && at) {
     const dead = Object.values<any>(g.players ?? {}).filter((q) => q.health <= 0 && q.team === me.team && q.position), i = nearest(dead.map((q) => q.position), at, RESURRECTION_RANGE);
-    if (i >= 0) out = { text: `Press and hold {0} to resurrect player ${dead[i].displayName}`, key: 37 };
+    if (i >= 0) out = { text: tr("Press and hold {0} to resurrect player {1}", "{0}", dead[i].displayName), key: 37 };
   }
   const planted = g.bombHasBeenPlantedAt !== null && g.bombHasBeenPlantedAt !== undefined;
   if (planting > 0 && alive) out = going(planting, PLANT_TICKS / scale, "Planting bomb ...", "Bomb has been planted.");
   else if (!planted && me.team === 2 && playing && at && has(me, BOMB_WEAPON) && nearest(bombSites, at, BOMB_PLANT_DISTANCE) >= 0) out = { text: "Select the bomb and hold the fire button to plant it!" };
   if (defusing > 0 && alive) out = going(defusing, DEFUSE_TICKS / scale, "Defusing bomb ...", "Bomb has been defused.");
-  else if (planted && me.team === 1 && playing && at && g.bombPosX != null && distance({ x: g.bombPosX, y: g.bombPosY, z: g.bombPosZ }, at) <= BOMB_DEFUSE_DISTANCE) out = { text: "Press and hold {0} to defuse the bomb!", key: 40 };
+  else if (planted && me.team === 1 && playing && at && g.bombPosX != null && distance({ x: g.bombPosX, y: g.bombPosY, z: g.bombPosZ }, at) <= BOMB_DEFUSE_DISTANCE) out = { text: tr("Press and hold {0} to defuse the bomb!", "{0}"), key: 40 };
   return out;
 }
 
@@ -233,9 +234,9 @@ export function battleRoyaleLine(g: Record<string, any>, me: Record<string, any>
   if (me.health > 0) placedText = null;
   else if (placedText === null) {
     const place = alive + 1;
-    placedText = `You placed ${place === 1 ? "1st" : place === 2 ? "2nd" : place === 3 ? "3rd" : `${place}th`}`;
+    placedText = tr("You placed {0}", place <= 3 ? tr(["1st", "2nd", "3rd"][place - 1]) : `${place}th`);
   }
-  return { alive: { text: out ? `${alive} left alive` : `${alive} left alive and ${kills} kills`, placed: placedText, top: out } };
+  return { alive: { text: out ? tr("{0} left alive", alive) : tr("{0} left alive and {1} kills", alive, kills), placed: placedText, top: out } };
 }
 let placedText: string | null = null;
 
