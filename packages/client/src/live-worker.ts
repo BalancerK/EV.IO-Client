@@ -95,10 +95,19 @@ function reset() {
   send({ type: "roster", roster: [] });
 }
 
+let behind: number | null = null;
 function onTap(e: TapEvent) {
   if (e.kind === "open") { stats.connections++; reset(); sinceOpen = 0; openLog.length = 0; return; }
   if (e.kind === "close") { if (takeover.active) { takeover.stop(); post({ type: "takeover", started: false, stats: takeover.stats }); } return; }
-  if (e.kind === "sent") { takeover.onEvioSent(e.data); return; }
+  if (e.kind === "sent") {
+    // how far ev.io's game is behind the newest state, once per run of its ticks (one frame's)
+    const at = takeover.onEvioSent(e.data), newest = state?.tick;
+    if (at !== null && at > 0 && typeof newest === "number") {
+      if (behind === null) setTimeout(() => { post({ type: "behind", ticks: behind, tickMs: takeover.stats.room?.tickMs ?? 50 }); behind = null; });
+      behind = newest - at;
+    }
+    return;
+  }
   if (e.kind === "text") {
     if (e.data.startsWith("ID")) { localId = e.data.slice(2); send({ type: "local", id: localId }); }
     else if (e.data.startsWith("~2`") || e.data.startsWith("~3`")) onUserInfo(e.data[1], e.data.slice(3));

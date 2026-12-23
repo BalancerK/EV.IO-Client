@@ -5,6 +5,13 @@
 // the browser's requestAnimationFrame from `native`.
 export interface FrameThrottle {
   asleep: boolean;
+  /**
+   * ev.io's clock moved on by ms from its next frame (the clock its frames read, for good: going back would
+   * hold it still). Asleep it drops behind: a tick takes one server state, but its period follows the server's
+   * sync (longer than a state's), and its way to skip states needs six ticks in frames of one tick, while a
+   * slow beat's frame runs five. Woken, it played the seconds it missed, faster than real time.
+   */
+  skip(ms: number): void;
   /** the browser's requestAnimationFrame (not slowed) */
   readonly native: (cb: FrameRequestCallback) => number;
 }
@@ -18,12 +25,17 @@ export function installFrameThrottle(): FrameThrottle {
   // slow callbacks by our own ids (negative, apart from the browser's); flushed on one beat
   let nextId = -1, asleep = false;
   const slow = new Map<number, FrameRequestCallback>();
-  let beat = 0;
+  let beat = 0, ahead = 0, inFrame = false;
+  const now = performance.now.bind(performance);
+  // only inside ev.io's frames: our code, and the page's other uses, read the real clock
+  performance.now = () => (inFrame ? now() + ahead : now());
+  const framed = (cb: FrameRequestCallback): FrameRequestCallback => (time) => { inFrame = true; try { cb(time); } finally { inFrame = false; } };
   const t: FrameThrottle = {
     get asleep() { return asleep; },
     // woken: what waits for the slow beat runs in the next frame
     set asleep(v) { asleep = v; if (!v && slow.size) flush(); },
     native: raf,
+    skip(ms) { ahead += ms; },
   };
   const flush = () => {
     if (beat) clearTimeout(beat);
@@ -32,7 +44,8 @@ export function installFrameThrottle(): FrameThrottle {
     slow.clear();
     if (due.length) raf((time) => { for (const cb of due) { try { cb(time); } catch (e) { setTimeout(() => { throw e; }); } } });
   };
-  w.requestAnimationFrame = (cb: FrameRequestCallback) => {
+  w.requestAnimationFrame = (given: FrameRequestCallback) => {
+    const cb = framed(given);
     if (!asleep) return raf(cb);
     const id = nextId--;
     slow.set(id, cb);

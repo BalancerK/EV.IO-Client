@@ -29,7 +29,7 @@ import { buildProblem, evioBuild } from "../../packages/client/src/guards.ts";
 
 type Mode = "pip" | "full" | "off";
 const g = globalThis as any;
-const config = { codeBase: "http://127.0.0.1:5178/", mirrorCamera: false, debugBodies: false, mode: "pip" as Mode, physicsBase: "", takeover: false, harness: false, diagnose: false, ...(g.__EVIO_CLIENT__ ?? {}) };
+const config = { codeBase: "http://127.0.0.1:5178/", mirrorCamera: false, debugBodies: false, mode: "pip" as Mode, physicsBase: "", takeover: false, harness: false, diagnose: false, catchUp: true, ...(g.__EVIO_CLIENT__ ?? {}) };
 
 let net: Worker | null = null;
 // the UI Enhancer's asset cache setting (its Lobbies panel toggle)
@@ -84,6 +84,7 @@ async function start() {
       d.style.backgroundPosition = -100 * (n % 4) + "% " + -100 * Math.floor(n / 4) + "%";
     } else if (speedLinesShown) { speedLinesShown = false; d.style.display = "none"; }
   };
+  let evioBehind = 0;
   let probeReply: ((v: unknown) => void) | null = null, traceReply: ((v: unknown) => void) | null = null;
   net.onmessage = (ev) => {
     if (ev.data.type === "body") bodies.push(ev.data.body);
@@ -92,6 +93,11 @@ async function start() {
     // a shot's ray: only a custom lobby's server reads it: sent only on the in-page sim's socket, never to a network server (M4 4.3)
     else if (ev.data.type === "ray") { if (gate.on && gate.local && g.__EVIO_EXT_CUSTOM__?.enabled) gate.sendOwn(ev.data.ray); }
     else if (ev.data.type === "sounds") { if (gate.on) audio.play(ev.data.list); }
+    else if (ev.data.type === "behind") {
+      evioBehind = ev.data.ticks;
+      // asleep, ev.io keeps up with the server (1-3 ticks behind is its usual), so the give-back does not replay
+      if (gate.on && evioBehind > 3 && config.catchUp !== false) frames.skip((evioBehind - 2) * ev.data.tickMs);
+    }
     else if (ev.data.type === "speedLines") speedLines = ev.data.t;
     else if (ev.data.type === "usable") reader.usable = new Set(ev.data.list);
     else if (ev.data.type === "screen") {
@@ -402,7 +408,7 @@ async function start() {
   function devOnly<T>(f: () => T): T { if (gate.network && !config.harness) throw new Error("not in an online game"); return f(); }
   g.__evioClient = {
     get record() { return { ...record, build: build() }; },
-    get stats() { return { render: renderStats, live: liveStats, takeover: takeoverStats, pageFrames, sounds: audio.stats, soundError: audio.lastError, audioState: (audio as any).ctx?.state ?? "none", howler: !!g.Howler, howl: !!g.Howl }; },
+    get stats() { return { evioBehind, render: renderStats, live: liveStats, takeover: takeoverStats, pageFrames, sounds: audio.stats, soundError: audio.lastError, audioState: (audio as any).ctx?.state ?? "none", howler: !!g.Howler, howl: !!g.Howl }; },
     setMode(m: Mode) { mode = m; layout(); },
     players: () => devOnly(() => new Promise((r) => { playersReply = r; net!.postMessage({ type: "players" }); })),
     camera(m: Omit<Extract<RenderIn, { type: "camera" }>, "type">) { devOnly(() => send({ type: "camera", ...m })); },

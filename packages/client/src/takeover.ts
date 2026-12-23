@@ -224,11 +224,12 @@ export class Takeover {
 
   setWeapons(doc: unknown) { this.weapons = weaponDataById(doc); this.predictor?.setWeapons(this.weapons); this.updateReady(); }
 
-  /** ev.io's own input packet (copied by the socket tap): its tick numbers. */
-  onEvioSent(bytes: ArrayBuffer) {
+  /** ev.io's own input packet (copied by the socket tap): its tick numbers. Returns the server tick it has got to. */
+  onEvioSent(bytes: ArrayBuffer): number | null {
+    let at: number | null = null;
     try {
       const p = unpack(new Uint8Array(bytes));
-      if (Array.isArray(p) && typeof p[4] === "number") this.evioTick = this.stats.evioTick = p[4];
+      if (Array.isArray(p) && typeof p[4] === "number") { this.evioTick = this.stats.evioTick = p[4]; if (typeof p[2] === "number") at = p[2]; }
       // its lobby signals (step 3.7b): an input frame's event map, slot 0 "play" (set when ev.io takes the
       // pointer lock from its menu), 1 "spectate". Its packets are held back while we play, so ours carry them.
       if (Array.isArray(p) && Array.isArray(p[5])) for (const f of p[5]) {
@@ -236,6 +237,7 @@ export class Takeover {
         if (m && typeof m === "object") for (const k of LOBBY_EVENTS) { const v = (m as Record<number, unknown>)[k]; if (v || (k === 8 && v === false)) this.lobbyEvents.set(k, v); }
       }
     } catch { /* not an input packet */ }
+    return at;
   }
 
   private updateReady(players?: Record<string, any>) {

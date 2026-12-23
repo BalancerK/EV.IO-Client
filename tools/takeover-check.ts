@@ -40,7 +40,7 @@ function fullSettings(given: Record<string, unknown>) {
   const v = readViewSettings(null), { zooms, ...view } = v;
   return { masterVolume: 0.5, ambientVolume: 0.5, uiScale: 1, primaryWeaponId: 4, ...view, ...zooms, inputs: readInputConfig(null), ...given };
 }
-const initScript = `if (window.top === window) {\nglobalThis.__EVIO_CLIENT__ = ${JSON.stringify({ codeBase, physicsBase: codeBase + "sim/", mode: "off", harness: true, diagnose: true })};\n${built("overlay.js")}\n}`;
+const initScript = `if (window.top === window) {\nglobalThis.__EVIO_CLIENT__ = ${JSON.stringify({ codeBase, physicsBase: codeBase + "sim/", mode: "off", harness: true, diagnose: true, catchUp: process.env.EVIO_CATCHUP !== "0" })};\n${built("overlay.js")}\n}`;
 
 // bots never fire, unless a run lets them (EVIO_BOT_DAMAGE > 0, for deaths: step 3.7b)
 // EVIO_DEBUG_SIM: count the bots' fire frames and the hits they land (globalThis.__botDebug in the sim's worker)
@@ -677,6 +677,17 @@ try {
         for (let k = 0; k < 12 && !(await state(page)).on; k++) await page.waitForTimeout(500);
         await page.waitForTimeout(700); await now(how + ": closed");
       }
+    }],
+    // how far ev.io's sleeping game is behind the server while we play (EVIO_SECONDS), and after M (EVIO_CATCHUP=0: not kept up)
+    ["behind", async () => {
+      await running();
+      const read = () => page.evaluate(() => (globalThis as any).__evioClient.stats.evioBehind as number), asleep: number[] = [], woken: number[] = [];
+      await page.keyboard.down("KeyW");
+      for (let i = 0; i < seconds; i++) { await page.waitForTimeout(1000); asleep.push(await read()); }
+      await page.keyboard.up("KeyW"); await page.keyboard.down("KeyS"); await page.waitForTimeout(1200); await page.keyboard.up("KeyS"); await shot("behind-before"); await page.keyboard.press("KeyM"); await page.waitForTimeout(100); await shot("behind-after-M");
+      for (let i = 0; i < 24; i++) { await page.waitForTimeout(250); woken.push(await read()); }
+      console.log("behind asleep, each second:", asleep.join(" ")); console.log("behind after M, each 1/4 s:", woken.join(" "));
+      await page.keyboard.press("KeyM"); for (let k = 0; k < 12 && !(await state(page)).on; k++) await page.waitForTimeout(500);
     }],
     ["glide", async () => {
       // battle royale (EVIO_START_MODE=last_man_standing): off the ship once the match runs, gliding down
