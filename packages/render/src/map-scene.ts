@@ -21,6 +21,8 @@ export interface MapScene {
   stats: StaticModelStats & { textures: number; lights: number; texturesMs: number; modelMs: number };
   /** Shadow context for other models in this map (characters). */
   shading: Shading;
+  /** Frees everything this map put on the graphics card (the advert images, kept for the next map, stay). */
+  dispose(): void;
 }
 
 /** GameConstants.PRE_GAME_BR_FAR_PLANE and PRE_GAME_BR_FOG_DENSITY */
@@ -100,6 +102,27 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions, imag
     lights.push(new THREE.HemisphereLight(new THREE.Color(s.r, s.g, s.b), new THREE.Color(g.r, g.g, g.b), map.hemisphereIntensity! * LEGACY_LIGHT_SCALE));
   }
 
+  const sky = map.gradientSkybox ? gradientSky(map.gradientSkybox) : null;
+  // What the map made, noted now: later parts are taken out of it (battle royale's ship) and billboards
+  // get images that outlive it
+  const meshes = new Set<THREE.Mesh>(), ownTextures = new Set<THREE.Texture>(textures.filter((t) => !!t));
+  for (const root of [object, sky]) root?.traverse((o) => { if ((o as THREE.Mesh).isMesh) meshes.add(o as THREE.Mesh); });
+  for (const m of materials.all) for (const v of Object.values(m)) if ((v as THREE.Texture | null)?.isTexture) ownTextures.add(v as THREE.Texture);
+  if (background) ownTextures.add(background);
+  const dispose = () => {
+    const mats = new Set<THREE.Material>(materials.all);
+    for (const m of meshes) {
+      for (const x of Array.isArray(m.material) ? m.material : [m.material]) mats.add(x);
+      m.geometry.dispose();
+      (m as unknown as { dispose?: () => void }).dispose?.(); // instanced and batched meshes: their own buffers
+    }
+    for (const m of mats) m.dispose();
+    for (const t of ownTextures) t.dispose();
+    // the decoded pictures themselves (shared by a texture's clones, so after all of them)
+    for (const t of ownTextures) for (const i of [t.image].flat()) (i as Partial<ImageBitmap> | null)?.close?.();
+    for (const l of lights) l.dispose(); // with its shadow maps
+  };
+
   const far = map.featuresExt & 8 && map.cameraFarPlane ? map.cameraFarPlane : GAME.DEFAULT_CAMERA_FAR;
   // ev.io's fog: max(exp2 fog, a linear ramp over the last 30% before the far plane).
   const fogFar = uniform(far), fogDensity = uniform(map.fogDensity);
@@ -115,8 +138,8 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions, imag
       fogFar.value = on ? BR_FAR : far; fogDensity.value = on ? BR_FOG_DENSITY : map.fogDensity;
       return { far: fogFar.value, near: fogFar.value / 1e4 };
     },
-    shading,
-    model: object, lights, fogNode, sky: map.gradientSkybox ? gradientSky(map.gradientSkybox) : null, background, far, near: far / 1e4,
+    shading, dispose,
+    model: object, lights, fogNode, sky, background, far, near: far / 1e4,
     stats: { ...stats, textures: textures.filter(Boolean).length, lights: lights.length, texturesMs, modelMs: Math.round(t3 - t2) },
   };
 }

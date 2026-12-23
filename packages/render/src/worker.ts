@@ -24,6 +24,8 @@ import { Bullets } from "./bullets.ts";
 import { Projectiles } from "./projectiles.ts";
 import { PlayerMarks } from "./player-marks.ts";
 import { ZoneWall } from "./zone-wall.ts";
+import { uniform } from "three/tsl";
+import { AutoResolution, fixedResolution, GpuTimer, tooSoon } from "./resolution.ts";
 import { StallLog, type Stall } from "./stall-log.ts";
 import { Minimap, type MapMark } from "./minimap.ts";
 import { DustWind, Fairies } from "./fairies.ts";
@@ -43,7 +45,7 @@ import { crosshairState, sameCrosshair, type CrosshairMessage } from "../../clie
 import { placeNumber, type DamageNumber, type ScreenNumber } from "../../world/src/damage-numbers.ts";
 
 export interface InitMessage {
-  type: "init"; /** keep a log of late frames and their causes (stall-log.ts) */ diagnose?: boolean; canvas: OffscreenCanvas; width: number; height: number; dpr: number;
+  type: "init"; /** ev.io's "Enable Anti-aliasing" (on if not given) */ antialias?: boolean; /** keep a log of late frames and their causes (stall-log.ts) */ diagnose?: boolean; canvas: OffscreenCanvas; width: number; height: number; dpr: number;
   assetBase: string; world: MessagePort; forceWebGL: boolean; shadows: boolean;
   /** Measure GPU time per frame (WebGPU timestamp queries; perf runs). */
   gpuTiming?: boolean;
@@ -70,7 +72,7 @@ export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolea
   /** look checks (refused online): every player holds this weapon id; null: their own */
   heldWeapon?: number | null }
 /** The player's ev.io view settings (first person): field of view, zoomed fields of view, gun options. */
-export interface ViewMessage { type: "view"; settings: FovSettings & { disableFairy?: boolean; lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean; disableBulletTracers: boolean; disableBulletImpactSmoke: boolean; disableBulletSparks: boolean } }
+export interface ViewMessage { type: "view"; settings: FovSettings & { disableFairy?: boolean; lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean; disableBulletTracers: boolean; disableBulletImpactSmoke: boolean; disableBulletSparks: boolean; resolution?: number; autoResolution?: boolean; disableShadows?: boolean; frameCap?: number } }
 /** Drawing on or off: off while our canvas is hidden (mode "off"), so a hidden client costs no frames. */
 export interface DrawMessage { type: "draw"; on: boolean }
 /** ev.io's full map key (X) held or let go */
@@ -80,7 +82,8 @@ export interface FullMapMessage { type: "fullMap"; down: boolean }
 export interface TraceMessage { type: "trace"; frames: number }
 export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage | TraceMessage | FullMapMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
-export interface RenderStats { type: "stats"; stalls?: Stall[]; backend: string; fps: number; frameMs: number; gapMax?: number; workMax?: number; slowFrames?: number; fetchedFiles?: number; /** server states waiting to be drawn */ behind?: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number }; projectiles?: number; projectilesMax?: number;
+export interface RenderStats { type: "stats"; /** pixel ratio, width, height drawn */ resolution?: number[]; gpuFrameMs?: number; stalls?: Stall[];
+  /** what three holds on the graphics card (diagnose) */ memory?: { textures: number; geometries: number; targets: number; mb: number; skins: number; weapons: number }; backend: string; fps: number; frameMs: number; gapMax?: number; workMax?: number; slowFrames?: number; fetchedFiles?: number; /** server states waiting to be drawn */ behind?: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number }; projectiles?: number; projectilesMax?: number;
   /** the weapon models players hold now ("path#colour shader": how many), and the one in first person (M4 4.4 look checks) */
   held?: Record<string, number>; gun?: string }
 
@@ -99,7 +102,9 @@ let assetBase = "";
 let status = "waiting for the world";
 let mapName = "";
 let mapStats: unknown;
-let shading: Shading | undefined;
+/** characters' shadow strength: the current map's (their models are kept from map to map) */
+const characterShadow = uniform(0);
+const characterShading: Shading = { main: null, inverseStrength: 0, facingCut: false, live: characterShadow };
 let shadows = true;
 let mapOverride = "";
 
@@ -512,11 +517,12 @@ async function loadMap(url: string, name: string) {
   const t2 = performance.now();
   const maxTex = (renderer.backend as any).device?.limits?.maxTextureDimension2D ?? 4096;
   const built = await buildMapScene(map, { shadows, maxShadowMapSize: maxTex }, await images);
-  shading = built.shading;
+  characterShadow.value = built.shading.inverseStrength;
   billboards.fill(built.model).catch(() => {});
   const t3 = performance.now();
   // the previous map, if any (map change in a running game)
   for (const o of mapObjects) o.removeFromParent();
+  const last = mapScene;
   mapObjects = [built.model, ...built.lights];
   mapLights = built.lights.map((l) => ({ light: l, base: l.intensity, directional: (l as THREE.DirectionalLight).isDirectionalLight === true })); lightning = 0;
   sky = null;
@@ -538,6 +544,9 @@ async function loadMap(url: string, name: string) {
   minimap.builtFor = "";
   padPlaces = (map.teleporters ?? []).map((t) => new THREE.Vector3(-t.position.x, t.position.y, t.position.z));
   pickups?.setMap((map.weaponSpawnsEx?.map((w) => w.position) ?? map.weaponSpawns ?? []).map((p) => new THREE.Vector3(-p.x, p.y, p.z)));
+  last?.dispose(); // (after the new one is in the scene, with no frame between)
+  dropUnusedSkins();
+  warmed = new WeakSet();
   await warmCharacters();
   status = "map ready";
   mark("mapReady");
@@ -550,7 +559,7 @@ async function loadMap(url: string, name: string) {
 // into loading: before the map is called ready, the characters the game needs (the roster's skins
 // and the default) are drawn with it for a few frames, behind the camera, where they are clipped
 // away, and so are the empty effect batches. Later clones reuse those pipelines.
-const warmed = new WeakSet<CharacterTemplate>();
+let warmed = new WeakSet<CharacterTemplate>(); // for this map: another map's lights need new pipelines
 let warmGroup: THREE.Group | null = null, warmDrawn: (() => void) | null = null, warmFrames = 0;
 // frames the warm-up is drawn for: the map's first frame draws its shadow map, and the frame after
 // it rebuilds the shadow receivers' pipelines once more
@@ -635,7 +644,7 @@ function template(skinKey: string): Promise<CharacterTemplate | null> {
         const t1 = performance.now();
         const skin = readSkinnedModel(s), anim = readAnimationFile(a);
         const t2 = performance.now();
-        const built = await buildCharacterTemplate(skin, anim, shading, shader);
+        const built = await buildCharacterTemplate(skin, anim, characterShading, shader);
         (timeline.templates as unknown as number[][] ?? ((timeline as any).templates = [])).push([Math.round(t1 - t0), Math.round(t2 - t1), Math.round(performance.now() - t2)]);
         return built;
       }))
@@ -648,6 +657,20 @@ function template(skinKey: string): Promise<CharacterTemplate | null> {
     templates.set(skinKey, t);
   }
   return t;
+}
+/** At a map change: skins nobody in the match wears any more are freed (a public server sees many). */
+function dropUnusedSkins() {
+  const used = new Set<string>([DEFAULT_SKIN, ZOMBIE_SKIN, ...characterSkin.values(), ...pending.values()]);
+  for (const r of roster) for (const z of [false, true]) used.add(withShader(skinOf(r.id, z), shaderOf(r.id, "skin")));
+  for (const [key, t] of templates) if (!used.has(key)) {
+    templates.delete(key);
+    void t.then((c) => {
+      if (!c || [...characters.values()].some((x) => templateOf.get(x) === c)) return;
+      const mats = new Set<THREE.Material>();
+      c.object.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { m.geometry.dispose(); for (const x of [m.material].flat()) mats.add(x); } });
+      for (const m of mats) { for (const v of Object.values(m)) if ((v as THREE.Texture | null)?.isTexture) (v as THREE.Texture).dispose(); m.dispose(); }
+    });
+  }
 }
 // ev.io: zombies wear the zombie skin; everyone else the skin from their user info, default_2 if none.
 let profiles: Record<string, Record<string, string>> = {};
@@ -984,7 +1007,12 @@ function drawBullets(b: Bullets, now: number, timeScale: number, takingOver: boo
 
 let gpuTiming = false, gpuMs: number | undefined, gpuSum = 0, gpuN = 0, resolving = false;
 // the draw loop: started by init, paused by a draw message
+const memoryNow = () => { const m = renderer.info.memory as any; return { textures: m.textures, geometries: m.geometries, targets: m.renderTargets, mb: Math.round(m.total / 1048576), skins: templates.size, weapons: weaponTemplates.size }; };
 let stalls: StallLog | null = null, lastWork = 0;
+const autoResolution = new AutoResolution();
+let gpuTimer: GpuTimer | null = null, gpuFrameMs: number | null = null;
+/** pixels per CSS pixel, by ev.io's settings (not told yet, as in the viewer: the display's own) */
+const pixelRatio = () => (viewSettings.resolution === undefined ? displayRatio : viewSettings.autoResolution ? autoResolution.ratio : fixedResolution(viewSettings.resolution));
 let drawOn = true, looping = false, loopOn = false;
 // drawn while shown, and while a map's warm-up waits for its frames (hidden or not)
 function loop() {
@@ -992,6 +1020,7 @@ function loop() {
   if (on !== loopOn) { loopOn = on; frameStartAt = 0; renderer.setAnimationLoop(on ? render : null); }
 }
 function render() {
+  if (viewSettings.frameCap && frameStartAt && tooSoon(performance.now() - frameStartAt, viewSettings.frameCap)) return;
   renderer.info.reset(); // counts the frame's passes together (world, then the gun)
   const now = performance.now(), dt = Math.min((now - last) / 1000, 0.1);
   last = now;
@@ -1295,7 +1324,7 @@ function render() {
   viewFrustum.setFromProjectionMatrix(viewMatrix, renderer.coordinateSystem);
   renderMsSum += r1 - r0; frameMsSum += r1 - now;
   if (frameStartAt) gapMax = Math.max(gapMax, now - frameStartAt);
-  stalls?.frame(now, frameStartAt ? now - frameStartAt : 0, lastWork); lastWork = r1 - now; stalls?.submitted();
+  stalls?.frame(now, frameStartAt ? now - frameStartAt : 0, lastWork); lastWork = r1 - now; stalls?.submitted(); gpuTimer?.submitted();
   frameStartAt = now; workMax = Math.max(workMax, r1 - now); if (r1 - now > 25) slowFrames++;
   frames++; gpuFrames++;
   if (gpuTiming && !resolving && gpuFrames >= 10) {
@@ -1304,6 +1333,8 @@ function render() {
     renderer.resolveTimestampsAsync(THREE.TimestampQuery.RENDER).then((ms) => { if (typeof ms === "number" && ms > 0) { gpuSum += ms; gpuN++; } }).finally(() => { resolving = false; });
   }
   if (now - statsAt >= 1000) {
+    gpuFrameMs = gpuTimer?.take() ?? null;
+    if (viewSettings.autoResolution && drawOn && status === "map ready" && autoResolution.second((frames * 1000) / (now - statsAt), gpuFrameMs)) resize(cssW, cssH, displayRatio);
     const info = renderer.info.render;
     const s: RenderStats = {
       type: "stats", backend, fps: Math.round((frames * 1000) / (now - statsAt)), frameMs: +(frameMsSum / frames).toFixed(2),
@@ -1315,7 +1346,7 @@ function render() {
       tags: tags ? { shown: tags.shown, draws: tags.draws } : undefined,
       flashes: flashes ? { shown: flashes.shown, draws: flashes.draws, fired: flashes.fired } : undefined,
       ragdolls: [...deaths.values()].filter((d) => d.ragdoll).length, dead: deaths.size, collisionTris: collision?.triangleCount, billboards: { slots: billboards.slots, shown: billboards.shown }, projectiles: projectiles?.count, projectilesMax, timeline, rawCache: raw?.stats,
-      held: heldSummary(), gun: viewWeaponPath || undefined, stalls: stalls?.list,
+      held: heldSummary(), gun: viewWeaponPath || undefined, stalls: stalls?.list, memory: stalls ? memoryNow() : undefined, resolution: [pixelRatio(), renderer.domElement.width, renderer.domElement.height], gpuFrameMs: gpuFrameMs === null ? undefined : +gpuFrameMs.toFixed(1),
     };
     post(s);
     frames = 0; frameMsSum = 0; renderMsSum = 0; updateMsSum = 0; CharacterInstance.mixerMs = 0; statsAt = now;
@@ -1350,10 +1381,11 @@ async function init(m: InitMessage) {
     else if (w.type === "profiles") for (const p of Object.values(w.profiles)) if (p.skinUrl) prefetch(pathOf(p.skinUrl));
   };
   prefetch(DEFAULT_SKIN); prefetch(DEFAULT_ANIM);
-  renderer = new THREE.WebGPURenderer({ canvas: m.canvas as unknown as HTMLCanvasElement, antialias: true, forceWebGL: m.forceWebGL, trackTimestamp: !!m.gpuTiming });
+  renderer = new THREE.WebGPURenderer({ canvas: m.canvas as unknown as HTMLCanvasElement, antialias: m.antialias !== false, forceWebGL: m.forceWebGL, trackTimestamp: !!m.gpuTiming });
   gpuTiming = !!m.gpuTiming;
   await renderer.init();
   mark("renderer");
+  gpuTimer = new GpuTimer((renderer.backend as any).device);
   if (m.diagnose) stalls = new StallLog((renderer.backend as any).device);
   backend = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? "WebGPU" : "WebGL 2";
   shadows = m.shadows;
@@ -1388,12 +1420,22 @@ async function init(m: InitMessage) {
   mark("loop");
 }
 
+let displayRatio = 1;
 function resize(w: number, h: number, dpr: number) {
-  cssW = w; cssH = h;
-  renderer.setPixelRatio(dpr);
+  cssW = w; cssH = h; displayRatio = dpr;
+  renderer.setPixelRatio(pixelRatio());
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+}
+
+/** The map's shadows on or off (a map built with them off gets them with the next map, as in ev.io). */
+function setShadows(on: boolean) {
+  for (const o of mapObjects) if ((o as THREE.DirectionalLight).isDirectionalLight && o.userData.castsShadow !== false) {
+    const l = o as THREE.DirectionalLight;
+    l.userData.castsShadow ??= l.castShadow;
+    if (l.userData.castsShadow) { l.castShadow = on; l.shadow.needsUpdate = true; }
+  }
 }
 
 self.onmessage = (e: MessageEvent<RenderIn>) => {
@@ -1403,11 +1445,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
   else if (m.type === "fullMap") fullMapDown = m.down;
   else if (m.type === "draw") { drawOn = m.on; loop(); }
   else if (m.type === "perf") {
-    if (m.shadows !== undefined) for (const o of mapObjects) if ((o as THREE.DirectionalLight).isDirectionalLight && (o as any).userData.castsShadow !== false) {
-      const l = o as THREE.DirectionalLight;
-      l.userData.castsShadow ??= l.castShadow;
-      if (l.userData.castsShadow) { l.castShadow = m.shadows; l.shadow.needsUpdate = true; }
-    }
+    if (m.shadows !== undefined) setShadows(m.shadows);
     if (m.pickups !== undefined && pickups) pickups.group.visible = m.pickups;
     if (m.gun !== undefined) gunOn = m.gun;
     if (m.effects !== undefined) effectsOn = m.effects;
@@ -1426,7 +1464,13 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
     }
     post({ type: "probe", brScene: { ship: !!ship?.parent, doors: shipDoors.filter((d) => d.parent).length, far: camera.far }, flags: cur ? flagsByTick.get(cur[0]) ?? null : null, players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), camBranch, spec: { on: specOn, follow: specFollow, free: specFree, looks: specLooks, yaw: +specYaw.toFixed(2), pitch: +specPitch.toFixed(2), held: [...specHeld] }, victors: cur ? roster.map((r) => { const o = HEADER + r.slot * PLAYER_STRIDE; return [r.slot, cur![o + P.SCORE], cur![o + P.JOIN_STATE], cur![o + P.HEALTH], cur![o + P.DEAD_COUNTER]]; }) : null, gameOverTicks, deathTarget: deathTarget.toArray(), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] }, camera: { position: camera.position.toArray().map((v) => +v.toFixed(3)), rotation: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)], fov: +camera.fov.toFixed(2), mode, live: !!livePose, zooming: livePose?.cur.zooming, weapon: livePose?.cur.equippedWeaponId, fp: livePose ? weapons[livePose.cur.equippedWeaponId]?.fp : undefined, zooms: viewSettings.zooms } } as any);
   }
-  else if (m.type === "view") { viewSettings = m.settings; viewWeaponPath = ""; }
+  else if (m.type === "view") {
+    const ratio = pixelRatio(), off = !!viewSettings.disableShadows;
+    viewSettings = m.settings; viewWeaponPath = "";
+    if (!renderer) return;
+    if (pixelRatio() !== ratio) resize(cssW, cssH, displayRatio);
+    if (!!viewSettings.disableShadows !== off) { shadows = !viewSettings.disableShadows; setShadows(shadows); }
+  }
   else if (m.type === "camera") {
     if (m.mode) { mode = m.mode; orbitYaw = 0; orbitPitch = mode === "free" ? -0.3 : 0; zoom = 1; }
     if (m.next) { followIndex += m.next; followLocal = false; }

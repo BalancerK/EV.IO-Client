@@ -1,0 +1,63 @@
+// The drawing's resolution (pixels per CSS pixel), from ev.io's settings. "Auto Resolution" off: the
+// slider's value, as ev.io. On: ev.io keeps 1 (never the display's own ratio) while it draws over 55
+// fps, else fps / 80, down to a half. Ours lowers it only while the graphics card is what is slow:
+// fewer pixels do not help a busy processor.
+export interface ResolutionSettings { resolution: number; autoResolution: boolean }
+
+const LOW_FPS = 55, MIN = 0.5, MAX = 1;
+/** graphics time (ms): over SLOW it holds 60 fps back; a raise must stay under ROOM */
+const SLOW = 11, ROOM = 9, AIM = 10;
+/** seconds in a row before lowering, before raising (doubled each time a raise did not last) */
+const LOWER_AFTER = 3, RAISE_AFTER = 10, RAISE_MOST = 160;
+
+export class AutoResolution {
+  ratio = MAX;
+  private slow = 0;
+  private fine = 0;
+  private wait = RAISE_AFTER;
+  private sinceRaise = Infinity;
+
+  /** Once a second while drawing. gpuMs: the card's time for a frame, null if not known. True: the ratio changed. */
+  second(fps: number, gpuMs: number | null): boolean {
+    this.sinceRaise++;
+    const slow = fps < LOW_FPS && (gpuMs === null || gpuMs > SLOW);
+    this.slow = slow ? this.slow + 1 : 0;
+    if (this.slow >= LOWER_AFTER && this.ratio > MIN) {
+      // a frame's graphics time goes at most with its pixels: the ratio squared
+      const by = gpuMs === null ? 0.85 : Math.min(0.9, Math.max(0.7, Math.sqrt(AIM / gpuMs)));
+      if (this.sinceRaise < 30) this.wait = Math.min(RAISE_MOST, this.wait * 2);
+      this.set(this.ratio * by);
+      return true;
+    }
+    const next = Math.min(MAX, this.ratio + 0.1);
+    const fine = this.ratio < MAX && fps >= LOW_FPS && (gpuMs === null || gpuMs * (next / this.ratio) ** 2 < ROOM);
+    this.fine = fine ? this.fine + 1 : 0;
+    if (this.fine >= this.wait) { this.set(next); this.sinceRaise = 0; return true; }
+    return false;
+  }
+  private set(r: number) { this.ratio = Math.round(Math.min(MAX, Math.max(MIN, r)) * 100) / 100; this.slow = 0; this.fine = 0; }
+}
+
+/** The slider's value (1 to 100 %), as ev.io uses it. */
+export const fixedResolution = (r: number) => Math.min(1, Math.max(0.01, r));
+
+/** ev.io's frame cap: it skips a frame that comes sooner than half the cap's period after the last. */
+export const tooSoon = (sinceLast: number, frameCap: number) => sinceLast < 1000 / (2 * frameCap);
+
+/** The graphics card's time for a frame: how long after the hand-over it reports the work done (one frame in eight). */
+export class GpuTimer {
+  private sum = 0;
+  private n = 0;
+  private frame = 0;
+  private busy = false;
+  private readonly queue: { onSubmittedWorkDone(): Promise<unknown> } | undefined;
+  constructor(device: any) { this.queue = device?.queue; }
+  submitted() {
+    if (!this.queue || this.busy || ++this.frame % 8) return;
+    this.busy = true;
+    const t = performance.now();
+    this.queue.onSubmittedWorkDone().then(() => { this.sum += performance.now() - t; this.n++; }, () => {}).finally(() => { this.busy = false; });
+  }
+  /** The mean since the last call; null: nothing measured. */
+  take(): number | null { const v = this.n ? this.sum / this.n : null; this.sum = 0; this.n = 0; return v; }
+}

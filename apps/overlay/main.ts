@@ -348,7 +348,11 @@ async function start() {
   const crosshairView = new CrosshairView("/dist/1-7-1/public/img/sniper-zoom.png", "2147483646");
   const size = () => ({ width: Math.max(1, canvas.clientWidth), height: Math.max(1, canvas.clientHeight), dpr: Math.min(devicePixelRatio, 2) });
   const offscreen = canvas.transferControlToOffscreen();
-  send({ type: "init", canvas: offscreen, ...size(), assetBase: location.origin, world: channel.port1, forceWebGL: false, shadows: true, diagnose: config.diagnose, rawCache: rawCacheOn(), ...(numbersChannel ? { hud: numbersChannel.port1 } : {}) }, [offscreen, channel.port1, ...(numbersChannel ? [numbersChannel.port1] : [])]);
+  let startStored: string | null = null;
+  try { startStored = localStorage.getItem("ev_settings_k"); } catch { /* storage blocked: defaults */ }
+  const startSettings = readViewSettings(startStored);
+  send({ type: "init", canvas: offscreen, ...size(), assetBase: location.origin, world: channel.port1, forceWebGL: false, shadows: !startSettings.disableShadows, antialias: startSettings.enableAA, diagnose: config.diagnose, rawCache: rawCacheOn(), ...(numbersChannel ? { hud: numbersChannel.port1 } : {}) }, [offscreen, channel.port1, ...(numbersChannel ? [numbersChannel.port1] : [])]);
+  send({ type: "view", settings: startSettings });
   new ResizeObserver(() => send({ type: "resize", ...size() })).observe(canvas);
   render.onmessage = (ev) => {
     if (ev.data.type === "stats") renderStats = ev.data;

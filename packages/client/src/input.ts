@@ -60,10 +60,12 @@ export function readInputConfig(stored: string | null): InputConfig {
  */
 export interface ViewSettings { fov: number; horizontalFOV: boolean; zooms: Record<string, number>; lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean; disableBulletTracers: boolean; disableBulletImpactSmoke: boolean; disableBulletSparks: boolean;
   /** "disable fairy" (also stops the rain), one-click teleport */
-  disableFairy: boolean; oneClickTP: boolean }
+  disableFairy: boolean; oneClickTP: boolean;
+  /** the drawing's resolution (0.01-1) and ev.io's automatic one; anti-aliasing (read at the page's start, as ev.io); shadows; the frame cap */
+  resolution: number; autoResolution: boolean; enableAA: boolean; disableShadows: boolean; frameCap: number }
 const DEFAULT_ZOOMS = { zoomDEagle: 30, zoomSMG: 30, zoomAr: 30, zoomHandgun: 30, zoomLaser: 30, zoomShotgun: 30, zoomSniper: 40, zoomBR: 30 };
 export function readViewSettings(stored: string | null): ViewSettings {
-  const v: ViewSettings = { fov: 90, horizontalFOV: false, zooms: { ...DEFAULT_ZOOMS }, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false, disableBulletTracers: false, disableBulletImpactSmoke: false, disableBulletSparks: false, disableFairy: false, oneClickTP: false };
+  const v: ViewSettings = { fov: 90, horizontalFOV: false, zooms: { ...DEFAULT_ZOOMS }, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false, disableBulletTracers: false, disableBulletImpactSmoke: false, disableBulletSparks: false, disableFairy: false, oneClickTP: false, resolution: 0.8, autoResolution: true, enableAA: true, disableShadows: false, frameCap: 144 };
   if (!stored) return v;
   try {
     const s = JSON.parse(stored) ?? {};
@@ -79,6 +81,11 @@ export function readViewSettings(stored: string | null): ViewSettings {
     v.disableBulletSparks = !!s.disableBulletSparks;
     v.disableFairy = !!s.disableFairy;
     v.oneClickTP = !!s.oneClickTP;
+    if (Number.isFinite(s.resolution) && s.resolution > 0) v.resolution = s.resolution;
+    if (s.autoResolution !== undefined) v.autoResolution = !!s.autoResolution;
+    if (s.enableAA !== undefined) v.enableAA = !!s.enableAA;
+    v.disableShadows = !!s.disableShadows;
+    if (Number.isFinite(s.frameCap) && s.frameCap > 0) v.frameCap = s.frameCap;
     for (const [k, n] of Object.entries(s)) if (/^zoom[A-Z]/.test(k) && Number.isFinite(n)) v.zooms[k] = n as number;
   } catch { /* corrupted: defaults */ }
   return v;

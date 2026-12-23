@@ -31,6 +31,8 @@ export interface Shading {
   inverseStrength: number;
   /** ev.io's facing cut (map materials). */
   facingCut: boolean;
+  /** Models that outlive a map (characters): 1 - shadow strength as a uniform, set for each map. */
+  live?: any;
 }
 
 function colour(c: { r: number; g: number; b: number } | undefined): THREE.Color {
@@ -90,7 +92,8 @@ export function buildMaterial(m: Material, textures: Tex[], lightmap: Tex, shadi
     mat.lightMap = lightmap;
     mat.lightMapIntensity = LEGACY_LIGHT_SCALE;
   }
-  if (shading?.main) {
+  if (shading?.live) { if (receive) mat.receivedShadowNode = Fn(([s]: [any]) => max(shading.live, s)) as any; }
+  else if (shading?.main) {
     const inv = float(shading.inverseStrength), main = shading.main;
     if (receive) {
       mat.receivedShadowNode = Fn(([s]: [any]) => {

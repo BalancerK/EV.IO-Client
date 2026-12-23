@@ -23,6 +23,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { chromium } from "playwright";
 import { makeHarnessExtension, root } from "./harness.ts";
+import { startHealthLog } from "./health-log.ts";
 import { Comparer, pullRecorder, RECORDER_PATCH, recorderScript } from "./recorder.ts";
 import schema171 from "../packages/protocol/schema/1-7-1.json" with { type: "json" };
 import { StateDecoder, type Schema } from "../packages/protocol/src/decode.ts";
@@ -82,7 +83,7 @@ const sample = async () => {
   if (!p) return;
   const s = await p.evaluate(() => {
     const w = globalThis as any, c = w.__evioClient, g = w.__pageGap; if (!c || !g) return null;
-    const st = c.stats, out = { page: { ...g, max: Math.round(g.max) }, render: st.render && { fps: st.render.fps, gapMax: st.render.gapMax, workMax: st.render.workMax, slow: st.render.slowFrames, fetched: st.render.fetchedFiles, players: st.render.players }, live: st.live && { arrivalGapMax: st.live.arrivalGapMax, gaps100: st.live.arrivalGaps100 }, takeover: c.takeoverState?.on ? st.takeover : null };
+    const st = c.stats, out = { page: { ...g, max: Math.round(g.max) }, render: st.render && { fps: st.render.fps, gapMax: st.render.gapMax, workMax: st.render.workMax, slow: st.render.slowFrames, fetched: st.render.fetchedFiles, memory: st.render.memory, resolution: st.render.resolution, gpuFrameMs: st.render.gpuFrameMs, players: st.render.players }, live: st.live && { arrivalGapMax: st.live.arrivalGapMax, gaps100: st.live.arrivalGaps100 }, takeover: c.takeoverState?.on ? st.takeover : null };
     w.__pageGap = { max: 0, over50: 0, frames: 0 };
     return { ...out, stalls: st.render?.stalls ?? [], log: (w.__pageLog ?? []).splice(0) };
   }).catch(() => null);
@@ -124,6 +125,10 @@ const save = (packets: boolean) => {
   fs.writeFileSync(path.join(outDir, "stalls.json"), JSON.stringify({ frames: [...stalls.values()], page: pageLog }, null, 0));
   fs.writeFileSync(path.join(outDir, "timeline.json"), JSON.stringify(timeline));
 };
+// memory, processor and graphics card each second, kept through a crash of the PC
+fs.mkdirSync(outDir, { recursive: true });
+const stopHealth = startHealthLog(path.join(outDir, "health.jsonl"), () => { const r = timeline.at(-1) as any; return r && { t: r.t, playing: r.playing, fps: r.render?.fps }; });
+process.on("exit", stopHealth);
 let closed = false, pulls = 0;
 ctx.on("close", () => { closed = true; });
 const timer = setInterval(() => { pull().then(() => save(++pulls % 6 === 0)).catch(() => {}); }, 10000);
@@ -136,7 +141,7 @@ while (!closed && ctx.pages().length && Date.now() < until) {
 }
 await pull().catch(() => {});
 if (until !== Infinity) console.log("smoke:", JSON.stringify(await ctx.pages()[0]?.evaluate(() => ({ client: !!(globalThis as any).__evioClient, recorder: !!(globalThis as any).__evioRec, compat: (globalThis as any).__EVIO_EXT_COMPAT__?.state, build: (globalThis as any).__evioClient?.record?.build, socket: (globalThis as any).__evioClient?.socket, cameraRefused: (() => { try { (globalThis as any).__evioClient.camera({ mode: "free" }); return false; } catch { return true; } })() })).catch((e) => String(e))));
-clearInterval(timer); clearInterval(sampler);
+clearInterval(timer); clearInterval(sampler); stopHealth();
 await ctx.close().catch(() => {});
 
 save(true);

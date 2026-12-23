@@ -19,6 +19,8 @@
 //
 // Uses the built client in dist/viewer (`npm run viewer:build`). Everything the page loads from us
 // comes through https://ev.io/__evio_client/, answered inside the browser (no local network).
+import { execFile } from "node:child_process";
+import { readInputConfig, readViewSettings } from "../packages/client/src/input.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { pullRecorder, RECORDER_PATCH, recorderScript } from "./recorder.ts";
@@ -33,6 +35,11 @@ const built = (f: string) => fs.readFileSync(path.join(dist, f), "utf8");
 const outDir = path.join(root, "work/shots", process.env.EVIO_RUN ?? "") /* EVIO_RUN=name: its own pictures and extension copy, so runs can go side by side */;
 fs.mkdirSync(outDir, { recursive: true });
 const codeBase = "https://ev.io/__evio_client/";
+/** ev.io takes stored settings as they are: the ones not given need its defaults, or its page breaks. */
+function fullSettings(given: Record<string, unknown>) {
+  const v = readViewSettings(null), { zooms, ...view } = v;
+  return { masterVolume: 0.5, ambientVolume: 0.5, uiScale: 1, primaryWeaponId: 4, ...view, ...zooms, inputs: readInputConfig(null), ...given };
+}
 const initScript = `if (window.top === window) {\nglobalThis.__EVIO_CLIENT__ = ${JSON.stringify({ codeBase, physicsBase: codeBase + "sim/", mode: "off", harness: true, diagnose: true })};\n${built("overlay.js")}\n}`;
 
 // bots never fire, unless a run lets them (EVIO_BOT_DAMAGE > 0, for deaths: step 3.7b)
@@ -81,7 +88,7 @@ try {
   if (recorder) await ctx.addInitScript({ content: recorderScript(recorder === "heavy") });
   if (jitter) await ctx.addInitScript({ content: `globalThis.__evioJitter = ${JSON.stringify(jitter)};` });
   // EVIO_SETTINGS: ev.io's stored settings (localStorage "ev_settings_k", ev.io's format) before ev.io loads
-  if (process.env.EVIO_SETTINGS) await ctx.addInitScript({ content: `if (location.hostname === "ev.io" && window.top === window && !sessionStorage.getItem("evioSettingsSet")) { localStorage.setItem("ev_settings_k", ${JSON.stringify(process.env.EVIO_SETTINGS)}); sessionStorage.setItem("evioSettingsSet", "1"); }` });
+  if (process.env.EVIO_SETTINGS) await ctx.addInitScript({ content: `if (location.hostname === "ev.io" && window.top === window && !sessionStorage.getItem("evioSettingsSet")) { localStorage.setItem("ev_settings_k", ${JSON.stringify(JSON.stringify(fullSettings(JSON.parse(process.env.EVIO_SETTINGS))))}); sessionStorage.setItem("evioSettingsSet", "1"); }` });
   // EVIO_OFFICIAL=1: a private room on ev.io's official servers, made through ev.io's own menu as a guest
   // (only the harness is in it; EVIO_START_MODE picks ev.io's mode id). There is no sim: its settings are skipped
   const official = process.env.EVIO_OFFICIAL === "1";
@@ -623,6 +630,20 @@ try {
       await page.waitForTimeout(1500); await scene("all down"); await shot("ship-gone");
       await hook(`({ brAgain }) => { brAgain(); }`); await page.waitForTimeout(1500); await scene("next countdown");
     }],
+    // several maps one after another (EVIO_MAPS): what stays on the graphics card
+    ["maps", async () => {
+      const mem = async (at: string) => { const r = await page.evaluate(() => { const s = (globalThis as any).__evioClient.stats.render; return { map: s?.map, status: s?.status, ...s?.memory }; });
+        const card = await new Promise<string>((ok) => execFile("nvidia-smi", ["--query-gpu=memory.used", "--format=csv,noheader,nounits"], (e, out) => ok(e ? "-" : out.trim())));
+        console.log(`maps ${at}: ${JSON.stringify(r)} card ${card} MB on ${(await state(page)).on}`); return r; };
+      await page.waitForTimeout(2000); await mem("start");
+      for (const [i, name] of (process.env.EVIO_MAPS ?? "Bishop,Vestige,Enclave,Bishop,Vestige,Enclave").split(",").entries()) {
+        const before = (await page.evaluate(() => (globalThis as any).__evioClient.stats.render?.map)) as string;
+        await hook(`({ switchMap, sessions }) => { switchMap(sessions, ${JSON.stringify(name)}).catch((e) => console.log("switch failed " + e)); }`);
+        for (let k = 0; k < 40 && (await page.evaluate((b) => { const r = (globalThis as any).__evioClient.stats.render; return r?.map === b || r?.status !== "map ready"; }, before)); k++) await page.waitForTimeout(250);
+        for (let k = 0; k < 12 && !(await state(page)).on; k++) { await page.mouse.click(640, 360); await page.waitForTimeout(500); }
+        await page.waitForTimeout(2500); await mem(`${i + 1} ${name}`); await shot(`maps-${i + 1}-${name}`);
+      }
+    }],
     // dead: ev.io's CLICK TO PLAY menu, a click, alive again: our picture stays up all through (EVIO_MENU_F8=1: F8 in the menu gives ev.io back)
     ["respawn", async () => {
       await running();
@@ -769,6 +790,7 @@ try {
     throw "done";
   }
   const st = (await state(page)).stats;
+  console.log("graphics:", JSON.stringify(await page.evaluate(() => { const r = (globalThis as any).__evioClient.stats.render; return { fps: r?.fps, resolution: r?.resolution, gpuFrameMs: r?.gpuFrameMs, draws: r?.drawCalls, mb: r?.memory?.mb }; })));
   console.log("late frames:", JSON.stringify(await page.evaluate(() => (globalThis as any).__evioClient.stats.render?.stalls ?? null)));
   console.log(`total: ${st.corrections} corrections in ${st.checked} checked ticks (${(100 * st.corrections / Math.max(1, st.checked)).toFixed(2)} %), ${st.noMatch} not matched, ${st.predicted} predicted, max error ${st.maxError} m, ${st.packetsSent} packets, ${st.skipped} states skipped, ${st.starved} ticks without a state, ${st.resets} spawns`);
   console.log(`held still (round not running): ${st.held ?? 0} ticks; last: ${st.heldWhy ?? ""}`);
