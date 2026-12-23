@@ -119,11 +119,15 @@ export class Predictor {
   private readonly pressed = new Set<number>();
 
   /**
-   * ev.io's PlayerState.tick refills the sprint's stamina before the movement decides on sprinting; the movement
-   * code as the UI Enhancer's server runs it (and as we load it) does so after. True on ev.io's own servers: a
-   * sprint waiting for its 0.15 starts a tick earlier there.
+   * On ev.io's own servers, whose tick differs from the movement code as the UI Enhancer's server runs it (and as
+   * we load it) in two places:
+   * - stamina is refilled before the movement decides on sprinting, not after: a sprint waiting for its 0.15
+   *   starts a tick earlier;
+   * - the slide's speed boost asks whether the player stood on the ground two ticks before, not one: a slide
+   *   started the moment of landing gets none (six recorded sessions: 292 boosts, all after two ticks on the
+   *   ground or more; 127 slides one tick after landing, none boosted).
    */
-  refillFirst = false;
+  official = false;
   /** the room's time scale (roomParams.timeScale): weapon timings are in ticks at scale 1 */
   timeScale = 1;
 
@@ -276,6 +280,7 @@ export class Predictor {
       : diff.startsWith("position") && diff.length < 90 ? `${diff} (${motion(this.ring[i].after)} vs ${motion(server)})` : diff;
     // ev.io: take the server's player wholesale, then replay the inputs after the echoed tick
     this.ps = this.fromServer(server);
+    this.ps.groundedBefore = this.ring[i - 1]?.after.grounded;
     this.ring[i].after = this.snapshot(this.ps);
     for (let j = i + 1; j < this.ring.length; j++) {
       const e = this.ring[j];
@@ -403,7 +408,7 @@ export class Predictor {
     // (with the round's state: in 4, battle royale's countdown, the ship's doors are solid)
     const sync = { Qa7phk3: all, Qbu40n9: server?.matchState === 4 ? 4 : 1 };
     (this.world as { Qcw4fab(s: unknown[], t: number, id: unknown): void }).Qcw4fab([sync, sync], 0, ps.Q7q6byi);
-    const refill = this.refillFirst && Number.isFinite(ps[N.mana]);
+    const refill = this.official && Number.isFinite(ps[N.mana]);
     if (refill && !ps[N.sprinting]) ps[N.mana] = Math.min(ps[N.mana] + MANA_REG_RATE * this.timeScale, 1);
     const refilled = ps[N.mana];
     this.phys.tickRecoilPitch(ps, gs);
@@ -411,7 +416,12 @@ export class Predictor {
     const wasGrounded = !!ps[N.grounded];
     // planting, defusing or reviving: no steps, jump or teleport
     const input = busy ? { held: new Set([...held].filter((a) => !MOVE_ACTIONS.includes(a))), pressed: new Set([...pressed].filter((a) => a !== JUMP && a !== TELEPORT)) } : { held, pressed };
+    // no boost: its cooldown (from the tick of the last one) made to run for this tick
+    const boost = N.tickOfLastSlideSpeedBoost, last = ps[boost], refuse = this.official && ps.groundedBefore === false;
+    if (refuse) ps[boost] = Infinity;
     this.phys.tickMovement(this.settings, ps, this.phys.makeRawFrames([input]), this.world, gs, this.mode, this.weapons);
+    if (refuse) ps[boost] = last;
+    ps.groundedBefore = wasGrounded; // (ours, not a field of ev.io's)
     if (refill && !ps[N.sprinting]) ps[N.mana] = refilled; // (its own refill, after the movement, taken back)
     if (this.portals.length && !this.mode?.disableMapTeleporters) {
       const m = { position: ps[N.position], velocity: ps[N.velocity], yaw: ps[N.yaw] };

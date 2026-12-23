@@ -174,8 +174,8 @@ test("the sprint's stamina is ours, not the server's old one; the server's diffe
     if (!ps.Q2xg3ev) ps.Qwhpz0q = Math.min(ps.Qwhpz0q + 0.0045, 1);
   } };
   const at = { id: "a", position: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0, grounded: true, health: 1, deadCounter: 0 };
-  const start = (refillFirst: boolean, mana: number) => {
-    const p = new Predictor(phys, world, { dataById: {} }, names.names); p.refillFirst = refillFirst;
+  const start = (official: boolean, mana: number) => {
+    const p = new Predictor(phys, world, { dataById: {} }, names.names); p.official = official;
     p.reset({ ...at, mana }); p.server = { player: { ...at, mana }, ticksLeft: 999, tick: 10, matchState: 0 }; return p;
   };
   const near = (a: unknown, b: number) => assert.ok(Math.abs(Number(a) - b) < 1e-9, `${a} is not ${b}`);
@@ -191,4 +191,30 @@ test("the sprint's stamina is ours, not the server's old one; the server's diffe
   assert.equal(!!evio.get("sprinting"), true); near(evio.get("mana"), 0.148);
   evio.step(1, [frame([])], 11); near(evio.get("mana"), 0.148); // (stopping: no refill in that tick, it was sprinting before)
   evio.step(2, [frame([])], 12); near(evio.get("mana"), 0.1525);
+});
+
+test("the slide's boost on ev.io's own servers: only after two ticks on the ground, also when replayed", () => {
+  // stand-in slide: C held on the ground starts it; the boost (x 1.5, once in 50 ticks) as ev.io's code has it
+  let ground = [true]; // where each tick ends
+  const phys: Physics = { ...fake, tickMovement: (_s, ps, frames, _w, gs) => {
+    const f = (frames as { held: Set<number> }[])[0], was = ps.Q2r3ysn;
+    ps.Q2r3ysn = f.held.has(8) && ps.Q9t2fit;
+    if (ps.Q2r3ysn && !was && ps.Qkm4yk4 + 50 <= (gs as { Qwhlcfo: number }).Qwhlcfo) { ps.Qdsukt4.x += 100; ps.Qkm4yk4 = (gs as { Qwhlcfo: number }).Qwhlcfo; }
+    ps.Q9t2fit = ground.length > 1 ? ground.shift()! : ground[0];
+  } };
+  const at = { id: "a", position: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0, grounded: false, health: 1, tickOfLastSlideSpeedBoost: 0 };
+  const run = (official: boolean, ends: boolean[], slideAt: number) => {
+    ground = ends.slice(); const p = new Predictor(phys, world, { dataById: {} }, names.names); p.official = official; p.reset(at);
+    for (let t = 0; t <= slideAt; t++) p.step(t, [frame(t === slideAt ? [8] : [])], 100 + t);
+    return p;
+  };
+  // in the air, landed at the end of tick 1; slide in tick 2 (one tick on the ground) or 3 (two)
+  assert.equal(run(true, [false, true], 2).get("position").x, 0);
+  assert.equal(run(true, [false, true], 2).get("tickOfLastSlideSpeedBoost"), 0);
+  assert.equal(run(true, [false, true], 3).get("position").x, 100);
+  assert.equal(run(false, [false, true], 2).get("position").x, 100); // the UI Enhancer's server: one is enough
+  // corrected at the landing's tick, the slide replayed: still no boost
+  const p = run(true, [false, true], 2); ground = [true];
+  assert.match(p.reconcile(1, { ...at, position: { x: 5, y: 0, z: 0 }, grounded: true }), /^position/);
+  assert.equal(p.get("position").x, 5);
 });

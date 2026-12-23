@@ -287,12 +287,12 @@ export class Takeover {
     this.stats.maps = (this.stats.maps ?? 0) + 1;
     this.follow(this.queue[0]?.players ?? this.players ?? {});
   }
-  /** connected to ev.io's own server (not the UI Enhancer's): Predictor.refillFirst */
+  /** connected to ev.io's own server (not the UI Enhancer's): Predictor.official */
   official = false;
   private newPredictor() {
     this.predictor = new Predictor(this.phys!, this.world, this.weapons, this.names);
     this.predictor.portals = this.teleporters;
-    this.predictor.refillFirst = this.official;
+    this.predictor.official = this.official;
     this.predictor.bombSites = this.bombSites;
   }
 

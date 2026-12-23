@@ -667,6 +667,18 @@ try {
       const c1 = await counts(); console.log(`slidejump: ${jumps} jumps, ${way.toFixed(0)} m, corrections ${c1.corrections - c0.corrections} of ${c1.checked - c0.checked}`);
       for (const x of (await state(page)).stats.diffs ?? []) console.log("  slidejump correction", x);
     }],
+    // a slide the moment of landing: sprint, jump, C pressed in the air, about every 3.5 s (the boost's cooldown is
+    // 2.5 s), turned round each time to stay where there is room
+    ["slideland", async () => {
+      await running(); const c0 = await counts(); let x = 640;
+      for (let i = 0; i < seconds / 3.5; i++) {
+        await page.keyboard.down("ShiftLeft"); await page.keyboard.down("KeyW"); await page.waitForTimeout(1300);
+        await page.keyboard.press("Space", { delay: 40 }); await page.waitForTimeout(250); await page.keyboard.up("ShiftLeft"); await page.keyboard.down("KeyC"); await page.waitForTimeout(1300);
+        await page.keyboard.up("KeyC"); await page.keyboard.up("KeyW"); x += 2270; await page.mouse.move(x, 360, { steps: 8 }); await page.waitForTimeout(400);
+      }
+      const c1 = await counts(); console.log(`slideland: corrections ${c1.corrections - c0.corrections} of ${c1.checked - c0.checked}`);
+      for (const d of (await state(page)).stats.diffs ?? []) console.log("  slideland correction", d);
+    }],
     // battle royale's countdown (EVIO_START_MODE=last_man_standing): walking into the ship's closed doors, solid only then
     ["shipdoor", async () => {
       const c0 = await counts(), at = async () => page.evaluate(async () => { const c = (globalThis as any).__evioClient, p = (await c.players()).find((q: any) => q.local); return [c.stats.live?.matchState, ...[p.x, p.y, p.z].map((v: number) => +v.toFixed(1))].join(" "); });

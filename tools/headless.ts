@@ -64,6 +64,7 @@ async function makeRoom() {
 
 // ---------------------------------------------------------------- our client's parts
 const takeover = new Takeover(names.names, now);
+takeover.official = true; // (always a room of ev.io's own servers)
 takeover.evioClockRule = env.EVIO_SYNC === "consumed";
 const decoder = new StateDecoder(schema as unknown as Schema);
 const packer = new SnapshotPacker();
