@@ -1313,6 +1313,7 @@ function render() {
   renderer.render(scene, camera);
   if (gunShown) viewModel.render(renderer, camera); else viewModel.hide();
   minimap.render(renderer, cssW, cssH);
+  mapScene?.trimShadow();
   gunShown = false;
   if (forced) for (const [o, visible] of forced) { o.count = 0; o.visible = visible; }
   if (warmGroup && ++warmFrames >= WARM_FRAMES) { warmGroup = null; warmDrawn?.(); warmDrawn = null; }
@@ -1434,7 +1435,7 @@ function setShadows(on: boolean) {
   for (const o of mapObjects) if ((o as THREE.DirectionalLight).isDirectionalLight && o.userData.castsShadow !== false) {
     const l = o as THREE.DirectionalLight;
     l.userData.castsShadow ??= l.castShadow;
-    if (l.userData.castsShadow) { l.castShadow = on; l.shadow.needsUpdate = true; }
+    if (l.userData.castsShadow) { if (on && !l.castShadow) mapScene?.redrawShadow(); l.castShadow = on; }
   }
 }
 

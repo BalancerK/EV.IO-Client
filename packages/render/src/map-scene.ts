@@ -1,7 +1,7 @@
 // An .evmap -> what the scene needs: the model, lights, fog, sky and far plane (ev.io: the map's
 // buildSceneObjects, GradientSkybox and HackFogExpSmooth).
 import * as THREE from "three/webgpu";
-import { cameraProjectionMatrix, clamp, color, densityFogFactor, float, fog, max, mix, modelViewMatrix, normalize, positionLocal, positionView, uniform, vec4 } from "three/tsl";
+import { cameraProjectionMatrix, clamp, color, densityFogFactor, float, fog, max, mix, modelViewMatrix, normalize, positionLocal, positionView, shadow, uniform, vec4 } from "three/tsl";
 import type { MapFile } from "../../assets/src/evformat.ts";
 import { MaterialSet, type Shading } from "./materials.ts";
 import { buildStaticModel, type StaticModelStats } from "./static-model.ts";
@@ -21,6 +21,10 @@ export interface MapScene {
   stats: StaticModelStats & { textures: number; lights: number; texturesMs: number; modelMs: number };
   /** Shadow context for other models in this map (characters). */
   shading: Shading;
+  /** After each frame: once the shadow map is drawn, frees what only drawing it needed (three images of four). */
+  trimShadow(): void;
+  /** Shadows switched on again: three ends a light's shadow object when they go off. */
+  redrawShadow(): void;
   /** Frees everything this map put on the graphics card (the advert images, kept for the next map, stay). */
   dispose(): void;
 }
@@ -53,7 +57,8 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions, imag
 
   const lights: THREE.Light[] = [];
   let shadowCasters = 0, shadowStrength = 1;
-  let main: THREE.DirectionalLight | null = null;
+  let main: THREE.DirectionalLight | null = null, shadowNode: any = null, trimmed = false;
+  const newShadowNode = (l: THREE.DirectionalLight) => { shadowNode = shadow(l as TslAny); (l.shadow as TslAny).shadowNode = shadowNode; l.shadow.needsUpdate = true; trimmed = false; };
   for (const l of map.directionalLights) {
     const d = new THREE.DirectionalLight(new THREE.Color(l.color.r, l.color.g, l.color.b), l.intensity * LEGACY_LIGHT_SCALE);
     if (l.features & 1 && ++shadowCasters === 1) {
@@ -72,6 +77,8 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions, imag
       // speckles lit surfaces; -1e-3 covers it.
       d.shadow.bias = -1e-3; d.shadow.radius = 5;
       d.shadow.autoUpdate = false; d.shadow.needsUpdate = true;
+      // (made here, as three would: its first blur's image is reachable only through it)
+      newShadowNode(d);
       d.shadow.camera.layers.set(LAYER.WORLD); d.shadow.camera.layers.enable(LAYER.SHADOW_MARK); // the map only (see LAYER)
       if (l.features & 2) shadowStrength = l.shadowStrength;
       main = d;
@@ -109,6 +116,16 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions, imag
   for (const root of [object, sky]) root?.traverse((o) => { if ((o as THREE.Mesh).isMesh) meshes.add(o as THREE.Mesh); });
   for (const m of materials.all) for (const v of Object.values(m)) if ((v as THREE.Texture | null)?.isTexture) ownTextures.add(v as THREE.Texture);
   if (background) ownTextures.add(background);
+  // 4096²: a colour image nothing reads, the depth, and two blur passes, 64 MB each; receivers read only
+  // the second pass. three makes the others again if the shadow is ever drawn again.
+  const trimShadow = () => {
+    const s = main?.shadow;
+    if (!s) return;
+    if (s.needsUpdate) { trimmed = false; return; }
+    if (trimmed || !shadowNode?.shadowMap || !shadowNode.vsmShadowMapVertical) return;
+    trimmed = true;
+    shadowNode.shadowMap.dispose(); shadowNode.vsmShadowMapVertical.dispose();
+  };
   const dispose = () => {
     const mats = new Set<THREE.Material>(materials.all);
     for (const m of meshes) {
@@ -138,7 +155,7 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions, imag
       fogFar.value = on ? BR_FAR : far; fogDensity.value = on ? BR_FOG_DENSITY : map.fogDensity;
       return { far: fogFar.value, near: fogFar.value / 1e4 };
     },
-    shading, dispose,
+    shading, dispose, trimShadow, redrawShadow() { if (main && shadowNode) newShadowNode(main); },
     model: object, lights, fogNode, sky, background, far, near: far / 1e4,
     stats: { ...stats, textures: textures.filter(Boolean).length, lights: lights.length, texturesMs, modelMs: Math.round(t3 - t2) },
   };

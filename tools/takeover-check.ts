@@ -630,6 +630,12 @@ try {
       await page.waitForTimeout(1500); await scene("all down"); await shot("ship-gone");
       await hook(`({ brAgain }) => { brAgain(); }`); await page.waitForTimeout(1500); await scene("next countdown");
     }],
+    // shadows switched off and on again: drawn anew after their working images were freed
+    ["shadows", async () => {
+      const mem = () => page.evaluate(() => (globalThis as any).__evioClient.stats.render?.memory);
+      await page.waitForTimeout(1500); console.log("shadows on", JSON.stringify(await mem())); await shot("shadows-1-on");
+      for (const [k, on] of [[2, false], [3, true]] as const) { await page.evaluate((v) => (globalThis as any).__evioClient.perf({ shadows: v }), on); await page.waitForTimeout(2200); console.log("shadows", on ? "on again" : "off", JSON.stringify(await mem())); await shot(`shadows-${k}-${on ? "on" : "off"}`); }
+    }],
     // several maps one after another (EVIO_MAPS): what stays on the graphics card
     ["maps", async () => {
       const mem = async (at: string) => { const r = await page.evaluate(() => { const s = (globalThis as any).__evioClient.stats.render; return { map: s?.map, status: s?.status, ...s?.memory }; });
