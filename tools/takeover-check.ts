@@ -33,7 +33,7 @@ const built = (f: string) => fs.readFileSync(path.join(dist, f), "utf8");
 const outDir = path.join(root, "work/shots", process.env.EVIO_RUN ?? "") /* EVIO_RUN=name: its own pictures and extension copy, so runs can go side by side */;
 fs.mkdirSync(outDir, { recursive: true });
 const codeBase = "https://ev.io/__evio_client/";
-const initScript = `if (window.top === window) {\nglobalThis.__EVIO_CLIENT__ = ${JSON.stringify({ codeBase, physicsBase: codeBase + "sim/", mode: "off", harness: true })};\n${built("overlay.js")}\n}`;
+const initScript = `if (window.top === window) {\nglobalThis.__EVIO_CLIENT__ = ${JSON.stringify({ codeBase, physicsBase: codeBase + "sim/", mode: "off", harness: true, diagnose: true })};\n${built("overlay.js")}\n}`;
 
 // bots never fire, unless a run lets them (EVIO_BOT_DAMAGE > 0, for deaths: step 3.7b)
 // EVIO_DEBUG_SIM: count the bots' fire frames and the hits they land (globalThis.__botDebug in the sim's worker)
@@ -623,6 +623,21 @@ try {
       await page.waitForTimeout(1500); await scene("all down"); await shot("ship-gone");
       await hook(`({ brAgain }) => { brAgain(); }`); await page.waitForTimeout(1500); await scene("next countdown");
     }],
+    // dead: ev.io's CLICK TO PLAY menu, a click, alive again: our picture stays up all through (EVIO_MENU_F8=1: F8 in the menu gives ev.io back)
+    ["respawn", async () => {
+      await running();
+      await page.evaluate(() => { const w = globalThis as any; w.__view = []; const c = document.getElementById("evio-client-canvas")!, h = document.getElementById("evio-client-hud")!; let was = "";
+        const id = setInterval(() => { const s = `on ${w.__evioClient.takeoverState.on} menu ${document.documentElement.classList.contains("in_menu")} picture ${c.style.opacity} hud ${h.style.display}`; if (s !== was) w.__view.push([Math.round(performance.now()), was = s]); }, 10); w.__viewStop = () => clearInterval(id); });
+      console.log("respawn:", await hook("({ me }) => { me.playerState.healthPoints = 0; me.playerState.deathStateTimer = 1; }"));
+      // (the official servers' ev.io opens it by itself about 4 s after a death; here its menu button does)
+      for (let i = 0; i < 60 && (await page.evaluate(() => (globalThis as any).__evioClient.stats.live?.joinState)) !== 4; i++) await page.waitForTimeout(50);
+      await page.evaluate(() => document.getElementById("hamburger")?.click());
+      await page.waitForTimeout(700); await shot("respawn-menu"); console.log("respawn layers:", JSON.stringify(await page.evaluate(() => ["canvas", "game_hud", "game_menu_overlay", "click_to_play", "spectate_div", "minimap_canvas", "evio-client-canvas"].map((id) => { const out: string[] = []; for (let e = document.getElementById(id) as HTMLElement | null; e && e !== document.documentElement; e = e.parentElement) { const s = getComputedStyle(e); out.push(`${e.tagName}#${e.id}.${String(e.className).slice(0, 20)} z${s.zIndex} ${s.position} ${s.display} o${s.opacity}${s.transform !== "none" ? " T" : ""}${s.filter !== "none" ? " F" : ""}`); } return out; })))); console.log("respawn in the menu:", JSON.stringify(await page.evaluate(() => { const l = (globalThis as any).__evioClient.stats.live; return [l.joinState, l.matchState, document.documentElement.className]; })));
+      if (process.env.EVIO_MENU_F8 === "1") { await page.keyboard.press("F8"); await page.waitForTimeout(400); await shot("respawn-f8"); }
+      await page.mouse.click(640, 360); await page.waitForTimeout(200); await shot("respawn-clicked"); await page.waitForTimeout(3500); await shot("respawn-after");
+      for (const [t, s] of await page.evaluate(() => { const w = globalThis as any; w.__viewStop(); return w.__view; })) console.log("respawn view", t, s);
+      console.log("respawn health", await hook("({ me }) => String(me.playerState.healthPoints)"), "lock", await page.evaluate(() => document.pointerLockElement?.id ?? null));
+    }],
     ["glide", async () => {
       // battle royale (EVIO_START_MODE=last_man_standing): off the ship once the match runs, gliding down
       const live = () => page.evaluate(async () => { const c = (globalThis as any).__evioClient, p = (await c.players()).find((q: any) => q.local); return { ms: c.stats.live?.matchState, y: p?.y as number, health: p?.health as number }; });
@@ -754,6 +769,7 @@ try {
     throw "done";
   }
   const st = (await state(page)).stats;
+  console.log("late frames:", JSON.stringify(await page.evaluate(() => (globalThis as any).__evioClient.stats.render?.stalls ?? null)));
   console.log(`total: ${st.corrections} corrections in ${st.checked} checked ticks (${(100 * st.corrections / Math.max(1, st.checked)).toFixed(2)} %), ${st.noMatch} not matched, ${st.predicted} predicted, max error ${st.maxError} m, ${st.packetsSent} packets, ${st.skipped} states skipped, ${st.starved} ticks without a state, ${st.resets} spawns`);
   console.log(`held still (round not running): ${st.held ?? 0} ticks; last: ${st.heldWhy ?? ""}`);
   console.log("room:", JSON.stringify(st.room));

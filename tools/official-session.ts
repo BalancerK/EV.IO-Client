@@ -54,7 +54,7 @@ await ctx.route(codeBase + "**", (route) => {
   if (!/^(live|render|hud)-worker\.js$/.test(name)) return route.fulfill({ status: 404 });
   return route.fulfill({ status: 200, contentType: "text/javascript", body: built(name) });
 });
-const config = { codeBase, mode: "off", ...(takeover ? { physicsBase: codeBase + "sim/" } : {}) };
+const config = { codeBase, mode: "off", diagnose: true, ...(takeover ? { physicsBase: codeBase + "sim/" } : {}) };
 await ctx.addInitScript({ content: `if (window.top === window) {\nglobalThis.__EVIO_CLIENT__ = ${JSON.stringify(config)};\n${built("overlay.js")}\n}` });
 await ctx.addInitScript({ content: recorderScript(false) });
 // stutter (M4 4.4): the page's own frame gaps (ev.io's frames while it plays; our input loop's while we do)
@@ -63,10 +63,17 @@ await ctx.addInitScript(() => {
   const w = globalThis as any; w.__pageGap = { max: 0, over50: 0, frames: 0 }; let t = 0;
   const f = (now: number) => { const g = w.__pageGap; if (t) { const d = now - t; if (d > g.max) g.max = d; if (d > 50) g.over50++; } g.frames++; t = now; requestAnimationFrame(f); };
   requestAnimationFrame(f);
+  // for a late frame (render's stall log): the page's own long tasks, and the window hidden or left
+  const log: unknown[] = (w.__pageLog = []);
+  try { new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.duration > 80) log.push({ at: Math.round(performance.timeOrigin + e.startTime), task: Math.round(e.duration) }); }).observe({ entryTypes: ["longtask"] }); } catch { /* not in this browser */ }
+  for (const k of ["blur", "focus"]) addEventListener(k, () => log.push({ at: Date.now(), window: k }));
+  document.addEventListener("visibilitychange", () => log.push({ at: Date.now(), window: document.visibilityState }));
 });
 
 const comparer = new Comparer(new StateDecoder(schema171 as Schema)), report = { started: stamp, takeover, ...comparer.report };
 let record: unknown = null;
+// what a page reload would lose: every page load's record, and the late frames with their causes
+const records = new Map<string, unknown>(), stalls = new Map<string, unknown>(), pageLog: unknown[] = [];
 // once a second: who plays, both clients' frames, packet arrival, the takeover's state queue
 const timeline: Record<string, unknown>[] = [];
 let lastTake: any = null;
@@ -77,9 +84,11 @@ const sample = async () => {
     const w = globalThis as any, c = w.__evioClient, g = w.__pageGap; if (!c || !g) return null;
     const st = c.stats, out = { page: { ...g, max: Math.round(g.max) }, render: st.render && { fps: st.render.fps, gapMax: st.render.gapMax, workMax: st.render.workMax, slow: st.render.slowFrames, fetched: st.render.fetchedFiles, players: st.render.players }, live: st.live && { arrivalGapMax: st.live.arrivalGapMax, gaps100: st.live.arrivalGaps100 }, takeover: c.takeoverState?.on ? st.takeover : null };
     w.__pageGap = { max: 0, over50: 0, frames: 0 };
-    return out;
+    return { ...out, stalls: st.render?.stalls ?? [], log: (w.__pageLog ?? []).splice(0) };
   }).catch(() => null);
   if (!s) return;
+  for (const x of s.stalls as any[]) stalls.set(x.at + ":" + x.gap, x);
+  pageLog.push(...(s.log as unknown[]));
   const t = s.takeover;
   const row: Record<string, unknown> = { t: Math.round((Date.now() - startedAt) / 1000), playing: t ? "ours" : "ev.io", page: s.page, render: t ? s.render : undefined, arrival: s.live };
   if (t) row.queue = { starved: t.starved - (lastTake?.starved ?? t.starved), skipped: t.skipped - (lastTake?.skipped ?? t.skipped), corrections: t.corrections - (lastTake?.corrections ?? t.corrections) };
@@ -102,7 +111,7 @@ const pull = async () => {
   if (!p) return;
   for (const item of await pullRecorder(p)) comparer.add(item);
   const rec = await p.evaluate(() => (globalThis as any).__evioClient?.record ?? null).catch(() => null);
-  if (rec) record = rec;
+  if (rec) { record = rec; records.set((rec as any).started, rec); }
   Object.assign(report, comparer.report);
 };
 // saved while playing too (the packets, the largest file, once a minute): nothing much is lost if this tool ends early
@@ -111,7 +120,8 @@ const save = (packets: boolean) => {
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify(report, null, 1));
   if (packets) fs.writeFileSync(path.join(outDir, "packets.json.gz"), zlib.gzipSync(JSON.stringify({ build: "1-7-1", source: "official servers, the user's own play (tools/official-session.ts)", chains: comparer.chains })));
-  if (record) fs.writeFileSync(path.join(outDir, "record.json"), JSON.stringify(record, null, 1));
+  if (record) fs.writeFileSync(path.join(outDir, "record.json"), JSON.stringify(records.size > 1 ? [...records.values()] : record, null, 1));
+  fs.writeFileSync(path.join(outDir, "stalls.json"), JSON.stringify({ frames: [...stalls.values()], page: pageLog }, null, 0));
   fs.writeFileSync(path.join(outDir, "timeline.json"), JSON.stringify(timeline));
 };
 let closed = false, pulls = 0;

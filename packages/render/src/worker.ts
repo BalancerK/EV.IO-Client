@@ -24,6 +24,7 @@ import { Bullets } from "./bullets.ts";
 import { Projectiles } from "./projectiles.ts";
 import { PlayerMarks } from "./player-marks.ts";
 import { ZoneWall } from "./zone-wall.ts";
+import { StallLog, type Stall } from "./stall-log.ts";
 import { Minimap, type MapMark } from "./minimap.ts";
 import { DustWind, Fairies } from "./fairies.ts";
 import { Flags } from "./flags.ts";
@@ -42,7 +43,7 @@ import { crosshairState, sameCrosshair, type CrosshairMessage } from "../../clie
 import { placeNumber, type DamageNumber, type ScreenNumber } from "../../world/src/damage-numbers.ts";
 
 export interface InitMessage {
-  type: "init"; canvas: OffscreenCanvas; width: number; height: number; dpr: number;
+  type: "init"; /** keep a log of late frames and their causes (stall-log.ts) */ diagnose?: boolean; canvas: OffscreenCanvas; width: number; height: number; dpr: number;
   assetBase: string; world: MessagePort; forceWebGL: boolean; shadows: boolean;
   /** Measure GPU time per frame (WebGPU timestamp queries; perf runs). */
   gpuTiming?: boolean;
@@ -79,7 +80,7 @@ export interface FullMapMessage { type: "fullMap"; down: boolean }
 export interface TraceMessage { type: "trace"; frames: number }
 export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage | TraceMessage | FullMapMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
-export interface RenderStats { type: "stats"; backend: string; fps: number; frameMs: number; gapMax?: number; workMax?: number; slowFrames?: number; fetchedFiles?: number; /** server states waiting to be drawn */ behind?: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number }; projectiles?: number; projectilesMax?: number;
+export interface RenderStats { type: "stats"; stalls?: Stall[]; backend: string; fps: number; frameMs: number; gapMax?: number; workMax?: number; slowFrames?: number; fetchedFiles?: number; /** server states waiting to be drawn */ behind?: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number }; projectiles?: number; projectilesMax?: number;
   /** the weapon models players hold now ("path#colour shader": how many), and the one in first person (M4 4.4 look checks) */
   held?: Record<string, number>; gun?: string }
 
@@ -983,11 +984,12 @@ function drawBullets(b: Bullets, now: number, timeScale: number, takingOver: boo
 
 let gpuTiming = false, gpuMs: number | undefined, gpuSum = 0, gpuN = 0, resolving = false;
 // the draw loop: started by init, paused by a draw message
+let stalls: StallLog | null = null, lastWork = 0;
 let drawOn = true, looping = false, loopOn = false;
 // drawn while shown, and while a map's warm-up waits for its frames (hidden or not)
 function loop() {
   const on = looping && (drawOn || !!warmDrawn);
-  if (on !== loopOn) { loopOn = on; renderer.setAnimationLoop(on ? render : null); }
+  if (on !== loopOn) { loopOn = on; frameStartAt = 0; renderer.setAnimationLoop(on ? render : null); }
 }
 function render() {
   renderer.info.reset(); // counts the frame's passes together (world, then the gun)
@@ -1293,6 +1295,7 @@ function render() {
   viewFrustum.setFromProjectionMatrix(viewMatrix, renderer.coordinateSystem);
   renderMsSum += r1 - r0; frameMsSum += r1 - now;
   if (frameStartAt) gapMax = Math.max(gapMax, now - frameStartAt);
+  stalls?.frame(now, frameStartAt ? now - frameStartAt : 0, lastWork); lastWork = r1 - now; stalls?.submitted();
   frameStartAt = now; workMax = Math.max(workMax, r1 - now); if (r1 - now > 25) slowFrames++;
   frames++; gpuFrames++;
   if (gpuTiming && !resolving && gpuFrames >= 10) {
@@ -1312,7 +1315,7 @@ function render() {
       tags: tags ? { shown: tags.shown, draws: tags.draws } : undefined,
       flashes: flashes ? { shown: flashes.shown, draws: flashes.draws, fired: flashes.fired } : undefined,
       ragdolls: [...deaths.values()].filter((d) => d.ragdoll).length, dead: deaths.size, collisionTris: collision?.triangleCount, billboards: { slots: billboards.slots, shown: billboards.shown }, projectiles: projectiles?.count, projectilesMax, timeline, rawCache: raw?.stats,
-      held: heldSummary(), gun: viewWeaponPath || undefined,
+      held: heldSummary(), gun: viewWeaponPath || undefined, stalls: stalls?.list,
     };
     post(s);
     frames = 0; frameMsSum = 0; renderMsSum = 0; updateMsSum = 0; CharacterInstance.mixerMs = 0; statsAt = now;
@@ -1351,6 +1354,7 @@ async function init(m: InitMessage) {
   gpuTiming = !!m.gpuTiming;
   await renderer.init();
   mark("renderer");
+  if (m.diagnose) stalls = new StallLog((renderer.backend as any).device);
   backend = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? "WebGPU" : "WebGL 2";
   shadows = m.shadows;
   renderer.shadowMap.enabled = true;

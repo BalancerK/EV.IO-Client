@@ -29,7 +29,7 @@ import { buildProblem, evioBuild } from "../../packages/client/src/guards.ts";
 
 type Mode = "pip" | "full" | "off";
 const g = globalThis as any;
-const config = { codeBase: "http://127.0.0.1:5178/", mirrorCamera: false, debugBodies: false, mode: "pip" as Mode, physicsBase: "", takeover: false, harness: false, ...(g.__EVIO_CLIENT__ ?? {}) };
+const config = { codeBase: "http://127.0.0.1:5178/", mirrorCamera: false, debugBodies: false, mode: "pip" as Mode, physicsBase: "", takeover: false, harness: false, diagnose: false, ...(g.__EVIO_CLIENT__ ?? {}) };
 
 let net: Worker | null = null;
 // the UI Enhancer's asset cache setting (its Lobbies panel toggle)
@@ -125,7 +125,10 @@ async function start() {
   // combine into every frame (on a busy CPU that frame hand-off is what misses the display's deadline)
   const hideEvio = document.createElement("style");
   hideEvio.id = "evio-client-hide-evio";
-  hideEvio.textContent = "html:not(.in_menu) #canvas{visibility:hidden!important}";
+  // (our picture kept under ev.io's respawn menu, see viewKept: below everything of the page, whose own
+  // canvas is then only invisible, since the click that respawns lands on it)
+  hideEvio.textContent = "html:not(.in_menu) #canvas{visibility:hidden!important}" +
+    "html.evio-client-kept.in_menu #canvas{opacity:0!important}html.evio-client-kept.in_menu :is(#evio-client-canvas,#evio-client-hud,#evio-client-label){z-index:-1!important}";
   document.documentElement.append(canvas, hudCanvas, label);
   let mode: Mode = config.mode;
   const layout = () => {
@@ -140,8 +143,8 @@ async function start() {
   };
   layout();
   addEventListener("keydown", (e) => {
-    if (e.code === "F9") { resumeAfterMenu = false; if (gate.on) giveBack("F9"); else { mode = mode === "pip" ? "full" : mode === "full" ? "off" : "pip"; layout(); } }
-    if (e.code === "F8" && !e.repeat) { resumeAfterMenu = false; if (gate.on) giveBack("F8"); else if (wantTakeover) { wantTakeover = false; takeoverNote = ""; say("EV.IO Client: takeover cancelled"); } else { askTakeover(); if (!wantTakeover) say("EV.IO Client: " + takeoverNote); } }
+    if (e.code === "F9") { resumeAfterMenu = false; if (viewKept) dropView(); else if (gate.on) giveBack("F9"); else { mode = mode === "pip" ? "full" : mode === "full" ? "off" : "pip"; layout(); } }
+    if (e.code === "F8" && !e.repeat) { resumeAfterMenu = false; if (viewKept) { wantTakeover = false; dropView(); } else if (gate.on) giveBack("F8"); else if (wantTakeover) { wantTakeover = false; takeoverNote = ""; say("EV.IO Client: takeover cancelled"); } else { askTakeover(); if (!wantTakeover) say("EV.IO Client: " + takeoverNote); } }
   }, true);
 
   const scoreboard = (on: boolean) => document.getElementById("statsTableDivCont")?.classList.toggle("isVisibleByTab", on);
@@ -160,13 +163,19 @@ async function start() {
   // restarts its tick count, so we give the game back and take over again once it is back in the match,
   // which starts our ticks from its new count (step 3.7b)
   let resumeAfterMenu = false;
+  // Dead: ev.io opens that menu too, and its click asks for the respawn. The game is ev.io's meanwhile, but
+  // our picture and HUD stay under the menu (viewKept), so a respawn is not a jump to ev.io's drawing and back
+  let viewKept = false, menuClosedAt = 0;
   setInterval(() => {
     const menu = document.documentElement.classList.contains("in_menu");
     if (toastUntil && performance.now() > toastUntil) { toastUntil = 0; toast.style.display = "none"; }
     // F8 before the game was ready (the map or movement code loading, still in the menu): asked again until it is
-    if (wantTakeover && !gate.on && performance.now() > askedAt + 1000) askTakeover();
-    if (gate.on && menu) { giveBack("ev.io's menu"); resumeAfterMenu = true; }
+    if (wantTakeover && !gate.on && performance.now() > askedAt + (viewKept ? 200 : 1000)) askTakeover();
+    if (gate.on && menu) { giveBack("ev.io's menu", liveStats?.joinState === 4 && liveStats?.matchState === 0); resumeAfterMenu = true; }
     else if (resumeAfterMenu && !gate.on && !menu && liveStats?.localId) askTakeover();
+    // the picture kept: not into another round or map, nor long after the menu if we do not get the game back
+    if (menu || !viewKept) menuClosedAt = performance.now();
+    if (viewKept && (liveStats?.matchState !== 0 || !resumeAfterMenu && !wantTakeover || performance.now() - menuClosedAt > 3000)) dropView();
   }, 250);
   const reader = new InputReader(readInputConfig(null));
   // ev.io's pressButton: a refused ability key's sound (centred)
@@ -214,7 +223,8 @@ async function start() {
       // asleep from here: ev.io's input is not sent, and it draws a few frames a second
       gate.on = true; frames.asleep = true; wantTakeover = false; takeoverNote = ""; resumeAfterMenu = false; record.takeovers++;
       toastUntil = 0; toast.style.display = "none"; minimapHelp(minimapShown, minimapFull);
-      modeBefore = mode; mode = "full"; layout();
+      if (!viewKept) modeBefore = mode;
+      viewKept = false; document.documentElement.classList.remove("evio-client-kept"); mode = "full"; layout();
       hudCanvas.style.display = "block"; sendHud({ type: "show", on: true });
       document.head?.append(raise, hideEvio);
       // ev.io's pickups play "cock" (its item and weapon pickup notifications): our white flash with it
@@ -225,9 +235,16 @@ async function start() {
       lockPointer();
       raf(sample);
     } else if (!m.started && gate.on) giveBack("the game socket closed");
-    else if (!m.started && wantTakeover && m.stats?.ready !== "ready") { takeoverNote = "takeover waits: " + m.stats?.ready; say(`EV.IO Client: waiting (${m.stats?.ready}); F8 cancels`); }
+    else if (!m.started && wantTakeover && m.stats?.ready !== "ready") { takeoverNote = "takeover waits: " + m.stats?.ready; if (!viewKept) say(`EV.IO Client: waiting (${m.stats?.ready}); F8 cancels`); }
   }
-  function giveBack(why: string) {
+  /** ev.io's drawing and HUD again, ours as before the takeover. */
+  function dropView() {
+    viewKept = false; document.documentElement.classList.remove("evio-client-kept");
+    mode = modeBefore; layout();
+    hudCanvas.style.display = "none"; sendHud({ type: "show", on: false });
+    raise.remove(); hideEvio.remove(); passiveCamera();
+  }
+  function giveBack(why: string, keepView = false) {
     if (!gate.on) return;
     gate.on = false; frames.asleep = false; reader.usable = null;
     net!.postMessage({ type: "takeover", on: false });
@@ -236,12 +253,11 @@ async function start() {
     record.givebacks.push({ at: new Date().toISOString(), why, stats: takeoverStats, live: liveStats, held: renderStats?.held, gun: renderStats?.gun });
     canvas.style.pointerEvents = "none";
     if (document.pointerLockElement === canvas) document.exitPointerLock();
-    mode = modeBefore; layout();
-    hudCanvas.style.display = "none"; sendHud({ type: "show", on: false });
-    raise.remove(); hideEvio.remove(); scoreboard(false); audio.stop();
+    scoreboard(false); audio.stop();
+    if (keepView) { viewKept = true; document.documentElement.classList.add("evio-client-kept"); } else dropView();
     speedLines = 0; drawSpeedLines(); screenFx.off(); minimapHelp(false, false);
     render.postMessage({ type: "fullMap", down: false } satisfies RenderIn); // X still held: its release is ev.io's
-    passiveCamera();
+    if (!keepView) passiveCamera();
     // ev.io's own HUD: its menu hides it, and only a pointer lock on ITS canvas shows it again. If that menu came
     // and went while we held the lock, it stayed hidden after the give-back
     const showHud = () => { const h = document.getElementById("game_hud"); if (h && !gate.on && !inMenu() && h.style.display === "none") h.style.display = "block"; };
@@ -332,7 +348,7 @@ async function start() {
   const crosshairView = new CrosshairView("/dist/1-7-1/public/img/sniper-zoom.png", "2147483646");
   const size = () => ({ width: Math.max(1, canvas.clientWidth), height: Math.max(1, canvas.clientHeight), dpr: Math.min(devicePixelRatio, 2) });
   const offscreen = canvas.transferControlToOffscreen();
-  send({ type: "init", canvas: offscreen, ...size(), assetBase: location.origin, world: channel.port1, forceWebGL: false, shadows: true, rawCache: rawCacheOn(), ...(numbersChannel ? { hud: numbersChannel.port1 } : {}) }, [offscreen, channel.port1, ...(numbersChannel ? [numbersChannel.port1] : [])]);
+  send({ type: "init", canvas: offscreen, ...size(), assetBase: location.origin, world: channel.port1, forceWebGL: false, shadows: true, diagnose: config.diagnose, rawCache: rawCacheOn(), ...(numbersChannel ? { hud: numbersChannel.port1 } : {}) }, [offscreen, channel.port1, ...(numbersChannel ? [numbersChannel.port1] : [])]);
   new ResizeObserver(() => send({ type: "resize", ...size() })).observe(canvas);
   render.onmessage = (ev) => {
     if (ev.data.type === "stats") renderStats = ev.data;
