@@ -18,7 +18,7 @@
 // view-space light direction, so its ramp moves as the camera turns. r116 used the view-space
 // normal; our toon lighting model does too.
 import * as THREE from "three/webgpu";
-import { BRDF_Lambert, diffuseColor, Fn, float, lightTargetDirection, max, mix, normalView, smoothstep, vec2, vec3 } from "three/tsl";
+import { uniform, BRDF_Lambert, diffuseColor, Fn, float, lightTargetDirection, max, mix, normalView, smoothstep, vec2, vec3 } from "three/tsl";
 import type { Material, MaterialEx } from "../../assets/src/evformat.ts";
 import { LEGACY_LIGHT_SCALE } from "./look.ts";
 
@@ -33,6 +33,8 @@ export interface Shading {
   facingCut: boolean;
   /** Models that outlive a map (characters): 1 - shadow strength as a uniform, set for each map. */
   live?: any;
+  /** inverseStrength as a uniform: maps then share their shaders */
+  strength?: any;
 }
 
 function colour(c: { r: number; g: number; b: number } | undefined): THREE.Color {
@@ -55,18 +57,18 @@ const toonIrradiance = Fn(([lightDirection]: [any]) => {
 });
 
 class EvToonLightingModel extends ToonLightingModel {
-  private readonly cut: { main: THREE.Light; inverse: number } | null;
-  constructor(cut: { main: THREE.Light; inverse: number } | null) { super(); this.cut = cut; }
+  private readonly cut: { main: THREE.Light; inverse: TslAny } | null;
+  constructor(cut: { main: THREE.Light; inverse: TslAny } | null) { super(); this.cut = cut; }
   direct({ lightDirection, lightColor, reflectedLight, lightNode }: any) {
     let colour = lightColor;
-    if (this.cut && lightNode?.light === this.cut.main) colour = colour.mul(max(float(this.cut.inverse), facingLight(lightDirection)));
+    if (this.cut && lightNode?.light === this.cut.main) colour = colour.mul(max(this.cut.inverse, facingLight(lightDirection)));
     const irradiance = toonIrradiance(lightDirection).mul(colour);
     reflectedLight.directDiffuse.addAssign(irradiance.mul(BRDF_Lambert({ diffuseColor: diffuseColor.rgb as TslAny }) as TslAny));
   }
 }
 
 class EvToonMaterial extends THREE.MeshToonNodeMaterial {
-  evCut: { main: THREE.Light; inverse: number } | null = null;
+  evCut: { main: THREE.Light; inverse: TslAny } | null = null;
   // (the lighting model's class comes from three at runtime, so its type is declared here)
   setupLightingModel() { return new EvToonLightingModel(this.evCut) as unknown as ReturnType<THREE.MeshToonNodeMaterial["setupLightingModel"]>; }
 }
@@ -94,14 +96,14 @@ export function buildMaterial(m: Material, textures: Tex[], lightmap: Tex, shadi
   }
   if (shading?.live) { if (receive) mat.receivedShadowNode = Fn(([s]: [any]) => max(shading.live, s)) as any; }
   else if (shading?.main) {
-    const inv = float(shading.inverseStrength), main = shading.main;
+    const inv = (shading.strength ??= uniform(shading.inverseStrength)), main = shading.main;
     if (receive) {
       mat.receivedShadowNode = Fn(([s]: [any]) => {
         if (!shading.facingCut) return max(inv, s);
         return max(inv, s.mul(facingLight(lightTargetDirection(main))));
       }) as any;
     } else if (shading.facingCut) {
-      mat.evCut = { main, inverse: shading.inverseStrength };
+      mat.evCut = { main, inverse: inv };
     }
   }
   return mat;

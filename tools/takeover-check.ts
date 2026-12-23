@@ -104,6 +104,7 @@ try {
   ctx.browser()?.on("disconnected", () => console.error("[browser disconnected]", since()));
   for (const w of page.workers()) w.on("close", () => console.error("[worker closed]", w.url().slice(-40), since()));
   page.on("worker", (w) => w.on("close", () => console.error("[worker closed]", w.url().slice(-40), since())));
+  await page.evaluate(() => { const l: number[][] = (globalThis as any).__longTasks = []; new PerformanceObserver((o) => { for (const e of o.getEntries()) if (e.duration > 60) l.push([Math.round(performance.timeOrigin + e.startTime), Math.round(e.duration)]); }).observe({ entryTypes: ["longtask"] }); });
   await page.locator("#canvas").click();
   await page.waitForFunction((off) => off ? (globalThis as any).__evioClient?.stats?.live?.packets > 0 : !!(globalThis as any).__EVIO_EXT_GAME_SOCKET__, official, { timeout: 60000 });
   for (let i = 0; i < 20 && !(await page.evaluate(() => !!document.pointerLockElement)); i++) {
@@ -646,7 +647,7 @@ try {
         const before = (await page.evaluate(() => (globalThis as any).__evioClient.stats.render?.map)) as string;
         await hook(`({ switchMap, sessions }) => { switchMap(sessions, ${JSON.stringify(name)}).catch((e) => console.log("switch failed " + e)); }`);
         for (let k = 0; k < 40 && (await page.evaluate((b) => { const r = (globalThis as any).__evioClient.stats.render; return r?.map === b || r?.status !== "map ready"; }, before)); k++) await page.waitForTimeout(250);
-        for (let k = 0; k < 12 && !(await state(page)).on; k++) { await page.mouse.click(640, 360); await page.waitForTimeout(500); }
+        for (let k = 0; k < 16 && !(await state(page)).on; k++) { if (await page.evaluate(() => document.documentElement.classList.contains("in_menu"))) await page.mouse.click(640, 360); await page.waitForTimeout(500); }
         await page.waitForTimeout(2500); await mem(`${i + 1} ${name}`); await shot(`maps-${i + 1}-${name}`);
       }
     }],
@@ -664,6 +665,18 @@ try {
       await page.mouse.click(640, 360); await page.waitForTimeout(200); await shot("respawn-clicked"); await page.waitForTimeout(3500); await shot("respawn-after");
       for (const [t, s] of await page.evaluate(() => { const w = globalThis as any; w.__viewStop(); return w.__view; })) console.log("respawn view", t, s);
       console.log("respawn health", await hook("({ me }) => String(me.playerState.healthPoints)"), "lock", await page.evaluate(() => document.pointerLockElement?.id ?? null));
+    }],
+    // ev.io's menu by M and by Esc (the key, and the lost pointer lock a real Esc brings), and back into the game
+    ["menu", async () => {
+      await running();
+      const now = async (at: string) => console.log("menu", at, JSON.stringify(await page.evaluate(() => ({ on: (globalThis as any).__evioClient.takeoverState.on, menu: document.documentElement.classList.contains("in_menu"), lock: document.pointerLockElement?.id ?? null, join: (globalThis as any).__evioClient.stats.live?.joinState }))), "server", await hook("({ me }) => { const p = me.playerState; return [p.healthPoints, p.joinState, p.deathStateTimer, Math.round(p.position.x), Math.round(p.position.y), Math.round(p.position.z)].join(' '); }"));
+      await now("start");
+      for (const [how, open] of [["M", () => page.keyboard.press("KeyM")], ["M again", () => page.keyboard.press("KeyM")], ["Esc key", () => page.keyboard.press("Escape")], ["lock lost", () => page.evaluate(() => document.exitPointerLock())]] as [string, () => Promise<unknown>][]) {
+        await open(); await page.waitForTimeout(600); await now(how + ": open"); await shot("menu-" + how.replace(" ", "-")); await page.waitForTimeout(1500); await shot("menu-" + how.replace(" ", "-") + "-later");
+        if (how.startsWith("M")) await page.keyboard.press("KeyM"); else await page.mouse.click(640, 360);
+        for (let k = 0; k < 12 && !(await state(page)).on; k++) await page.waitForTimeout(500);
+        await page.waitForTimeout(700); await now(how + ": closed");
+      }
     }],
     ["glide", async () => {
       // battle royale (EVIO_START_MODE=last_man_standing): off the ship once the match runs, gliding down
@@ -797,6 +810,14 @@ try {
   }
   const st = (await state(page)).stats;
   console.log("graphics:", JSON.stringify(await page.evaluate(() => { const r = (globalThis as any).__evioClient.stats.render; return { fps: r?.fps, resolution: r?.resolution, gpuFrameMs: r?.gpuFrameMs, draws: r?.drawCalls, mb: r?.memory?.mb }; })));
+  { // per map: its loading steps and the late frames from then on, in ms from "asked"
+    const r = await page.evaluate(() => { const s = (globalThis as any).__evioClient.stats.render; return { steps: s?.mapSteps ?? [], stalls: s?.stalls ?? [], built: s?.built ?? [], evio: (globalThis as any).__longTasks ?? [] }; }) as { steps: [string, number][]; stalls: { at: number; gap: number; busy: number; gpu: number }[]; built: [number, string][]; evio: [number, number][] };
+    const starts = r.steps.filter((x) => x[0].startsWith("asked"));
+    starts.forEach(([name, t], i) => { const end = Math.min(starts[i + 1]?.[1] ?? Infinity, t + 9000), of = (at: number) => at >= t && at < end;
+      const late = r.stalls.filter((x) => of(x.at));
+      console.log(`map load ${name.slice(6)}: ${r.steps.filter((x) => of(x[1]) && x[1] !== t).map((x) => x[0] + " " + (x[1] - t)).join(", ")} | late ${late.map((x) => `${x.at - x.gap - t}..${x.at - t}(busy ${x.busy} gpu ${x.gpu})`).join(" ")} = ${late.reduce((a, x) => a + x.gap, 0)} ms | page tasks ${r.evio.filter((x) => of(x[0])).map((x) => `${x[0] - t}+${x[1]}`).join(" ")}`);
+      const warm = r.steps.find((x) => x[0] === "warm" && of(x[1]))?.[1] ?? 0; console.log(`   shaders: ${r.built.filter((x) => of(x[0]) && x[0] < warm).length} before the first frame, after it: ${r.built.filter((x) => of(x[0]) && x[0] >= warm).map((x) => x[0] - t + " " + x[1]).join(", ")}`); });
+  }
   console.log("late frames:", JSON.stringify(await page.evaluate(() => (globalThis as any).__evioClient.stats.render?.stalls ?? null)));
   console.log(`total: ${st.corrections} corrections in ${st.checked} checked ticks (${(100 * st.corrections / Math.max(1, st.checked)).toFixed(2)} %), ${st.noMatch} not matched, ${st.predicted} predicted, max error ${st.maxError} m, ${st.packetsSent} packets, ${st.skipped} states skipped, ${st.starved} ticks without a state, ${st.resets} spawns`);
   console.log(`held still (round not running): ${st.held ?? 0} ticks; last: ${st.heldWhy ?? ""}`);

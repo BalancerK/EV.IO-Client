@@ -132,7 +132,8 @@ async function start() {
   document.documentElement.append(canvas, hudCanvas, label);
   let mode: Mode = config.mode;
   const layout = () => {
-    const full = mode === "full";
+    // (hidden: at full size already, so a takeover neither resizes nor shows a small frame stretched)
+    const full = mode !== "pip";
     Object.assign(canvas.style, {
       position: "fixed", zIndex: "2147483646", pointerEvents: "none", opacity: mode === "off" ? "0" : "1",
       left: full ? "0" : "auto", top: full ? "0" : "auto", right: full ? "auto" : "12px", bottom: full ? "auto" : "12px",
@@ -166,7 +167,7 @@ async function start() {
   // Dead: ev.io opens that menu too, and its click asks for the respawn. The game is ev.io's meanwhile, but
   // our picture and HUD stay under the menu (viewKept), so a respawn is not a jump to ev.io's drawing and back
   let viewKept = false, menuClosedAt = 0;
-  setInterval(() => {
+  const watchMenu = () => {
     const menu = document.documentElement.classList.contains("in_menu");
     if (toastUntil && performance.now() > toastUntil) { toastUntil = 0; toast.style.display = "none"; }
     // F8 before the game was ready (the map or movement code loading, still in the menu): asked again until it is
@@ -176,7 +177,8 @@ async function start() {
     // the picture kept: not into another round or map, nor long after the menu if we do not get the game back
     if (menu || !viewKept) menuClosedAt = performance.now();
     if (viewKept && (liveStats?.matchState !== 0 || !resumeAfterMenu && !wantTakeover || performance.now() - menuClosedAt > 3000)) dropView();
-  }, 250);
+  };
+  setInterval(watchMenu, 250);
   const reader = new InputReader(readInputConfig(null));
   // ev.io's pressButton: a refused ability key's sound (centred)
   reader.onRefused = () => audio.play([{ name: "negative", volume: 1, pan: 0 }]);
@@ -298,9 +300,21 @@ async function start() {
   // ev.io's chat: Enter goes to ev.io (it opens its chat input); while a text field has the focus
   // every key is ev.io's (typing), and ours are let go. Tab: ev.io's scoreboard, while held.
   const typing = () => { const a = document.activeElement as HTMLElement | null; return !!a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.isContentEditable); };
+  // Esc: the browser ends the pointer lock with it and may keep the key to itself, so a lock we lose while
+  // the window keeps the focus (not Alt+Tab) opens the menu. (ev.io only says "Hit M to enter the menu".)
+  const openMenu = () => { if (gate.on && !inMenu()) { reader.releaseAll(); document.getElementById("hamburger")?.click(); watchMenu(); } };
+  let hadLock = false;
+  document.addEventListener("pointerlockchange", () => {
+    const lost = hadLock && !document.pointerLockElement && !typing();
+    hadLock = document.pointerLockElement === canvas;
+    if (lost && gate.on) setTimeout(() => { if (!locked() && document.hasFocus() && !document.hidden) openMenu(); }, 60);
+  });
   addEventListener("keydown", (e) => {
     if (e.code === "F8" || e.code === "F9" || !gate.on) return;
     if (typing() || e.keyCode === 13) { reader.releaseAll(); return; }
+    // M is ev.io's own menu key: it hears it, and the open menu gives the game back at once
+    if (e.keyCode === 77 && !inMenu()) { reader.releaseAll(); setTimeout(watchMenu); return; }
+    if (e.keyCode === 27 && !inMenu()) { own(e); openMenu(); return; }
     if (!own(e)) return;
     if (e.keyCode === 9) { scoreboard(true); e.preventDefault(); return; }
     if (e.keyCode === 88 && !e.repeat) render.postMessage({ type: "fullMap", down: true } satisfies RenderIn); // ev.io's full map

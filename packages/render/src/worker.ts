@@ -82,7 +82,7 @@ export interface FullMapMessage { type: "fullMap"; down: boolean }
 export interface TraceMessage { type: "trace"; frames: number }
 export type RenderIn = InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage | TraceMessage | FullMapMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
-export interface RenderStats { type: "stats"; /** pixel ratio, width, height drawn */ resolution?: number[]; gpuFrameMs?: number; stalls?: Stall[];
+export interface RenderStats { type: "stats"; /** pixel ratio, width, height drawn */ resolution?: number[]; gpuFrameMs?: number; stalls?: Stall[]; mapSteps?: [string, number][]; built?: [number, string][];
   /** what three holds on the graphics card (diagnose) */ memory?: { textures: number; geometries: number; targets: number; mb: number; skins: number; weapons: number }; backend: string; fps: number; frameMs: number; gapMax?: number; workMax?: number; slowFrames?: number; fetchedFiles?: number; /** server states waiting to be drawn */ behind?: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number }; projectiles?: number; projectilesMax?: number;
   /** the weapon models players hold now ("path#colour shader": how many), and the one in first person (M4 4.4 look checks) */
   held?: Record<string, number>; gun?: string }
@@ -503,23 +503,63 @@ function prepareMap(path: string): Promise<PreparedMap> {
   return p;
 }
 
+// three's background compile gives way between steps by scheduler.yield; workers have none, and its
+// stand-in there waits a whole frame each time (seconds for a map). This one lets waiting messages and
+// frames in, and only after 4 ms of work.
+{
+  const g = self as unknown as { scheduler?: { yield?: () => Promise<void> } }, port = new MessageChannel(), waiting: (() => void)[] = [];
+  let since = 0;
+  port.port1.onmessage = () => { since = performance.now(); waiting.shift()?.(); };
+  g.scheduler ??= {};
+  g.scheduler.yield ??= () => (performance.now() - since < 4 ? Promise.resolve() : new Promise<void>((r) => { waiting.push(r); port.port2.postMessage(0); }));
+}
+/**
+ * A new map's shaders, built while the last picture stays up: the map, its lights and the characters at
+ * hand in a scene of their own (shaders depend on a scene's lights and fog, and are shared by their text).
+ * Without it the graphics card builds them within the first two frames (up to 0.8 s standing still).
+ */
+async function compileAhead(built: MapScene) {
+  const next = new THREE.Scene(), made: CharacterInstance[] = [], culled: THREE.Object3D[] = [];
+  next.add(built.model, ...built.lights);
+  for (const l of built.lights) { const t = (l as THREE.DirectionalLight).target; if (t) next.add(t); }
+  if (built.sky) next.add(built.sky);
+  next.fogNode = built.fogNode; next.background = built.background;
+  const ready = await Promise.all([...templates.values()].map((t) => Promise.race([t, new Promise<null>((r) => setTimeout(() => r(null), 100))])));
+  for (const t of ready) if (t) { const c = new CharacterInstance(t, false); setLayer(c.object, LAYER.PLAYERS); next.add(c.object); made.push(c); }
+  next.traverse((o) => { if (o.frustumCulled) { o.frustumCulled = false; culled.push(o); } });
+  next.updateMatrixWorld(true);
+  try { await Promise.race([renderer.compileAsync(next, camera), new Promise((r) => setTimeout(r, 4000))]); }
+  catch (e) { console.warn("shaders not built ahead: " + e); } // (then the first frames build them, as before)
+  for (const o of culled) o.frustumCulled = true;
+  for (const c of made) c.dispose();
+}
+
+/** the last maps' loading, step by step (epoch ms), to set beside the late frames (diagnose) */
+const mapSteps: [string, number][] = [];
+const mapStep = (what: string) => { if (stalls) { mapSteps.push([what, Math.round(performance.timeOrigin + performance.now())]); if (mapSteps.length > 60) mapSteps.shift(); } };
 async function loadMap(url: string, name: string) {
   if (loadedMap === url) return;
   loadedMap = url; mapName = name;
   mark("mapAsked");
   status = "loading map " + name;
+  mapStep("asked " + name);
   const asked = performance.now();
   const prep = prepareMap(pathOf(url));
   preparedMaps.delete(pathOf(url)); // used once (a later visit reads the raw cache again)
   const { bytes, map, collision: grid, images, fetchMs, parseMs } = await prep;
-  for (const c of characters.values()) dropDeath(c);
-  collision = grid;
   const t2 = performance.now();
+  mapStep("parsed");
   const maxTex = (renderer.backend as any).device?.limits?.maxTextureDimension2D ?? 4096;
   const built = await buildMapScene(map, { shadows, maxShadowMapSize: maxTex }, await images);
+  await compileAhead(built);
+  if (loadedMap !== url) { built.dispose(); return; } // another map since
+  mapStep("compiled");
+  for (const c of characters.values()) dropDeath(c);
+  collision = grid;
   characterShadow.value = built.shading.inverseStrength;
   billboards.fill(built.model).catch(() => {});
   const t3 = performance.now();
+  mapStep("built");
   // the previous map, if any (map change in a running game)
   for (const o of mapObjects) o.removeFromParent();
   const last = mapScene;
@@ -549,6 +589,7 @@ async function loadMap(url: string, name: string) {
   warmed = new WeakSet();
   await warmCharacters();
   status = "map ready";
+  mapStep("ready");
   mark("mapReady");
 }
 
@@ -602,6 +643,7 @@ async function warmCharacters() {
   warmDrawn?.(); warmGroup?.removeFromParent(); // a warm-up for an earlier map, still waiting
   warmGroup = group; warmFrames = 0;
   scene.add(group);
+  mapStep("warm");
   await new Promise<void>((r) => { warmDrawn = r; loop(); });
   loop();
   group.removeFromParent();
@@ -1347,7 +1389,7 @@ function render() {
       tags: tags ? { shown: tags.shown, draws: tags.draws } : undefined,
       flashes: flashes ? { shown: flashes.shown, draws: flashes.draws, fired: flashes.fired } : undefined,
       ragdolls: [...deaths.values()].filter((d) => d.ragdoll).length, dead: deaths.size, collisionTris: collision?.triangleCount, billboards: { slots: billboards.slots, shown: billboards.shown }, projectiles: projectiles?.count, projectilesMax, timeline, rawCache: raw?.stats,
-      held: heldSummary(), gun: viewWeaponPath || undefined, stalls: stalls?.list, memory: stalls ? memoryNow() : undefined, resolution: [pixelRatio(), renderer.domElement.width, renderer.domElement.height], gpuFrameMs: gpuFrameMs === null ? undefined : +gpuFrameMs.toFixed(1),
+      held: heldSummary(), gun: viewWeaponPath || undefined, stalls: stalls?.list, mapSteps: stalls ? mapSteps : undefined, built: stalls?.built, memory: stalls ? memoryNow() : undefined, resolution: [pixelRatio(), renderer.domElement.width, renderer.domElement.height], gpuFrameMs: gpuFrameMs === null ? undefined : +gpuFrameMs.toFixed(1),
     };
     post(s);
     frames = 0; frameMsSum = 0; renderMsSum = 0; updateMsSum = 0; CharacterInstance.mixerMs = 0; statsAt = now;

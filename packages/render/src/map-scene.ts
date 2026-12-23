@@ -147,7 +147,8 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions, imag
   if (map.fogDensity > 1e-9) {
     const depth = positionView.z.negate();
     const lastMile = clamp(depth.div(fogFar), 0.7, 1).sub(0.7).div(0.3);
-    fogNode = fog(color(new THREE.Color(map.fogColor.r, map.fogColor.g, map.fogColor.b)), max(lastMile, densityFogFactor(fogDensity as TslAny)));
+    fogNode = fog(uniform(new THREE.Color(map.fogColor.r, map.fogColor.g, map.fogColor.b)), // (uniforms, not numbers in the shader: maps then share shaders)
+      max(lastMile, densityFogFactor(fogDensity as TslAny)));
   }
 
   return {

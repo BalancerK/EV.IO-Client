@@ -37,7 +37,7 @@ export function readStatePacket(decoder: StateDecoder, previous: StateView | nul
   const body = packet[2] as unknown[];
   let result: DecodeResult;
   try { result = decoder.decode(previous, body); } catch (e) { return { ok: false, reason: "the decoder failed (" + String((e as Error)?.message ?? e) + ")" }; }
-  if (result.consumed < body.length) return { ok: false, reason: `data we do not know (opcode ${JSON.stringify(body[result.consumed])} at ${result.consumed} of ${body.length})`, packet: packet as [unknown, unknown, unknown[]], result };
+  if (result.consumed < body.length) return { ok: false, reason: `data we do not know (opcode ${JSON.stringify(body[result.consumed])} at ${result.consumed} of ${body.length}, after ${JSON.stringify(body.slice(Math.max(0, result.consumed - 14), result.consumed)).slice(0, 160)})`, packet: packet as [unknown, unknown, unknown[]], result };
   // ticks count on from the connection's first packet: without a number, the packets are not one connection's
   if (!Number.isFinite(result.state.tick) || !Number.isFinite(result.state.fullGameState?.tick)) return { ok: false, reason: "a state without a tick (packets not from the start of one connection)", packet: packet as [unknown, unknown, unknown[]], result };
   return { ok: true, packet: packet as [unknown, unknown, unknown[]], result };

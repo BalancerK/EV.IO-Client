@@ -15,6 +15,8 @@ export class StallLog {
   private busy = 0;
   private gpu = 0;
   private shaders = 0;
+  /** what was built lately (names), for the checks */
+  readonly built: [number, string][] = [];
   private readonly pending = new Set<number>();
   private readonly device: any;
 
@@ -23,7 +25,7 @@ export class StallLog {
     setInterval(() => { const n = performance.now(); this.busy = Math.max(this.busy, n - this.beatAt - BEAT); this.beatAt = n; }, BEAT);
     for (const k of ["createRenderPipeline", "createRenderPipelineAsync"]) {
       const f = device?.[k]; if (typeof f !== "function") continue;
-      device[k] = (...a: unknown[]) => { this.shaders++; return f.apply(device, a); };
+      device[k] = (...a: unknown[]) => { this.shaders++; this.built.push([Math.round(performance.timeOrigin + performance.now()), (k.endsWith("Async") ? "~" : "") + ((a[0] as any)?.label ?? "?") + "/" + ((a[0] as any)?.fragment?.targets?.[0]?.format ?? "depth") + "x" + ((a[0] as any)?.multisample?.count ?? 1)]); if (this.built.length > 400) this.built.shift(); return f.apply(device, a); };
     }
   }
 
