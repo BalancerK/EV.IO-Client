@@ -120,6 +120,7 @@ try {
     const first = await page.evaluate(() => Number(/tick (\d+)$/.exec((globalThis as any).__evioClient.stats.live.openLog?.[0] ?? "")?.[1] ?? NaN));
     if (!(first <= 100)) throw new Error(`not our new private room (its first tick was ${first}): stopped before joining`);
   }
+  console.error("graphics:", await page.evaluate(async () => { const i = (await (navigator as any).gpu?.requestAdapter())?.info, gl = document.createElement("canvas").getContext("webgl2"), x = gl?.getExtension("WEBGL_debug_renderer_info"); return `WebGPU ${i?.vendor} ${i?.architecture}, WebGL ${x && gl!.getParameter(x.UNMASKED_RENDERER_WEBGL)}`; }));
   await page.locator("#canvas").click();
   await page.waitForFunction((off) => off ? (globalThis as any).__evioClient?.stats?.live?.packets > 0 : !!(globalThis as any).__EVIO_EXT_GAME_SOCKET__, official, { timeout: 60000 });
   for (let i = 0; i < 20 && !(await page.evaluate(() => !!document.pointerLockElement)); i++) {

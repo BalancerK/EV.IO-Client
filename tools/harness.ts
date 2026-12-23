@@ -91,8 +91,8 @@ export async function launchWithExtension(ext: string, headless: boolean): Promi
   const profile = fs.mkdtempSync(path.join(root, "work/profile-"));
   const ctx = await chromium.launchPersistentContext(profile, {
     executablePath: process.env.EVIO_BROWSER, headless, viewport: { width: 1280, height: 720 },
-    // EVIO_UNCAPPED=1: frames not held to the display, to measure frame rates above it
-    args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--enable-unsafe-webgpu", ...(process.env.EVIO_UNCAPPED === "1" ? ["--disable-gpu-vsync", "--disable-frame-rate-limit"] : [])],
+    // EVIO_GPU=low: the integrated graphics card. EVIO_UNCAPPED=1: frames not held to the display, to measure frame rates above it
+    args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--enable-unsafe-webgpu", ...(process.env.EVIO_GPU === "low" ? ["--force_low_power_gpu"] : []), ...(process.env.EVIO_UNCAPPED === "1" ? ["--disable-gpu-vsync", "--disable-frame-rate-limit"] : [])],
   });
   return { ctx, profile };
 }

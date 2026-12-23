@@ -70,7 +70,7 @@ export interface CameraMessage { type: "camera"; mode?: "follow" | "first" | "fr
 export interface ProbeMessage { type: "probe" }
 /** Perf runs: switch parts of the drawing off to see what each costs. */
 /** colorShaders (checks): an "allColorShaders" value for every player; null: back to their own. */
-export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean; tags?: boolean; ragdolls?: boolean; colorShaders?: string | null; gun?: boolean;
+export interface PerfMessage { type: "perf"; antialias?: boolean; shadows?: boolean; pickups?: boolean; effects?: boolean; map?: boolean; tags?: boolean; ragdolls?: boolean; colorShaders?: string | null; gun?: boolean;
   /** look checks (refused online): every player holds this weapon id; null: their own */
   heldWeapon?: number | null }
 /** The player's ev.io view settings (first person): field of view, zoomed fields of view, gun options. */
@@ -86,7 +86,8 @@ export interface TraceMessage { type: "trace"; frames: number }
 export interface AvatarsMessage { type: "avatars"; present: string[]; added: { id: string; picture: ImageBitmap }[] }
 export type RenderIn = AvatarsMessage | InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage | TraceMessage | FullMapMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
-export interface RenderStats { type: "stats"; /** pixel ratio, width, height drawn */ resolution?: number[]; gpuFrameMs?: number; stalls?: Stall[]; mapSteps?: [string, number][]; built?: [number, string][];
+export interface RenderStats {
+  /** anti-aliasing now */ antialias?: boolean; type: "stats"; /** pixel ratio, width, height drawn */ resolution?: number[]; gpuFrameMs?: number; stalls?: Stall[]; mapSteps?: [string, number][]; built?: [number, string][];
   /** what three holds on the graphics card (diagnose) */ memory?: { textures: number; geometries: number; targets: number; mb: number; skins: number; weapons: number }; backend: string; fps: number; frameMs: number; gapMax?: number; workMax?: number; slowFrames?: number; fetchedFiles?: number; /** server states waiting to be drawn */ behind?: number; renderMs?: number; updateMs?: number; mixerMs?: number; gpuMs?: number; drawCalls: number; triangles: number; players: number; map: string; status: string; mapStats?: unknown; following?: string; mode: string; pickups?: { shown: number; draws: number }; tags?: { shown: number; draws: number }; flashes?: { shown: number; draws: number; fired: number }; ragdolls?: number; dead?: number; collisionTris?: number; timeline?: Record<string, unknown>; rawCache?: unknown; gpuTimer?: string; billboards?: { slots: number; shown: number }; projectiles?: number; projectilesMax?: number;
   /** the weapon models players hold now ("path#colour shader": how many), and the one in first person (M4 4.4 look checks) */
   held?: Record<string, number>; gun?: string }
@@ -1393,11 +1394,11 @@ function render() {
   }
   if (now - statsAt >= 1000) {
     gpuFrameMs = gpuTimer?.take() ?? null;
-    if (viewSettings.autoResolution && drawOn && status === "map ready" && autoResolution.second((frames * 1000) / (now - statsAt), gpuFrameMs)) resize(cssW, cssH, displayRatio);
+    if (viewSettings.autoResolution && drawOn && status === "map ready" && autoResolution.second((frames * 1000) / (now - statsAt), gpuFrameMs)) { setAntialias(autoResolution.antialias); if (renderer.getPixelRatio() !== pixelRatio()) resize(cssW, cssH, displayRatio); }
     const info = renderer.info.render;
     const s: RenderStats = {
       type: "stats", backend, fps: Math.round((frames * 1000) / (now - statsAt)), frameMs: +(frameMsSum / frames).toFixed(2),
-      gapMax: Math.round(gapMax), workMax: Math.round(workMax), slowFrames, fetchedFiles, behind: clock.backlog,
+      antialias: ((renderer as unknown as { _samples: number })._samples > 0), gapMax: Math.round(gapMax), workMax: Math.round(workMax), slowFrames, fetchedFiles, behind: clock.backlog,
       renderMs: +(renderMsSum / frames).toFixed(2), updateMs: +(updateMsSum / frames).toFixed(2), mixerMs: +(CharacterInstance.mixerMs / frames).toFixed(2), gpuMs: gpuMs === undefined ? undefined : +gpuMs.toFixed(2),
       gpuTimer: gpuTiming ? ((renderer.backend as any).device?.features?.has("timestamp-query") ? "timestamp-query" : "unavailable") : undefined,
       drawCalls: info.drawCalls, triangles: info.triangles, players: characters.size, map: mapName, status, mapStats,
@@ -1441,6 +1442,7 @@ async function init(m: InitMessage) {
   };
   prefetch(DEFAULT_SKIN); prefetch(DEFAULT_ANIM);
   renderer = new THREE.WebGPURenderer({ canvas: m.canvas as unknown as HTMLCanvasElement, antialias: m.antialias !== false, forceWebGL: m.forceWebGL, trackTimestamp: !!m.gpuTiming });
+  autoResolution.wanted = autoResolution.antialias = m.antialias !== false;
   gpuTiming = !!m.gpuTiming;
   await renderer.init();
   mark("renderer");
@@ -1489,6 +1491,14 @@ function resize(w: number, h: number, dpr: number) {
   camera.updateProjectionMatrix();
 }
 
+/**
+ * Anti-aliasing on or off on the running renderer. three has no call for it: it reads _samples at every frame
+ * and makes its buffers and pipelines again when it changed (no gap over 14 ms on a Radeon 780M: tools/aa-check.ts).
+ */
+function setAntialias(on: boolean) {
+  if (backend === "WebGPU") (renderer as unknown as { _samples: number })._samples = on ? 4 : 0;
+}
+
 /** The map's shadows on or off (a map built with them off gets them with the next map, as in ev.io). */
 function setShadows(on: boolean) {
   for (const o of mapObjects) if ((o as THREE.DirectionalLight).isDirectionalLight && o.userData.castsShadow !== false) {
@@ -1506,6 +1516,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
   else if (m.type === "draw") { drawOn = m.on; loop(); }
   else if (m.type === "perf") {
     if (m.shadows !== undefined) setShadows(m.shadows);
+    if (m.antialias !== undefined) setAntialias(m.antialias);
     if (m.pickups !== undefined && pickups) pickups.group.visible = m.pickups;
     if (m.gun !== undefined) gunOn = m.gun;
     if (m.effects !== undefined) effectsOn = m.effects;
@@ -1536,6 +1547,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
     viewSettings = m.settings; viewWeaponPath = "";
     if (!renderer) return;
     if (pixelRatio() !== ratio) resize(cssW, cssH, displayRatio);
+    setAntialias(viewSettings.autoResolution ? autoResolution.antialias : autoResolution.wanted);
     if (!!viewSettings.disableShadows !== off) { shadows = !viewSettings.disableShadows; setShadows(shadows); }
   }
   else if (m.type === "camera") {
