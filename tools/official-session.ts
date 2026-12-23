@@ -93,6 +93,8 @@ const sample = async () => {
   const t = s.takeover;
   const row: Record<string, unknown> = { t: Math.round((Date.now() - startedAt) / 1000), playing: t ? "ours" : "ev.io", page: s.page, render: t ? s.render : undefined, arrival: s.live };
   if (t) row.queue = { starved: t.starved - (lastTake?.starved ?? t.starved), skipped: t.skipped - (lastTake?.skipped ?? t.skipped), corrections: t.corrections - (lastTake?.corrections ?? t.corrections) };
+  // what differed at each new correction (the page keeps the last 40)
+  if (t) { const n = Math.min(t.diffs?.length ?? 0, t.corrections - (lastTake?.corrections ?? t.corrections)); if (n > 0) row.diffs = t.diffs.slice(-n); }
   lastTake = t;
   timeline.push(row);
 };

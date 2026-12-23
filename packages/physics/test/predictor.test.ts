@@ -165,3 +165,30 @@ test("Instagib and Mayhem refill their weapon every tick", () => {
   p.step(0, [frame([])], 1);
   assert.deepEqual([p.heldSlot("clip"), p.heldSlot("ammo")], [99, 9999]);
 });
+
+test("the sprint's stamina is ours, not the server's old one; the server's difference is taken over without a correction", () => {
+  // stand-in sprint: like ev.io's (starts above 0.15, 0.006 a tick), its refill after the movement
+  const phys: Physics = { ...fake, tickMovement: (_s, ps, frames) => {
+    const f = (frames as { held: Set<number> }[])[0];
+    if (f.held.has(7) && (ps.Q2xg3ev || ps.Qwhpz0q > 0.15) && ps.Qwhpz0q > 0) { ps.Q2xg3ev = true; ps.Qwhpz0q -= 0.006; } else ps.Q2xg3ev = false;
+    if (!ps.Q2xg3ev) ps.Qwhpz0q = Math.min(ps.Qwhpz0q + 0.0045, 1);
+  } };
+  const at = { id: "a", position: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0, grounded: true, health: 1, deadCounter: 0 };
+  const start = (refillFirst: boolean, mana: number) => {
+    const p = new Predictor(phys, world, { dataById: {} }, names.names); p.refillFirst = refillFirst;
+    p.reset({ ...at, mana }); p.server = { player: { ...at, mana }, ticksLeft: 999, tick: 10, matchState: 0 }; return p;
+  };
+  const near = (a: unknown, b: number) => assert.ok(Math.abs(Number(a) - b) < 1e-9, `${a} is not ${b}`);
+  const p = start(false, 0.5); // the server's view stays at 0.5: older than ours
+  for (let t = 0; t < 4; t++) p.step(t, [frame([7])], 10 + t);
+  near(p.get("mana"), 0.5 - 4 * 0.006);
+  assert.equal(p.reconcile(1, { ...at, sprinting: true, mana: 0.5 - 2 * 0.006 + 0.1 }), "");
+  near(p.get("mana"), 0.6 - 4 * 0.006);
+  // 0.1495: the UI Enhancer's server waits a tick, ev.io's refills first and starts at once (seen on an official server: 0.148)
+  const sim = start(false, 0.1495); sim.step(0, [frame([7])], 10);
+  assert.equal(!!sim.get("sprinting"), false); near(sim.get("mana"), 0.154);
+  const evio = start(true, 0.1495); evio.step(0, [frame([7])], 10);
+  assert.equal(!!evio.get("sprinting"), true); near(evio.get("mana"), 0.148);
+  evio.step(1, [frame([])], 11); near(evio.get("mana"), 0.148); // (stopping: no refill in that tick, it was sprinting before)
+  evio.step(2, [frame([])], 12); near(evio.get("mana"), 0.1525);
+});

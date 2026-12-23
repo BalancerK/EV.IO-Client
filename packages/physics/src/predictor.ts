@@ -54,6 +54,8 @@ export const COMPARED = ["equippedWeaponId", "position", "grounded", "yaw", "pit
 const TOLERANCE = 1e-4;
 /** shown with a position correction */
 const motion = (p: Record<string, any>) => { const f = (n: unknown) => (Number(n) || 0).toFixed(3); return `yaw ${f(p.yaw)}, at ${f(p.position?.x)} ${f(p.position?.y)} ${f(p.position?.z)}, velocity ${f(p.velocity?.x)} ${f(p.velocity?.y)} ${f(p.velocity?.z)}`; };
+/** ev.io's GameConstants.MANA_REG_RATE: stamina back per tick while not sprinting */
+const MANA_REG_RATE = 0.0045;
 const RING = 20, SHIP_GLIDE_RANGE = 120;
 // ev.io's GameConstants for planting, defusing and reviving (metres; ticks at time scale 1), and its input actions
 export const PLANT_TICKS = 80, DEFUSE_TICKS = 200, BOMB_PLANT_DISTANCE = 16, BOMB_DEFUSE_DISTANCE = 3, RESURRECTION_RANGE = 3;
@@ -116,6 +118,12 @@ export class Predictor {
   private readonly held = new Set<number>();
   private readonly pressed = new Set<number>();
 
+  /**
+   * ev.io's PlayerState.tick refills the sprint's stamina before the movement decides on sprinting; the movement
+   * code as the UI Enhancer's server runs it (and as we load it) does so after. True on ev.io's own servers: a
+   * sprint waiting for its 0.15 starts a tick earlier there.
+   */
+  refillFirst = false;
   /** the room's time scale (roomParams.timeScale): weapon timings are in ticks at scale 1 */
   timeScale = 1;
 
@@ -210,7 +218,11 @@ export class Predictor {
   private applyServer(ps: Ps, c: ServerContext | null, serverTick: number): boolean {
     if (!c) return true;
     const V = this.phys._THREE.Vector3;
-    for (const k of SERVER_OWNED) this.assign(ps, k, c.player[k], V);
+    // Our own difference from ev.io: the sprint's stamina (mana) of a living player is predicted, not taken. The
+    // server's is as old as the connection is slow, and a sprint starts only above 0.15: slide jumping, which
+    // lives near that limit, started its sprints on other ticks than the server. reconcile() keeps it right.
+    const alive = Number(c.player.health) > 0 && !(Number(c.player.deadCounter) > 0) && Number.isFinite(ps[this.toQ.mana]);
+    for (const k of SERVER_OWNED) if (k !== "mana" || !alive) this.assign(ps, k, c.player[k], V);
     if (c.matchState === 1 || c.matchState === 2) { this.stats.held++; this.stats.heldWhy = `matchState ${c.matchState}`; return false; }
     // held only when the round's time is known to be out (an unknown tick does not stop the player)
     const run = !(c.ticksLeft - (serverTick - c.tick) <= 0);
@@ -248,10 +260,19 @@ export class Predictor {
     const mine = this.ring[i].after.position as XYZ | undefined, theirs = server.position as XYZ | undefined;
     if (mine && theirs) this.stats.maxError = Math.max(this.stats.maxError, Math.hypot(mine.x - theirs.x, mine.y - theirs.y, mine.z - theirs.z));
     const diff = this.compare(this.ring[i].after, server);
-    if (!diff) return "";
+    if (!diff) {
+      // stamina changed by the server (a pickup, a tick it ran alone): only the difference is taken over
+      const off = Number(server.mana) - Number(this.ring[i].after.mana), mana = this.toQ.mana;
+      if (Math.abs(off) > 1e-6) {
+        for (let j = i; j < this.ring.length; j++) this.ring[j].after.mana = Math.min(1, Number(this.ring[j].after.mana) + off);
+        this.ps[mana] = Math.min(1, this.ps[mana] + off);
+      }
+      return "";
+    }
     this.stats.corrections++;
     this.stats.lastDiff = diff.startsWith("pitchOffset")
       ? `${diff} (shot counter ${this.ring[i].after.ticksSinceLastShot} vs ${server.ticksSinceLastShot}, recoil max ${this.ring[i].after.camKnockbackMax} vs ${server.camKnockbackMax})`
+      : diff.startsWith("sprinting") ? `${diff} (stamina ${this.ring[i].after.mana} vs ${server.mana}, before ${this.ring[i - 1]?.after.mana} ${this.ring[i - 1]?.after.sprinting} ${this.ring[i - 1]?.after.crouching}, crouching ${this.ring[i].after.crouching}, grounded ${this.ring[i].after.grounded}, weapon ${server.equippedWeaponId}, keys ${this.ring.slice(Math.max(0, i - 1), i + 2).map((e) => e.frames.map((f) => f.held.join(".")).join(",")).join(" | ")})`
       : diff.startsWith("position") && diff.length < 90 ? `${diff} (${motion(this.ring[i].after)} vs ${motion(server)})` : diff;
     // ev.io: take the server's player wholesale, then replay the inputs after the echoed tick
     this.ps = this.fromServer(server);
@@ -288,6 +309,7 @@ export class Predictor {
     // not compared: shown with a pitchOffset correction (the recoil's state)
     out.ticksSinceLastShot = ps[this.toQ.ticksSinceLastShot];
     out.camKnockbackMax = ps[this.toQ.camKnockbackMax];
+    out.mana = ps[this.toQ.mana]; // the sprint's stamina
     const v = ps[this.toQ.velocity]; if (v) out.velocity = { x: v.x, y: v.y, z: v.z };
     return out;
   }
@@ -378,14 +400,19 @@ export class Predictor {
     const gs = { Qbu40n9: server?.matchState ?? 1, Qwhlcfo: serverTick, Qsvkg5s: this.settings };
     // every player's capsule into the collision world (sim: _syncPhysWorldCapsules)
     const all = { ...this.peers, [ps.Q7q6byi]: ps };
-    const sync = { Qa7phk3: all, Qbu40n9: 1 };
+    // (with the round's state: in 4, battle royale's countdown, the ship's doors are solid)
+    const sync = { Qa7phk3: all, Qbu40n9: server?.matchState === 4 ? 4 : 1 };
     (this.world as { Qcw4fab(s: unknown[], t: number, id: unknown): void }).Qcw4fab([sync, sync], 0, ps.Q7q6byi);
+    const refill = this.refillFirst && Number.isFinite(ps[N.mana]);
+    if (refill && !ps[N.sprinting]) ps[N.mana] = Math.min(ps[N.mana] + MANA_REG_RATE * this.timeScale, 1);
+    const refilled = ps[N.mana];
     this.phys.tickRecoilPitch(ps, gs);
     switchWeapons(ps, held, pressed, weapons, this.timeScale);
     const wasGrounded = !!ps[N.grounded];
     // planting, defusing or reviving: no steps, jump or teleport
     const input = busy ? { held: new Set([...held].filter((a) => !MOVE_ACTIONS.includes(a))), pressed: new Set([...pressed].filter((a) => a !== JUMP && a !== TELEPORT)) } : { held, pressed };
     this.phys.tickMovement(this.settings, ps, this.phys.makeRawFrames([input]), this.world, gs, this.mode, this.weapons);
+    if (refill && !ps[N.sprinting]) ps[N.mana] = refilled; // (its own refill, after the movement, taken back)
     if (this.portals.length && !this.mode?.disableMapTeleporters) {
       const m = { position: ps[N.position], velocity: ps[N.velocity], yaw: ps[N.yaw] };
       const r = stepPortals(m, ps[N.lastCollidingTP], this.portals, !!this.mode?.battleRoyale);

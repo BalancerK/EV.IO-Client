@@ -97,7 +97,7 @@ function reset() {
 
 let behind: number | null = null;
 function onTap(e: TapEvent) {
-  if (e.kind === "open") { stats.connections++; reset(); sinceOpen = 0; openLog.length = 0; return; }
+  if (e.kind === "open") { stats.connections++; reset(); takeover.official = e.official; sinceOpen = 0; openLog.length = 0; return; }
   if (e.kind === "close") { if (takeover.active) { takeover.stop(); post({ type: "takeover", started: false, stats: takeover.stats }); } return; }
   if (e.kind === "sent") {
     // how far ev.io's game is behind the newest state at its latest tick

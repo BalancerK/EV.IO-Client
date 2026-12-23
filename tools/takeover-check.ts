@@ -644,6 +644,39 @@ try {
       await page.waitForTimeout(1500); await scene("all down"); await shot("ship-gone");
       await hook(`({ brAgain }) => { brAgain(); }`); await page.waitForTimeout(1500); await scene("next countdown");
     }],
+    // slide jumping, as a player keeps their speed: sprint, slide (C stays down), jump at each landing, Shift tapped
+    // at some of them. EVIO_JUMP_LATE=ms after the landing seen
+    ["slidejump", async () => {
+      await running();
+      const me = () => page.evaluate(async () => { const p = (await (globalThis as any).__evioClient.players()).find((q: any) => q.local); return { g: p?.grounded as boolean, x: p?.x as number, z: p?.z as number }; });
+      const c0 = await counts(), late = Number(process.env.EVIO_JUMP_LATE ?? 0); let jumps = 0, way = 0, last = await me();
+      await page.keyboard.down("ShiftLeft"); await page.keyboard.down("KeyW"); await page.waitForTimeout(900);
+      await page.keyboard.down("KeyC"); await page.waitForTimeout(150);
+      const end = Date.now() + 1000 * seconds; let was = true, turn = 0;
+      while (Date.now() < end) {
+        const m = await me(), d = Math.hypot(m.x - last.x, m.z - last.z); if (d < 10) way += d; last = m;
+        if (m.g && (!was || jumps === 0 || Math.random() < 0.15)) {
+          if (late) await page.waitForTimeout(late);
+          if (jumps % 3 === 2) { await page.keyboard.up("ShiftLeft"); await page.keyboard.down("ShiftLeft"); }
+          await page.keyboard.press("Space", { delay: 40 }); jumps++;
+          if (++turn % 4 === 0) { await page.mouse.move(640 + (turn % 8 ? 260 : 0), 360, { steps: 6 }); }
+        }
+        was = m.g; await page.waitForTimeout(12);
+      }
+      await page.keyboard.up("KeyC"); await page.keyboard.up("KeyW"); await page.keyboard.up("ShiftLeft");
+      const c1 = await counts(); console.log(`slidejump: ${jumps} jumps, ${way.toFixed(0)} m, corrections ${c1.corrections - c0.corrections} of ${c1.checked - c0.checked}`);
+      for (const x of (await state(page)).stats.diffs ?? []) console.log("  slidejump correction", x);
+    }],
+    // battle royale's countdown (EVIO_START_MODE=last_man_standing): walking into the ship's closed doors, solid only then
+    ["shipdoor", async () => {
+      const c0 = await counts(), at = async () => page.evaluate(async () => { const c = (globalThis as any).__evioClient, p = (await c.players()).find((q: any) => q.local); return [c.stats.live?.matchState, ...[p.x, p.y, p.z].map((v: number) => +v.toFixed(1))].join(" "); });
+      for (const k of ["KeyW", "KeyA", "KeyS", "KeyD"]) {
+        await hook(`({ me, move }) => move(me, -8.4, 539.1, -14.6)`); await page.waitForTimeout(500); const a = await counts();
+        await page.keyboard.down(k); await page.waitForTimeout(2500); await page.keyboard.up(k); await page.waitForTimeout(300);
+        const b = await counts(); console.log(`shipdoor ${k}: state and place`, await at(), "corrections", b.corrections - a.corrections, "of", b.checked - a.checked);
+      }
+      const c1 = await counts(); console.log("shipdoor total corrections", c1.corrections - c0.corrections, "of", c1.checked - c0.checked);
+    }],
     // shadows switched off and on again: drawn anew after their working images were freed
     ["shadows", async () => {
       const mem = () => page.evaluate(() => (globalThis as any).__evioClient.stats.render?.memory);

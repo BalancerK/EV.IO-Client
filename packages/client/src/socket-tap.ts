@@ -16,7 +16,7 @@
 import { TickShift } from "./tick-shift.ts";
 
 export type TapEvent =
-  | { kind: "open"; url: string }
+  | { kind: "open"; url: string; /** a real connection to another machine: ev.io's own server, not the UI Enhancer's */ official: boolean }
   | { kind: "close" }
   | { kind: "text"; data: string }
   | { kind: "binary"; data: ArrayBuffer }
@@ -111,7 +111,7 @@ export function installSocketTap(emit: (e: TapEvent) => void): SocketGate {
     // Only the newest game socket is passed on (M4 4.4): ev.io opens a room's socket before the last one
     // (its home page's game behind the menu) has closed, and a late packet of the old one decoded into the
     // new room's fresh state left its tick NaN for good; a late close ended a takeover
-    sock.addEventListener("open", () => { if (current === sock) emit({ kind: "open", url }); });
+    sock.addEventListener("open", () => { if (current === sock) emit({ kind: "open", url, official: network(sock) && !/^wss?:\/\/(localhost|127\.|\[::1\]|10\.|192\.168\.)/i.test(url) }); });
     sock.addEventListener("close", () => { if (current === sock) { emit({ kind: "close" }); current = null; ownSend = null; } });
     sock.addEventListener("message", (ev: { data: unknown }) => {
       if (current !== sock) return;
