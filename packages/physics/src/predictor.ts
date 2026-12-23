@@ -56,7 +56,8 @@ const TOLERANCE = 1e-4;
 const motion = (p: Record<string, any>) => { const f = (n: unknown) => (Number(n) || 0).toFixed(3); return `yaw ${f(p.yaw)}, at ${f(p.position?.x)} ${f(p.position?.y)} ${f(p.position?.z)}, velocity ${f(p.velocity?.x)} ${f(p.velocity?.y)} ${f(p.velocity?.z)}`; };
 /** ev.io's GameConstants.MANA_REG_RATE: stamina back per tick while not sprinting */
 const MANA_REG_RATE = 0.0045;
-const RING = 20, SHIP_GLIDE_RANGE = 120;
+// RING: ticks kept to correct against, as many as ev.io (its tickHistory): at 20, answers over a second old could not
+const RING = 100, SHIP_GLIDE_RANGE = 120;
 // ev.io's GameConstants for planting, defusing and reviving (metres; ticks at time scale 1), and its input actions
 export const PLANT_TICKS = 80, DEFUSE_TICKS = 200, BOMB_PLANT_DISTANCE = 16, BOMB_DEFUSE_DISTANCE = 3, RESURRECTION_RANGE = 3;
 const BOMB_PLANT_LEASH = 18, BOMB_DEFUSE_LEASH = 5, RESURRECTION_LEASH = 5, WPN_BOMB = 635, WPN_SWORD = 262, WPN_LASER = 9;

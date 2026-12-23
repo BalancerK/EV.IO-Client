@@ -729,6 +729,15 @@ try {
       console.log("next match:", JSON.stringify(await now()));
       if (!baseline) { await page.evaluate(() => document.exitPointerLock()); await page.waitForTimeout(600); console.log("lock lost in play:", JSON.stringify(await now())); await page.mouse.click(640, 360); await page.waitForTimeout(2500); console.log("back:", JSON.stringify(await now())); }
     }],
+    ["swordhit", async () => {
+      // the sword on a bot held in front of us (EVIO_SWORD_M: its distance, 2 m): each server hit should be predicted
+      await running(); await page.keyboard.press("KeyZ"); await page.waitForTimeout(900);
+      console.log("bot:", await hook(`({ me, bots, move }) => { const b = bots[0]; if (!b) return "none"; const d = ${Number(process.env.EVIO_SWORD_M ?? 2)}; globalThis.__pin = setInterval(() => { const p = me.playerState.position, y = me.playerState._ps.Qqg4go0; b.playerState.healthPoints = 100; move(b, p.x - Math.sin(y) * d, p.y, p.z - Math.cos(y) * d); }, 10); return "held at " + d + " m"; }`));
+      await page.waitForTimeout(600);
+      const h0 = await counts(); await page.mouse.down(); await page.waitForTimeout(400); await shot("swordhit"); await page.waitForTimeout(3600); await page.mouse.up(); await page.waitForTimeout(1800);
+      const h1 = await counts(); console.log("sword hits:", JSON.stringify(h0.hits), "->", JSON.stringify(h1.hits), "shots", h0.shots, "->", h1.shots);
+      await hook(`() => { clearInterval(globalThis.__pin); }`);
+    }],
     ["pickup", async () => {
       // the shotgun picked up with 3 rounds: the wheel reaches it at once, and it goes when they are spent
       await running(); await page.waitForTimeout(800);
