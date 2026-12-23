@@ -14,8 +14,11 @@
 //   mode:         "pip" | "full" | "off"
 //   physicsBase:  where the movement code is (the UI Enhancer's sim/: physics_extracted.js and the
 //                 three.js build it imports); without it there is no takeover
-//   takeover:     take over as soon as it can (harness) }
-// Later the UI Enhancer 4.0 loads this from its own files instead of codeBase.
+//   takeover:     take over as soon as it can (harness)
+//   player:       in the UI Enhancer (apps/extension): we play whenever ev.io's menu is closed, F3 shows our
+//                 numbers, F8 is only a way back to ev.io; F7, F9 and the developer calls are off
+//   ready:        promise of { codeBase, physicsBase }, waited for before anything starts
+//   failed:       told why the client could not start }
 import { installSocketTap, type TapEvent } from "../../packages/client/src/socket-tap.ts";
 import { InputReader, readInputConfig, readViewSettings } from "../../packages/client/src/input.ts";
 import { CrosshairView } from "../../packages/client/src/crosshair.ts";
@@ -32,14 +35,15 @@ import { buildProblem, evioBuild } from "../../packages/client/src/guards.ts";
 
 type Mode = "pip" | "full" | "off";
 const g = globalThis as any;
-const config = { codeBase: "http://127.0.0.1:5178/", mirrorCamera: false, debugBodies: false, mode: "pip" as Mode, physicsBase: "", takeover: false, harness: false, diagnose: false, catchUp: true, ...(g.__EVIO_CLIENT__ ?? {}) };
+const config = { codeBase: "http://127.0.0.1:5178/", mirrorCamera: false, debugBodies: false, mode: "pip" as Mode, physicsBase: "", takeover: false, player: false, harness: false, diagnose: false, catchUp: true, ...(g.__EVIO_CLIENT__ ?? {}) };
 
 let net: Worker | null = null;
 // the UI Enhancer's asset cache setting (its Lobbies panel toggle)
 const rawCacheOn = () => { try { return localStorage.getItem("evioAssetCache") !== "0"; } catch { return true; } };
 const early: TapEvent[] = [];
 const forward = (e: TapEvent) => net!.postMessage({ type: "tap", event: e }, e.kind === "binary" || e.kind === "sent" ? [e.data] : []);
-const gate = installSocketTap((e) => { if (e.kind === "open" || e.kind === "close") queueMicrotask(() => onSocket()); return net ? forward(e) : early.push(e); });
+let dead = false; // could not start: nothing is kept for workers that will never come
+const gate = installSocketTap((e) => { if (dead) return; if (e.kind === "open" || e.kind === "close") queueMicrotask(() => onSocket()); return net ? forward(e) : early.push(e); });
 let onSocket = () => {};
 const frames = installFrameThrottle();
 const raf = frames.native;
@@ -78,6 +82,7 @@ async function workerFrom(name: string): Promise<Worker> {
 }
 
 async function start() {
+  if (config.ready) Object.assign(config, await config.ready);
   const [netWorker, render, hud] = await Promise.all([workerFrom("live-worker.js"), workerFrom("render-worker.js"), workerFrom("hud-worker.js").catch(() => null)]); // no HUD: the client still runs
   net = netWorker;
   const channel = new MessageChannel();
@@ -171,6 +176,22 @@ async function start() {
     "html.evio-client-kept.in_menu #canvas{opacity:0!important}html.evio-client-kept.in_menu :is(#evio-client-canvas,#evio-client-hud,#evio-client-label){z-index:-1!important}";
   document.documentElement.append(canvas, hudCanvas, label);
   let mode: Mode = config.mode;
+  // F3 in the extension: our numbers, under ev.io's frame rate and ping lines (whichever are shown)
+  let debugOn = false;
+  const placeLabel = () => {
+    const shown = debugOn && !inMenu();
+    label.style.display = shown ? "block" : "none";
+    if (!shown) return;
+    // (not playing, our worker draws nothing and sends no numbers)
+    if (!gate.on && !viewKept) label.textContent = "EV.IO Client · ev.io's own client is playing" + (takeoverNote ? "\n" + takeoverNote : "") + (auto ? "\nstarting" : "\nF8: play with ours   [F3]");
+    const lines = [fpsLine, document.getElementById("fps_div"), document.getElementById("ping_div")]
+      .filter((d): d is HTMLDivElement => !!d && getComputedStyle(d).display !== "none").map((d) => d.getBoundingClientRect()).filter((r) => r.height > 0);
+    const bottom = Math.max(64, ...lines.map((r) => r.bottom + 6)), left = Math.min(...lines.map((r) => r.left));
+    const right = lines.length > 0 && left > innerWidth / 2;
+    Object.assign(label.style, { top: bottom + "px", bottom: "auto", left: right ? "auto" : (lines.length ? Math.max(4, left) : 8) + "px", right: right ? "8px" : "auto" });
+  };
+  // the extension plays by itself, until the player presses F8 or something went wrong
+  let auto = config.player;
   const layout = () => {
     // (hidden: at full size already, so a takeover neither resizes nor shows a small frame stretched)
     const full = mode !== "pip";
@@ -180,12 +201,17 @@ async function start() {
       width: full ? "100vw" : "36vw", height: full ? "100vh" : "calc(36vw * 9 / 16)", border: full ? "none" : "1px solid rgba(255,255,255,.4)",
     });
     render.postMessage({ type: "draw", on: mode !== "off" } satisfies RenderIn); // hidden: no drawing at all
+    if (config.player) { placeLabel(); return; }
     Object.assign(label.style, { display: mode === "off" ? "none" : "block", right: full ? "auto" : "12px", left: full ? "8px" : "auto", top: full ? "64px" : "auto", bottom: full ? "auto" : `calc(36vw * 9 / 16 + 16px)` });
   };
   layout();
   addEventListener("keydown", (e) => {
+    if (config.player && e.code === "F3") { e.preventDefault(); if (!e.repeat) { debugOn = !debugOn; placeLabel(); } return; }
+    if (config.player && e.code === "F8" && !e.repeat) { auto = !auto; if (auto) say("WebGPU accelerator: on"); else say("WebGPU accelerator: off until F8 or a refresh"); }
+    if (config.player && e.code === "F9") return;
+    if (config.player && e.code === "F8" && auto) { e.preventDefault(); if (!e.repeat) watchMenu(); return; }
     if (e.code === "F9") { resumeAfterMenu = false; if (viewKept) dropView(); else if (gate.on) giveBack("F9"); else { mode = mode === "pip" ? "full" : mode === "full" ? "off" : "pip"; layout(); } }
-    if (e.code === "F8" && !e.repeat) { resumeAfterMenu = false; if (viewKept) { wantTakeover = false; dropView(); } else if (gate.on) giveBack("F8"); else if (wantTakeover) { wantTakeover = false; takeoverNote = ""; say("EV.IO Client: takeover cancelled"); } else { askTakeover(); if (!wantTakeover) say("EV.IO Client: " + takeoverNote); } }
+    if (e.code === "F8" && !e.repeat) { resumeAfterMenu = false; if (viewKept) { wantTakeover = false; dropView(); } else if (gate.on) giveBack("F8"); else if (config.player && !wantTakeover) { /* ev.io plays already */ } else if (wantTakeover) { wantTakeover = false; takeoverNote = ""; say("EV.IO Client: takeover cancelled"); } else { askTakeover(); if (!wantTakeover) say("EV.IO Client: " + takeoverNote); } }
   }, true);
 
   const scoreboard = (on: boolean) => document.getElementById("statsTableDivCont")?.classList.toggle("isVisibleByTab", on);
@@ -199,7 +225,7 @@ async function start() {
   toast.style.cssText = "position:fixed;left:50%;top:18%;transform:translateX(-50%);z-index:2147483647;font:14px/1.5 system-ui,sans-serif;color:#fff;background:rgba(0,0,0,.75);padding:6px 14px;border-radius:6px;pointer-events:none;display:none";
   document.documentElement.append(toast);
   let toastUntil = 0;
-  const say = (text: string) => { toast.textContent = text; toast.style.display = "block"; toastUntil = performance.now() + 3000; };
+  const say = (text: string, ms = 3000) => { toast.textContent = text; toast.style.display = "block"; toastUntil = performance.now() + ms; };
   // ev.io's menu during a takeover (a new map in battle royale, CLICK TO PLAY): ev.io plays its menu and
   // restarts its tick count, so we give the game back and take over again once it is back in the match,
   // which starts our ticks from its new count (step 3.7b)
@@ -211,14 +237,17 @@ async function start() {
     const menu = document.documentElement.classList.contains("in_menu");
     if (toastUntil && performance.now() > toastUntil) { toastUntil = 0; toast.style.display = "none"; }
     // F8 before the game was ready (the map or movement code loading, still in the menu): asked again until it is
-    if (wantTakeover && !gate.on && performance.now() > askedAt + (viewKept ? 200 : 1000)) askTakeover();
+    if (wantTakeover && !gate.on && !(auto && menu) && performance.now() > askedAt + (viewKept ? 200 : 1000)) askTakeover();
     if (gate.on && menu) { giveBack("ev.io's menu", liveStats?.joinState === 4 && liveStats?.matchState === 0); resumeAfterMenu = true; }
-    else if (resumeAfterMenu && !gate.on && !menu && liveStats?.localId) askTakeover();
+    else if ((resumeAfterMenu || auto && !wantTakeover) && !gate.on && !menu && liveStats?.localId) askTakeover();
+    if (config.player) placeLabel();
     // the picture kept: not into another round or map, nor long after the menu if we do not get the game back
     if (menu || !viewKept) menuClosedAt = performance.now();
     if (viewKept && (liveStats?.matchState !== 0 || !resumeAfterMenu && !wantTakeover || performance.now() - menuClosedAt > 3000)) dropView();
   };
   setInterval(watchMenu, 250);
+  // (the menu closing is seen at once, so ev.io's own drawing is not on the screen for a moment first)
+  if (config.player) new MutationObserver(watchMenu).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
   // survival: ev.io writes "Your Best time" / "New best time!" under its (hidden) clock for logged-in players
   let bestShown = "";
   setInterval(() => {
@@ -265,7 +294,7 @@ async function start() {
   // the session record (M4): give-backs and why, with the takeover's numbers then; F7 saves it as JSON
   const record = { client: "evio-client", page: location.href.split("?")[0], started: new Date().toISOString(), build: null as string | null, takeovers: 0, givebacks: [] as { at: string; why: string; stats: unknown; live: unknown; held?: unknown; gun?: string }[] };
   addEventListener("keydown", (e) => {
-    if (e.code !== "F7" || e.repeat) return;
+    if (e.code !== "F7" || e.repeat || config.player) return;
     record.build = build();
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(record, null, 1)], { type: "application/json" }));
@@ -302,8 +331,8 @@ async function start() {
   function askTakeover() {
     askedAt = performance.now();
     if (!physics) return;
-    const problem = buildProblem(build());
-    if (problem) { takeoverNote = "no takeover: " + problem; wantTakeover = false; resumeAfterMenu = false; return; }
+    const problem = buildProblem(build()) ?? (config.player && renderStats?.backend === "WebGL 2" ? "no WebGPU" : null);
+    if (problem) { if (auto) { auto = false; say("WebGPU accelerator: ev.io's own client plays (" + problem + ")", 8000); } takeoverNote = "no takeover: " + problem; wantTakeover = false; resumeAfterMenu = false; return; }
     wantTakeover = true;
     let stored: string | null = null;
     try { stored = localStorage.getItem("ev_settings_k"); } catch { /* storage blocked: defaults */ }
@@ -335,7 +364,7 @@ async function start() {
       lockPointer();
       raf(sample);
     } else if (!m.started && gate.on) giveBack("the game socket closed");
-    else if (!m.started && wantTakeover && m.stats?.ready !== "ready") { takeoverNote = "takeover waits: " + m.stats?.ready; if (!viewKept) say(`EV.IO Client: waiting (${m.stats?.ready}); F8 cancels`); }
+    else if (!m.started && wantTakeover && m.stats?.ready !== "ready") { takeoverNote = "takeover waits: " + m.stats?.ready; if (!viewKept && !config.player) say(`EV.IO Client: waiting (${m.stats?.ready}); F8 cancels`); }
   }
   /** ev.io's drawing and HUD again, ours as before the takeover. */
   function dropView() {
@@ -346,6 +375,8 @@ async function start() {
   }
   function giveBack(why: string, keepView = false) {
     if (!gate.on) return;
+    // an error: ev.io's client for the rest of this visit, rather than failing again and again
+    if (auto && !keepView && !/^F8$|menu|socket/.test(why)) { auto = false; say("WebGPU accelerator stopped, ev.io's own client plays on: " + why + ". F8 tries again", 8000); }
     gate.on = false; frames.asleep = false; reader.usable = null;
     net!.postMessage({ type: "takeover", on: false });
     reader.releaseAll();
@@ -476,9 +507,11 @@ async function start() {
     if (ev.data.type === "crosshair") { crosshairView.update(ev.data.hide ? null : ev.data); return; }
     if (ev.data.type === "minimap") { minimapShown = ev.data.shown; minimapFull = ev.data.full; screenFx.setMinimap(minimapShown, minimapFull); if (gate.on) minimapHelp(minimapShown, minimapFull); return; }
     const s = renderStats, l = liveStats;
+    if (config.player) placeLabel();
+    if (config.player && (!debugOn || !gate.on)) return;
     label.textContent = `EV.IO Client · ${s ? `${s.backend} ${s.fps} fps ${s.frameMs} ms · ${s.map || "no map"} · ${s.players} players · ${s.status}` : "starting"}` +
-      (l ? `\nlive: ${l.packets} packets · scans stopped ${l.scansStopped} · you ${l.localId ?? "?"}` : "\nlive: waiting for the game socket") + "   [F9]" +
-      (gate.on && takeoverStats ? `\nplaying: tick ${takeoverStats.localTick} · ${takeoverStats.predicted} predicted · ${takeoverStats.corrections}/${takeoverStats.checked} corrected · max ${takeoverStats.maxError} m   [F8 give back]` : `\n${takeoverNote || "F8: play with this client"}`);
+      (l ? `\nlive: ${l.packets} packets · scans stopped ${l.scansStopped} · you ${l.localId ?? "?"}` : "\nlive: waiting for the game socket") + (config.player ? "   [F3]" : "   [F9]") +
+      (gate.on && takeoverStats ? `\nplaying: tick ${takeoverStats.localTick} · ${takeoverStats.predicted} predicted · ${takeoverStats.corrections}/${takeoverStats.checked} corrected · max ${takeoverStats.maxError} m   [F8 give back]` : `\n${takeoverNote || (auto ? "ev.io plays: starting" : "F8: play with this client")}`);
   };
 
   if (config.mirrorCamera) {
@@ -499,7 +532,7 @@ async function start() {
   // the harness keep it
   // (harness: set only by an init script before ev.io loads, i.e. a modified extension: the takeover check
   // in the user's own private official rooms, where no other human plays)
-  function devOnly<T>(f: () => T): T { if (gate.network && !config.harness) throw new Error("not in an online game"); return f(); }
+  function devOnly<T>(f: () => T): T { if ((gate.network || config.player) && !config.harness) throw new Error("not in an online game"); return f(); }
   g.__evioClient = {
     get record() { return { ...record, build: build() }; },
     get stats() { return { evioBehind, render: renderStats, live: liveStats, takeover: takeoverStats, pageFrames, sounds: audio.stats, soundError: audio.lastError, audioState: (audio as any).ctx?.state ?? "none", howler: !!g.Howler, howl: !!g.Howl }; },
@@ -510,7 +543,7 @@ async function start() {
     trace: (frames: number) => devOnly(() => new Promise((r) => { traceReply = r; send({ type: "trace", frames }); })),
     // online only shadows (ev.io's own settings turn those off): hiding the map, effects (smoke), pickups,
     // name tags or skins' colours could show more than ev.io does
-    perf(m: Omit<Extract<RenderIn, { type: "perf" }>, "type">) { if (gate.network && Object.keys(m).some((k) => k !== "shadows")) throw new Error("online only shadows can be set"); send({ type: "perf", ...m }); },
+    perf(m: Omit<Extract<RenderIn, { type: "perf" }>, "type">) { if ((gate.network || config.player) && Object.keys(m).some((k) => k !== "shadows")) throw new Error("online only shadows can be set"); send({ type: "perf", ...m }); },
     keys: () => ({ ...reader.config.keyCodeToActionMap }),
     takeover(on: boolean) { if (on) askTakeover(); else giveBack("asked"); },
     get socket() { return gate.network ? "network" : gate.local ? "local" : "none"; },
@@ -536,4 +569,4 @@ async function hudImages(): Promise<Extract<HudIn, { type: "images" }>> {
   return { type: "images", abilities, bullets };
 }
 
-start().catch((e) => { g.__evioClientError = String(e?.stack ?? e); console.error("[evio-client]", e); });
+start().catch((e) => { dead = true; early.length = 0; config.failed?.(String(e?.message ?? e)); g.__evioClientError = String(e?.stack ?? e); console.error("[evio-client]", e); });

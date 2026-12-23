@@ -68,7 +68,7 @@ export const colorShaderPatch = (value: string): FilePatch => ({
 export function makeHarnessExtension(dir: string, patches: BundlePatch[], filePatches: FilePatch[] = []): string {
   const ext = path.join(root, "work", dir);
   fs.rmSync(ext, { recursive: true, force: true });
-  for (const f of execFileSync("git", ["ls-files", "-z"], { cwd: enhancer, encoding: "utf8" }).split("\0").filter(Boolean)) {
+  for (const f of execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: enhancer, encoding: "utf8" }).split("\0").filter(Boolean)) {
     fs.mkdirSync(path.dirname(path.join(ext, f)), { recursive: true });
     fs.copyFileSync(path.join(enhancer, f), path.join(ext, f));
   }

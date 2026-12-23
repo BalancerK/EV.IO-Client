@@ -12,6 +12,7 @@
     "test": "node --test \"packages/*/test/*.test.ts\"",
     "extract:decoder": "node tools/extract-decoder.ts",
     "viewer": "node tools/viewer.ts",
+    "build:extension": "node tools/build-extension.ts",
     "viewer:build": "node tools/viewer.ts --build",
     "compare:readers": "node tools/compare-readers.ts",
     "parity": "node tools/parity-shot.ts",
