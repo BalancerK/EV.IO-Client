@@ -939,16 +939,19 @@ try {
       // battle royale (EVIO_START_MODE=last_man_standing): off the ship once the match runs, gliding down
       const live = () => page.evaluate(async () => { const c = (globalThis as any).__evioClient, p = (await c.players()).find((q: any) => q.local); return { ms: c.stats.live?.matchState, y: p?.y as number, health: p?.health as number }; });
       for (let i = 0; i < 60 && (await live()).ms !== 0; i++) await page.waitForTimeout(1000);
-      const c0 = await counts(), ys: string[] = [];
+      const c0 = await counts(), ys: string[] = [], apart: string[] = [];
+      // our own place against the last server state's, sideways (EVIO_JITTER: how far apart lag brings them)
+      const gap = () => page.evaluate(async () => { const c = (globalThis as any).__evioClient, p = (await c.players()).find((q: any) => q.local), o = (await c.probe()).camera.position; return Math.hypot(o[0] - p.x, o[2] - p.z).toFixed(0); });
       const top = (await live()).y;
       await page.keyboard.press("Space", { delay: 80 }); await page.waitForTimeout(250);
       console.log("glide start:", await hook("({ me, move }) => { const p = me.playerState.position; move(me, p.x + 100, p.y - 120, p.z); }")); // moved off the ship while in the air: one correction, ours to replay
       await page.keyboard.down("KeyW");
       if (process.env.EVIO_GLIDE_WEAPON) console.log("glide weapon:", await hook(`({ me }) => { const p = me.playerState, w = ${Number(process.env.EVIO_GLIDE_WEAPON)}; p.weaponList = [...new Set([...(p.weaponList || []), w])].sort((a, b) => a - b); p.equippedWeaponId = w; p.weaponSendCount = 20; }`));
-      for (let i = 0; i < 6; i++) { await page.waitForTimeout(1000); ys.push((await live()).y.toFixed(0)); if (i === 2) await shot("glide"); if (i === 2 && process.env.EVIO_GLIDE_WEAPON) { await page.mouse.down({ button: "right" }); await page.waitForTimeout(300); await shot("glide-aim"); console.log("aim:", await hook(`({ me }) => JSON.stringify([me.playerState._ps.Qgk2mcg, me.playerState.equippedWeaponId, [...(me.playerState.heldActions ?? [])]])`)); await page.waitForTimeout(1200); await shot("glide-aimed"); await page.mouse.up({ button: "right" }); } }
+      for (let i = 0; i < 6; i++) { await page.waitForTimeout(1000); ys.push((await live()).y.toFixed(0)); apart.push(await gap()); if (i === 2) await shot("glide"); if (i === 2 && process.env.EVIO_GLIDE_WEAPON) { await page.mouse.down({ button: "right" }); await page.waitForTimeout(300); await shot("glide-aim"); console.log("aim:", await hook(`({ me }) => JSON.stringify([me.playerState._ps.Qgk2mcg, me.playerState.equippedWeaponId, [...(me.playerState.heldActions ?? [])]])`)); await page.waitForTimeout(1200); await shot("glide-aimed"); await page.mouse.up({ button: "right" }); } }
       await page.keyboard.up("KeyW");
       console.log("glide: from", top.toFixed(0), "state", JSON.stringify(((await state(page)).stats.diffs ?? []).slice(-4)));
       const c1 = await counts();
+      console.log(`glide: metres from the server's place each second ${apart.join(" ")}; not matched ${(c1 as any).noMatch - (c0 as any).noMatch}`);
       console.log(`glide: heights each second ${ys.join(" ")}; ${c1.corrections - c0.corrections} corrections in ${c1.checked - c0.checked} ticks`);
     }],
     ["flag", async () => {
