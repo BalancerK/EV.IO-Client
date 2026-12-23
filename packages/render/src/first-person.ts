@@ -47,10 +47,10 @@ export function zoomLevel(p: FpPlayer, lerp: number, timeScale: number): number 
 
 export interface FovSettings { fov: number; horizontalFOV: boolean; zooms: Record<string, number> }
 /** ev.io's camera field of view (vertical, as three wants it). */
-export function fieldOfView(s: FovSettings, weapon: FirstPersonData | undefined, zoom: number, aspect: number): number {
+export function fieldOfView(s: FovSettings, weapon: FirstPersonData | undefined, zoom: number, aspect: number, zombie = false): number {
   const key = weapon?.customZoomSetting;
   const zoomed = key && typeof s.zooms[key] === "number" ? Math.min(s.zooms[key], s.fov) : s.fov;
-  const fov = s.fov + (zoomed - s.fov) * zoom;
+  const fov = zombie ? 120 : s.fov + (zoomed - s.fov) * zoom; // (a zombie sees 120 degrees)
   return s.horizontalFOV ? (2 * Math.atan(Math.tan((0.5 * fov * Math.PI) / 180) / aspect) * 180) / Math.PI : fov;
 }
 

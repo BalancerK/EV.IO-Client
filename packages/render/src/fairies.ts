@@ -3,22 +3,35 @@
 // with rain 1000 raindrops, else 50 fairies; none with the "disable fairy" setting. Each new tick they
 // drift (a random walk, snow and rain with a shared wind), fairies flicker, new ones fade in over 35
 // ticks, and an explosion (a projectile gone) pushes those within its area + 4 m away. Drawn between
-// ticks. ev.io's raindrops are crossed planes; ours are sprites (one batch for all, cheaper). ev.io
-// also blows them with the map's wind (roomParams.dust): not done here.
+// ticks. ev.io's raindrops are crossed planes; ours are sprites (one batch for all, cheaper). A room
+// with roomParams.dust also has ev.io's WindRenderer: 65 large faint dust clouds (6 to 10 m) turning and
+// blown by a wind (0.8 to 1.3 m a tick), which then blows the fairies too, at 0.35 of it.
 import * as THREE from "three/webgpu";
 import { SpriteBatch } from "./sprite-batch.ts";
 import { loadPublicTexture } from "./player-effects.ts";
 
-interface Config { minAlpha: number; maxAlpha: number; count: number; maxSpeed: number; minSpeedY: number; maxSpeedY: number; scaleMin: number; scaleMax: number; file: string; globalSpeed: boolean; flicker: boolean; range: number }
-const CONFIGS: Record<"fairy" | "snow" | "rain", Config> = {
+interface Config { minAlpha: number; maxAlpha: number; count: number; /** turns by up to this a tick */ spin?: number; maxSpeed: number; minSpeedY: number; maxSpeedY: number; scaleMin: number; scaleMax: number; file: string; globalSpeed: boolean; flicker: boolean; range: number }
+const CONFIGS: Record<"fairy" | "snow" | "rain" | "dust", Config> = {
   fairy: { minAlpha: 0.14, maxAlpha: 0.35, count: 50, maxSpeed: 0.05, minSpeedY: -0.05, maxSpeedY: 0.05, scaleMin: 0.48, scaleMax: 0.96, file: "fairy.png", globalSpeed: false, flicker: true, range: 30 },
   snow: { minAlpha: 0.4, maxAlpha: 0.5, count: 1000, maxSpeed: 0.02, minSpeedY: -0.05, maxSpeedY: -0.03, scaleMin: 0.096, scaleMax: 0.192, file: "snowflake_small.png", globalSpeed: true, flicker: false, range: 30 },
+  dust: { minAlpha: 0.02, maxAlpha: 0.035, count: 65, maxSpeed: 0.05, minSpeedY: -0.05, maxSpeedY: 0.05, scaleMin: 6, scaleMax: 10, file: "dust.png", globalSpeed: false, flicker: false, range: 30, spin: 0.1 },
   rain: { minAlpha: 0.25, maxAlpha: 0.3, count: 1000, maxSpeed: 0.01, minSpeedY: -0.4, maxSpeedY: -0.35, scaleMin: 0.025, scaleMax: 0.03, file: "raindrop.png", globalSpeed: true, flicker: false, range: 5 },
 };
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 const WIND_MAX = 0.04;
 
-interface Fairy { pos: THREE.Vector3; pos0: THREE.Vector3; vel: THREE.Vector3; born: number; alpha: number; size: number; rotation: number; rel: THREE.Vector3; opacity: number }
+/** ev.io's wind in a dusty room: a random walk, 0.8 to 1.3 across and at most 0.3 up or down. */
+export class DustWind {
+  readonly v = new THREE.Vector3(rand(-1, 1), rand(-0.1, 0.1), rand(-1, 1));
+  step() {
+    const v = this.v;
+    v.set(v.x + rand(-0.002, 0.002), Math.max(-0.3, Math.min(0.3, v.y + rand(-0.002, 0.002))), v.z + rand(-0.002, 0.002));
+    const l = Math.hypot(v.x, v.z), k = l > 1.3 ? 1.3 / l : l < 0.8 && l > 0 ? 0.8 / l : 1;
+    v.x *= k; v.z *= k;
+  }
+}
+
+interface Fairy { pos: THREE.Vector3; pos0: THREE.Vector3; vel: THREE.Vector3; born: number; alpha: number; size: number; rotation: number; rotation0: number; spin: number; rel: THREE.Vector3; opacity: number }
 
 export class Fairies {
   readonly group = new THREE.Group();
@@ -46,7 +59,8 @@ export class Fairies {
    * Each new tick. kind: the room's (snow, rain, else fairies); off: the player's "disable fairy";
    * eye: the camera; gone: explosions this tick (where, and the weapon's area).
    */
-  tick(kind: "fairy" | "snow" | "rain", off: boolean, eye: THREE.Vector3, localTick: number, gone: { x: number; y: number; z: number; aoe: number }[]) {
+  /** blow: a wind moving them by (x, y, z) this tick (instead of their own) */
+  tick(kind: "fairy" | "snow" | "rain" | "dust", off: boolean, eye: THREE.Vector3, localTick: number, gone: { x: number; y: number; z: number; aoe: number }[], blow?: { x: number; y: number; z: number }) {
     const next = CONFIGS[kind];
     if (next !== this.config) { this.config = next; this.list.length = 0; this.pushes.length = 0; }
     const c = this.config, rangeSq = c.range * c.range, lossStart = (0.75 * c.range) ** 2, lossRange = rangeSq - lossStart;
@@ -59,7 +73,9 @@ export class Fairies {
     }
     for (const f of this.list) {
       f.pos0.copy(f.pos); f.pos.add(f.vel);
-      if (c.globalSpeed) { f.pos.x += this.wind.x; f.pos.z += this.wind.z; }
+      f.rotation0 = f.rotation; f.rotation += f.spin;
+      if (blow) { f.pos.x += blow.x; f.pos.y += blow.y; f.pos.z += blow.z; }
+      else if (c.globalSpeed) { f.pos.x += this.wind.x; f.pos.z += this.wind.z; }
       const d2 = f.pos.distanceToSquared(eye);
       f.vel.x = Math.max(-c.maxSpeed, Math.min(c.maxSpeed, f.vel.x + rand(-0.005, 0.005)));
       f.vel.y = Math.max(c.minSpeedY, Math.min(c.maxSpeedY, f.vel.y + rand(-0.005, 0.005)));
@@ -81,8 +97,8 @@ export class Fairies {
     }
     const want = off ? 0 : c.count;
     while (this.list.length < want) {
-      const pos = new THREE.Vector3().setFromSphericalCoords(Math.cbrt(Math.random()) * c.range, Math.acos(2 * Math.random() - 1), rand(0, 2 * Math.PI)).add(eye);
-      this.list.push({ pos, pos0: pos.clone(), vel: new THREE.Vector3(rand(-c.maxSpeed, c.maxSpeed), rand(-c.maxSpeed, c.maxSpeed), rand(-c.maxSpeed, c.maxSpeed)), born: localTick, alpha: rand(c.minAlpha, c.maxAlpha), size: rand(c.scaleMin, c.scaleMax), rotation: c === CONFIGS.rain ? 0 : Math.random() * Math.PI * 2, rel: pos.clone().sub(eye), opacity: 0.001 });
+      const angle = c === CONFIGS.rain ? 0 : Math.random() * Math.PI * 2, pos = new THREE.Vector3().setFromSphericalCoords(Math.cbrt(Math.random()) * c.range, Math.acos(2 * Math.random() - 1), rand(0, 2 * Math.PI)).add(eye);
+      this.list.push({ pos, pos0: pos.clone(), vel: new THREE.Vector3(rand(-c.maxSpeed, c.maxSpeed), rand(-c.maxSpeed, c.maxSpeed), rand(-c.maxSpeed, c.maxSpeed)), born: localTick, alpha: rand(c.minAlpha, c.maxAlpha), size: rand(c.scaleMin, c.scaleMax), rotation: angle, rotation0: angle, spin: c.spin ? rand(-c.spin, c.spin) : 0, rel: pos.clone().sub(eye), opacity: 0.001 });
     }
     if (this.list.length > want) this.list.length = want;
     if (c.globalSpeed) {
@@ -99,7 +115,7 @@ export class Fairies {
     b.begin();
     for (const f of this.list) {
       if (f.opacity <= 0) continue;
-      b.add(f.pos0.x + (f.pos.x - f.pos0.x) * lerp, f.pos0.y + (f.pos.y - f.pos0.y) * lerp, f.pos0.z + (f.pos.z - f.pos0.z) * lerp, f.size, f.rotation, f.opacity);
+      b.add(f.pos0.x + (f.pos.x - f.pos0.x) * lerp, f.pos0.y + (f.pos.y - f.pos0.y) * lerp, f.pos0.z + (f.pos.z - f.pos0.z) * lerp, f.size, f.rotation0 + (f.rotation - f.rotation0) * lerp, f.opacity);
     }
     b.end();
   }

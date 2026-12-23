@@ -4,13 +4,16 @@
 // Enhancer assigns its router, which hands ev.io a LocalSimSocket for custom lobbies), is wrapped:
 // each game socket gets one extra "message" listener and an "open"/"close" listener, and its send is
 // watched (ev.io's input packets are copied out: our client continues ev.io's tick numbers).
-// Received data is copied, never consumed or altered.
+// Received data is copied, never consumed. After a takeover the tick numbers (only) of ev.io's packets are
+// changed in both directions, so the server sees one count (tick-shift.ts).
 //
 // Takeover (M3): while `gate.on`, ev.io's own input packets are not sent; our client sends through
 // `sendOwn`. ev.io still hears every message: the state packets are deltas, and a client that missed
 // some cannot decode the next ones (the protocol has no way to ask for a full state again), so the
 // game could not be given back. Text messages ev.io sends (events, chat) still go out, except the
 // shot rays the UI Enhancer's patched client sends to custom lobbies ("#SHOT#"): ours replace them.
+
+import { TickShift } from "./tick-shift.ts";
 
 export type TapEvent =
   | { kind: "open"; url: string }
@@ -56,11 +59,16 @@ export function installSocketTap(emit: (e: TapEvent) => void): SocketGate {
     }
     return false;
   };
+  const shift = new TickShift();
+  let on = false;
   const gate: SocketGate = {
-    on: false,
+    get on() { return on; },
+    set on(v) { if (on && !v) shift.giveBack(); on = v; },
     sendOwn(data) {
       if (!current || !ownSend || current.readyState !== 1) return false;
       ownSend(data);
+      const b = typeof data === "string" ? null : copy(data);
+      if (b) shift.sentOurs(b);
       return true;
     },
     get local() { return !!current && !network(current); },
@@ -84,6 +92,22 @@ export function installSocketTap(emit: (e: TapEvent) => void): SocketGate {
     current = sock;
     const send = sock.send.bind(sock);
     ownSend = send;
+    shift.reset();
+    // ev.io's handler (it sets sock.onmessage): hears the echoed ticks in its own numbers. The browser's socket
+    // keeps handlers in its prototype's setter; the UI Enhancer's in-page socket reads the property itself.
+    let handler: ((ev: unknown) => void) | null = null;
+    const relay = (ev: { data: unknown }) => {
+      const d = ev.data;
+      const own = current === sock && shift.offset && d instanceof ArrayBuffer ? shift.incoming(d) : d;
+      return handler?.call(sock, own === d ? ev : new MessageEvent("message", { data: own }));
+    };
+    let native: ((this: unknown, h: unknown) => void) | undefined;
+    for (let o = Object.getPrototypeOf(sock); o && !native; o = Object.getPrototypeOf(o)) native = Object.getOwnPropertyDescriptor(o, "onmessage")?.set;
+    Object.defineProperty(sock, "onmessage", {
+      configurable: true, enumerable: true,
+      get: () => (handler ? relay : null),
+      set: (h) => { handler = typeof h === "function" ? h : null; try { native?.call(sock, handler ? relay : null); } catch { /* not a browser socket */ } },
+    });
     // Only the newest game socket is passed on (M4 4.4): ev.io opens a room's socket before the last one
     // (its home page's game behind the menu) has closed, and a late packet of the old one decoded into the
     // new room's fresh state left its tick NaN for good; a late close ended a takeover
@@ -98,11 +122,12 @@ export function installSocketTap(emit: (e: TapEvent) => void): SocketGate {
     });
     // ev.io's sends: the binary ones are its input packets
     sock.send = (d: unknown) => {
-      const b = typeof d === "string" ? null : copy(d);
-      if (b) emit({ kind: "sent", data: b, held: gate.on });
+      if (current === sock && (d === "!3" || d === "!4")) shift.evioRestarted(gate.on);
+      const own = typeof d === "string" ? null : copy(d), b = own && current === sock ? shift.outgoing(own, gate.on) : own;
+      if (b) emit({ kind: "sent", data: b.slice(0), held: gate.on });
       if (b && gate.on) return;
       if (gate.on && typeof d === "string" && d.startsWith("#SHOT#")) return;
-      send(d);
+      send(b ?? d);
     };
   };
   let ctor = wrap(w.WebSocket);

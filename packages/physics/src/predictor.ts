@@ -17,6 +17,7 @@
 // The prediction state is a physics player (obfuscated names, as the movement code wants). Decoded
 // players (readable names) convert through the name table (names/<build>.json).
 
+import { portalAt, stepPortals, type Portal } from "./portals.ts";
 import { applyShot, armRecoil, canFire, handleReloading, switchWeapons, tickWeaponCounters, type WeaponTable } from "./weapon-rules.ts";
 
 /** The parts of the sim's physics_extracted.js module used here. */
@@ -24,7 +25,9 @@ export interface Physics {
   _THREE: { Vector3: new (x?: number, y?: number, z?: number) => Vec3 };
   createPlayerState(id: unknown, position: XYZ, yaw: number): Ps;
   makeRawFrames(frames: { held: Set<number>; pressed: Set<number> }[]): unknown;
-  makeGameSettings(): unknown;
+  makeGameSettings(): Record<string, unknown>;
+  /** ev.io's game mode table, when the loader could reach it (world/src/modes.ts) */
+  modes?: Record<string, import("../../world/src/modes.ts").ModeRules>;
   classifyGeometry(v: Float32Array, i: Uint32Array, g: Uint32Array): unknown;
   buildPhysicsWorld(geom: unknown, resolution: number): unknown;
   tickMovement(settings: unknown, ps: Ps, frames: unknown, world: unknown, gs: unknown, cfg: unknown, weapons: unknown): void;
@@ -49,7 +52,20 @@ export interface InputFrame { subtick: number; held: number[]; pressed: number[]
 export const COMPARED = ["equippedWeaponId", "position", "grounded", "yaw", "pitch", "pitchOffset", "crouching", "sprinting",
   "zooming", "airJumps", "isDancing", "isExamining", "justUsedActiveAbility", "justTeleported"] as const;
 const TOLERANCE = 1e-4;
-const RING = 20;
+/** shown with a position correction */
+const motion = (p: Record<string, any>) => { const f = (n: unknown) => (Number(n) || 0).toFixed(3); return `yaw ${f(p.yaw)}, at ${f(p.position?.x)} ${f(p.position?.y)} ${f(p.position?.z)}, velocity ${f(p.velocity?.x)} ${f(p.velocity?.y)} ${f(p.velocity?.z)}`; };
+const RING = 20, SHIP_GLIDE_RANGE = 120;
+// ev.io's GameConstants for planting, defusing and reviving (metres; ticks at time scale 1), and its input actions
+export const PLANT_TICKS = 80, DEFUSE_TICKS = 200, BOMB_PLANT_DISTANCE = 16, BOMB_DEFUSE_DISTANCE = 3, RESURRECTION_RANGE = 3;
+const BOMB_PLANT_LEASH = 18, BOMB_DEFUSE_LEASH = 5, RESURRECTION_LEASH = 5, WPN_BOMB = 635, WPN_SWORD = 262, WPN_LASER = 9;
+const FIRE = 5, DEFUSE = 40, REVIVE = 37, MOVE_ACTIONS = [0, 1, 2, 3], JUMP = 4, TELEPORT = 9;
+export const distance = (a: XYZ, b: XYZ) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+/** The nearest of the places within range, −1 none. */
+export function nearest(list: XYZ[], from: XYZ, range: number): number {
+  let best = -1;
+  list.forEach((p, i) => { const d = distance(p, from); if (d < range) { range = d; best = i; } });
+  return best;
+}
 
 const VECTORS = new Set(["position", "velocity", "lastWallJumpAngle", "lastHitOrigin", "lastHitVec", "lastHitMyPosition", "lastHitPosition"]);
 const NESTED = new Set(["attributes", "lastDamageActor"]);
@@ -58,7 +74,9 @@ const NESTED = new Set(["attributes", "lastDamageActor"]);
  * The server's view a tick was predicted under (ev.io's serverView1): its local player and the round.
  * ticksLeft: fullGameState.ticksLeftInRound; tick: that state's tick; matchState 1 and 2: between rounds.
  */
-export interface ServerContext { player: Record<string, any>; ticksLeft: number; tick: number; matchState: number }
+export interface ServerContext { player: Record<string, any>; ticksLeft: number; tick: number; matchState: number; /** battle royale: the ship's middle */ ship?: [number, number, number];
+  /** search and destroy: planted, and where the bomb lies */ bomb?: { planted: boolean; at: XYZ | null };
+  /** dead players of our team, to revive */ downed?: { id: string; at: XYZ }[] }
 interface Entry { tick: number; serverTick: number; frames: InputFrame[]; fired: boolean; after: Record<string, unknown>; server: ServerContext | null }
 
 /** ev.io's applyServerPlayerState: the fields the server owns, copied into the predicted player every tick. */
@@ -78,7 +96,15 @@ export class Predictor {
   readonly stats: PredictorStats = { ticks: 0, checked: 0, corrections: 0, noMatch: 0, replayed: 0, lastDiff: "", maxError: 0, held: 0, heldWhy: "" };
   private readonly ring: Entry[] = [];
   private readonly toQ: Record<string, string>;
-  private readonly settings: unknown;
+  /** ev.io's roomParams as the movement code reads them: setRoom */
+  private readonly settings: Record<string, unknown>;
+  private readonly defaults: Record<string, unknown>;
+  /** the mode's rules (sprint cost, jumps while waiting, the teleport's cost); undefined: a plain deathmatch */
+  private mode: import("../../world/src/modes.ts").ModeRules | undefined = undefined;
+  /** the map's teleporters (portals.ts) */
+  portals: Portal[] = [];
+  /** the map's bomb sites (search and destroy) */
+  bombSites: XYZ[] = [];
   private readonly phys: Physics;
   private readonly world: unknown;
   private weapons: { dataById: Record<number, unknown> };
@@ -98,7 +124,16 @@ export class Predictor {
 
   constructor(phys: Physics, world: unknown, weapons: { dataById: Record<number, unknown> }, names: Record<string, string>) {
     this.phys = phys; this.world = world; this.weapons = weapons; this.toQ = names;
-    this.settings = phys.makeGameSettings();
+    this.settings = phys.makeGameSettings(); this.defaults = { ...this.settings };
+  }
+
+  /** The room's own movement settings and its mode's rules (ev.io: roomParams and gameModes[gameModeId]). */
+  setRoom(room: { gravity?: unknown; timeScale?: unknown; dmgMultiplier?: unknown; ticksPerSec?: unknown }, mode?: import("../../world/src/modes.ts").ModeRules): void {
+    // a setting the server leaves out is at ev.io's default (its state packets only carry what differs)
+    const set = (k: string, v: unknown, min: number) => { this.settings[k] = typeof v === "number" && Number.isFinite(v) && v >= min ? v : this.defaults[k]; };
+    set("Qn0kxxb", room.gravity, 0); set("Qq5sl76", room.timeScale, 1e-3); set("Qbb5ka8", room.dmgMultiplier, 0); set("Qdh8um3", room.ticksPerSec, 1);
+    this.timeScale = typeof room.timeScale === "number" && room.timeScale > 0 ? room.timeScale : 1;
+    this.mode = mode;
   }
 
   /** The physics player for a decoded player: the movement code's defaults, then every decoded field. */
@@ -106,6 +141,16 @@ export class Predictor {
     const V = this.phys._THREE.Vector3;
     const ps = this.phys.createPlayerState(p.id, p.position ?? { x: 0, y: 0, z: 0 }, p.yaw ?? 0);
     for (const [k, v] of Object.entries(p)) this.assign(ps, k, v, V);
+    return ps;
+  }
+
+  /**
+   * The local player as the server has it. The portal it stands in follows from where it is: a server that
+   * does not send lastCollidingTP (our sim) would otherwise have us step into the exit's portal again.
+   */
+  private fromServer(p: Record<string, any>): Ps {
+    const ps = this.fromDecoded(p);
+    if (this.portals.length && p.position) ps[this.toQ.lastCollidingTP] = portalAt(p.position, this.portals);
     return ps;
   }
 
@@ -174,7 +219,7 @@ export class Predictor {
   }
 
   reset(player: Record<string, any>): void {
-    this.ps = this.fromDecoded(player);
+    this.ps = this.fromServer(player);
     this.ring.length = 0;
   }
 
@@ -185,7 +230,7 @@ export class Predictor {
   step(tick: number, frames: InputFrame[], serverTick: number, fired = false): void {
     if (!this.ps) return;
     const server = this.server;
-    if (this.applyServer(this.ps, server, serverTick)) this.simulate(this.ps, frames, serverTick, fired);
+    if (this.applyServer(this.ps, server, serverTick)) this.simulate(this.ps, frames, serverTick, fired, server);
     this.stats.ticks++;
     this.ring.push({ tick, serverTick, frames, fired, after: this.snapshot(this.ps), server });
     if (this.ring.length > RING) this.ring.shift();
@@ -207,13 +252,13 @@ export class Predictor {
     this.stats.corrections++;
     this.stats.lastDiff = diff.startsWith("pitchOffset")
       ? `${diff} (shot counter ${this.ring[i].after.ticksSinceLastShot} vs ${server.ticksSinceLastShot}, recoil max ${this.ring[i].after.camKnockbackMax} vs ${server.camKnockbackMax})`
-      : diff;
+      : diff.startsWith("position") && diff.length < 90 ? `${diff} (${motion(this.ring[i].after)} vs ${motion(server)})` : diff;
     // ev.io: take the server's player wholesale, then replay the inputs after the echoed tick
-    this.ps = this.fromDecoded(server);
+    this.ps = this.fromServer(server);
     this.ring[i].after = this.snapshot(this.ps);
     for (let j = i + 1; j < this.ring.length; j++) {
       const e = this.ring[j];
-      if (this.applyServer(this.ps, e.server, e.serverTick)) this.simulate(this.ps, e.frames, e.serverTick, e.fired);
+      if (this.applyServer(this.ps, e.server, e.serverTick)) this.simulate(this.ps, e.frames, e.serverTick, e.fired, e.server);
       e.after = this.snapshot(this.ps);
       this.stats.replayed++;
     }
@@ -243,6 +288,7 @@ export class Predictor {
     // not compared: shown with a pitchOffset correction (the recoil's state)
     out.ticksSinceLastShot = ps[this.toQ.ticksSinceLastShot];
     out.camKnockbackMax = ps[this.toQ.camKnockbackMax];
+    const v = ps[this.toQ.velocity]; if (v) out.velocity = { x: v.x, y: v.y, z: v.z };
     return out;
   }
 
@@ -259,18 +305,53 @@ export class Predictor {
     return "";
   }
 
+  /**
+   * ev.io's PlayerState.tick, before the look and the movement: planting the bomb (fire held with it in
+   * hand near a site), defusing it (team 1), reviving a teammate. True while one of them goes on, which
+   * holds the player still. The server ends a defusing and a revival; a planting we end too (the bomb
+   * leaves our hands).
+   */
+  private channel(ps: Ps, held: Set<number>, weapon: { zoom?: unknown; isBomb?: unknown } | undefined, server: ServerContext | null): boolean {
+    const N = this.toQ, at = ps[N.position] as XYZ, num = (k: string) => Number(ps[N[k]]) || 0;
+    const before = [num("plantingBombTimer"), num("defuseTimer"), num("resurrectingTimer")];
+    const bomb = server?.bomb;
+    if (weapon?.isBomb && held.has(FIRE) && bomb && !bomb.planted && this.bombSites.length) {
+      const site = this.bombSites[ps[N.plantingBombSiteId] ?? -1];
+      if (site && distance(site, at) <= BOMB_PLANT_LEASH) ps[N.plantingBombTimer] = before[0] + 1;
+      else { const i = nearest(this.bombSites, at, BOMB_PLANT_DISTANCE); if (i >= 0) { ps[N.plantingBombSiteId] = i; ps[N.plantingBombTimer] = 1; } }
+      if (ps[N.plantingBombTimer] >= PLANT_TICKS * this.timeScale) {
+        delete ps[N.weapons]?.[WPN_BOMB];
+        ps[N.equippedWeaponId] = WPN_SWORD; ps[N.plantingBombSiteId] = -1; ps[N.plantingBombTimer] = 0;
+      }
+    } else { ps[N.plantingBombSiteId] = -1; ps[N.plantingBombTimer] = 0; }
+    if (ps[N.team] === 1 && bomb?.planted && bomb.at && held.has(DEFUSE)) {
+      const d = distance(bomb.at, at);
+      ps[N.defuseTimer] = before[1] > 0 && d <= BOMB_DEFUSE_LEASH ? before[1] + 1 : d <= BOMB_DEFUSE_DISTANCE ? 1 : 0;
+    } else ps[N.defuseTimer] = 0;
+    if ((this.mode?.resurrectionTime ?? 0) > 0 && held.has(REVIVE)) {
+      const list = server?.downed ?? [], target = list.find((q) => q.id === String(ps[N.resurrectingPlayerId]));
+      if (target && distance(target.at, at) <= RESURRECTION_LEASH) ps[N.resurrectingTimer] = before[2] + 1;
+      else { const i = nearest(list.map((q) => q.at), at, RESURRECTION_RANGE); if (i >= 0) { ps[N.resurrectingPlayerId] = list[i].id; ps[N.resurrectingTimer] = before[2] + 1; } }
+    } else { ps[N.resurrectingPlayerId] = -1; ps[N.resurrectingTimer] = 0; }
+    return num("plantingBombTimer") > before[0] || num("defuseTimer") > before[1] || num("resurrectingTimer") > before[2];
+  }
+
   /** One tick of the sim's player update, on `ps`. */
-  private simulate(ps: Ps, frames: InputFrame[], serverTick: number, fired: boolean): void {
+  private simulate(ps: Ps, frames: InputFrame[], serverTick: number, fired: boolean, server: ServerContext | null): void {
     const held = this.held, pressed = this.pressed;
     held.clear(); pressed.clear();
     for (const f of frames) { for (const k of f.held) held.add(k); for (const k of f.pressed) pressed.add(k); }
     const weapons = this.weapons as WeaponTable;
+    // ev.io refills these every tick (by the mode's name)
+    const N = this.toQ, endless = () => ({ [N.ammo]: 9999, [N.clip]: 99, [N.tier]: 0 });
+    if (this.mode?.name === "Instagib") { ps[N.weapons] = { [WPN_LASER]: endless() }; ps[N.equippedWeaponId] = WPN_LASER; }
+    else if (this.mode?.name === "Mayhem" && ps[N.weapons]) ps[N.weapons][6] = endless();
     tickWeaponCounters(ps); // switch and reload countdowns (ev.io: first in the tick, before zoom)
     // zoom (ev.io's PlayerState.tick; sim preTickFire), before movement, which slows a zooming player:
     // alive, aim held, a weapon that zooms, not reloading. ticksSinceSwitchedZoom steps, then restarts
     // on a change; zooming ends dancing and examining.
     const wasZoom = ps.Qgk2mcg;
-    const weapon = (this.weapons.dataById as Record<number, { zoom?: unknown }>)[ps.Qslw9vf];
+    const weapon = (this.weapons.dataById as Record<number, { zoom?: unknown; isBomb?: unknown }>)[ps.Qslw9vf];
     ps.Qgk2mcg = !!(ps.Qq7zdfv > 0 && held.has(6) && Number.isFinite(weapon?.zoom) && !(ps.Qv7w1q0 >= 1));
     if (Number.isFinite(ps.Qcqj5jb)) ps.Qcqj5jb = Math.min(9999, ps.Qcqj5jb + 1);
     if (wasZoom !== ps.Qgk2mcg) ps.Qcqj5jb = 0;
@@ -284,21 +365,43 @@ export class Predictor {
     if (Number.isFinite(ps.Qd2e7ku)) ps.Qd2e7ku++; // ticksSinceBounceGround
     if (Number.isFinite(ps.Qett9p1)) ps.Qett9p1++; // ticksSinceRespawn
     // look: summed per frame, pitch clamped to +-pi/2 per frame (sim foldInputFrameIntoSim)
-    for (const f of frames) {
+    // ev.io: the look turns only the camera while examining
+    if (!ps.Qkno30b) for (const f of frames) {
       ps.Qqg4go0 += f.look[0] || 0;
       ps.Qcrzrpr = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, ps.Qcrzrpr + (f.look[1] || 0)));
     }
     // ev.io's PlayerState.tick acts only for a player alive and not held: deadCounter > 0 (dead, or the
     // server's freeze before and between rounds, step 3.7b) or no health stops everything below
     if (ps.Qpjho15 > 0 || ps.Qq7zdfv <= 0) return;
-    const gs = { Qbu40n9: 1, Qwhlcfo: serverTick, Qsvkg5s: this.settings };
+    const busy = this.channel(ps, held, weapon, server);
+    // matchState 4: the wait before a battle royale (no jump or sprint, by the mode's rule)
+    const gs = { Qbu40n9: server?.matchState ?? 1, Qwhlcfo: serverTick, Qsvkg5s: this.settings };
     // every player's capsule into the collision world (sim: _syncPhysWorldCapsules)
     const all = { ...this.peers, [ps.Q7q6byi]: ps };
     const sync = { Qa7phk3: all, Qbu40n9: 1 };
     (this.world as { Qcw4fab(s: unknown[], t: number, id: unknown): void }).Qcw4fab([sync, sync], 0, ps.Q7q6byi);
     this.phys.tickRecoilPitch(ps, gs);
     switchWeapons(ps, held, pressed, weapons, this.timeScale);
-    this.phys.tickMovement(this.settings, ps, this.phys.makeRawFrames([{ held, pressed }]), this.world, gs, undefined, this.weapons);
+    const wasGrounded = !!ps[N.grounded];
+    // planting, defusing or reviving: no steps, jump or teleport
+    const input = busy ? { held: new Set([...held].filter((a) => !MOVE_ACTIONS.includes(a))), pressed: new Set([...pressed].filter((a) => a !== JUMP && a !== TELEPORT)) } : { held, pressed };
+    this.phys.tickMovement(this.settings, ps, this.phys.makeRawFrames([input]), this.world, gs, this.mode, this.weapons);
+    if (this.portals.length && !this.mode?.disableMapTeleporters) {
+      const m = { position: ps[N.position], velocity: ps[N.velocity], yaw: ps[N.yaw] };
+      const r = stepPortals(m, ps[N.lastCollidingTP], this.portals, !!this.mode?.battleRoyale);
+      ps[N.lastCollidingTP] = r.inside;
+      if (r.moved) { ps[N.yaw] = m.yaw; ps[N.collisionScale] = 1; }
+      if (r.teleported) ps[N.justTeleported] = true;
+    }
+    // may the player glide (ev.io's updateCanUseGlideNow): off once on the ground; in battle royale on
+    // when leaving the ground near the ship, and after a portal's throw
+    const at = ps[N.position], ship = server?.ship;
+    if (!this.mode?.enableGlide) ps[N.canUseGlideNow] = false;
+    else {
+      if (ps[N.grounded]) ps[N.canUseGlideNow] = false;
+      else if (wasGrounded && this.mode.battleRoyale && ship && Math.hypot(at.x - ship[0], at.y - ship[1], at.z - ship[2]) < SHIP_GLIDE_RANGE) ps[N.canUseGlideNow] = true;
+      if (ps[N.justTeleported] && this.mode.battleRoyale) ps[N.canUseGlideNow] = true;
+    }
     if (fired) applyShot(ps, weapons, this.timeScale);
     handleReloading(ps, weapons, this.timeScale, held.has(30));
     armRecoil(ps, weapons);

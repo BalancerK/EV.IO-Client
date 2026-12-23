@@ -17,7 +17,8 @@
 //
 // Options (env): EVIO_REGION (sin), EVIO_MAP_ID (93 Bishop), EVIO_BOTS (0), EVIO_FPS (144), EVIO_PHASE (ms,
 // half a frame), EVIO_HOP (ms, 1), EVIO_PIPELINE (ours | single), EVIO_EVIO_SECONDS (3: ev.io plays first),
-// EVIO_SECONDS (script length factor 1), EVIO_FRAMES=file.csv (every drawn frame).
+// EVIO_SECONDS (script length factor 1), EVIO_FRAMES=file.csv (every drawn frame);
+// the room's own settings: EVIO_GRAVITY (0.07), EVIO_TIMESCALE (1), EVIO_DMG (1), EVIO_DOUBLE_TICKS=1.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -53,8 +54,8 @@ const now = () => performance.timeOrigin + performance.now(); // ms since the ep
 
 // ---------------------------------------------------------------- the room (official matchmaker)
 async function makeRoom() {
-  const params = { mapId: Number(env.EVIO_MAP_ID ?? 93), gameModeId: "deathmatch", duration: 4800, gravity: 0.07, dmgMultiplier: 1, playerCount: 10, timeScale: 1,
-    team1Lives: null, team2Lives: null, maxActivePlayers: null, botCount: Number(env.EVIO_BOTS ?? 0), botStrength: 1, killsToWin: null, doubleTicks: false,
+  const params = { mapId: Number(env.EVIO_MAP_ID ?? 93), gameModeId: "deathmatch", duration: 4800, gravity: Number(env.EVIO_GRAVITY ?? 0.07), dmgMultiplier: Number(env.EVIO_DMG ?? 1), playerCount: 10, timeScale: Number(env.EVIO_TIMESCALE ?? 1),
+    team1Lives: null, team2Lives: null, maxActivePlayers: null, botCount: Number(env.EVIO_BOTS ?? 0), botStrength: 1, killsToWin: null, doubleTicks: env.EVIO_DOUBLE_TICKS === "1",
     tournament: false, twitchStream: "", matchId: null };
   const r = await fetch(REGIONS[REGION] + "/matchmaker/rooms", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ regionId: REGION, isPublic: false, params }), cache: "no-store" });
   if (!r.ok) throw new Error("the matchmaker answered " + r.status);
@@ -231,6 +232,7 @@ async function main() {
   }
   ws.close();
   console.log("last arrivals (ms from the script's start):", arrivals.slice(-6).map((a) => (a - t0).toFixed(0)).join(" "), "| last stand-in sends:", sends.slice(-3).map((a) => (a - t0).toFixed(0)).join(" "));
+  console.log("room settings we play by:", JSON.stringify(takeover.stats.room));
   if (env.EVIO_TEXTS) console.log("text messages:\n  " + texts.join("\n  "));
   console.log(`soft disconnects (the server's !0): ${softDisconnects.length ? softDisconnects.map((a) => ((a - t0) / 1000).toFixed(2) + " s").join(", ") + " (from the script's start)" : "none"}`);
   console.log("first / last state packet:", (arrivals[0] - joinAt).toFixed(0), "/", (arrivals.at(-1)! - joinAt).toFixed(0), "ms after connecting");

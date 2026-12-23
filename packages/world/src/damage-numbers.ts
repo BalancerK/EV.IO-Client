@@ -19,13 +19,20 @@ const HEAD_MOD = 1.5, HEAD_MOD_DEAGLE = 1.55, HEAD_MOD_SWEEPER = 1.3334;
 /**
  * A hit's damage in fractions of health (ev.io's getDmg, getBulletsForFiredWeapon and
  * getLocalDamageEvents): the weapon's dmg (× dmgModifierZooming while zooming) × WEAPON_DAMAGE_MULTIPLIER
- * (0.01) × the headshot factor × the room's dmgMultiplier. Not here: Battle Royale's tiers,
- * items' dmgModifier, god mode, instagib.
+ * (0.01) × the headshot factor × the room's dmgMultiplier. room: battle royale's own damage
+ * (brDmg, or 0.7 of it), and × 1.15 (or the weapon's dmgPerTier) per tier above the first. (No item of
+ * ev.io's table has a dmgModifier.)
  */
-export function hitDamage(weaponId: number, weapon: Record<string, unknown>, zooming: boolean, headshot: boolean, roomDmgMultiplier: number): { damage: number; mult: number } {
+const LASER = 9;
+export function hitDamage(weaponId: number, weapon: Record<string, unknown>, zooming: boolean, headshot: boolean, roomDmgMultiplier: number, target: { instagib?: boolean; godMode?: boolean } = {}, room: { battleRoyale?: boolean; useWeaponTiers?: boolean; tier?: number } = {}): { damage: number; mult: number } {
   let damage = (Number(weapon.dmg) || 0) * 0.01;
+  if (room.battleRoyale) damage = weapon.brDmg !== undefined ? Number(weapon.brDmg) * 0.01 : damage * 0.7;
+  if (room.useWeaponTiers) damage *= Math.pow(weapon.dmgPerTier !== undefined ? Number(weapon.dmgPerTier) : 1.15, Math.max((room.tier || 0) - 1, 0));
   if (zooming && weapon.dmgModifierZooming) damage *= Number(weapon.dmgModifierZooming);
   const mult = headshot ? (weaponId === 281 ? HEAD_MOD_DEAGLE : weaponId === 701 ? HEAD_MOD_SWEEPER : HEAD_MOD) : 1;
+  // ev.io: a god mode target takes a twentieth; in instagib the laser always kills
+  if (target.instagib && weaponId === LASER) return { damage: 1, mult };
+  if (target.godMode) damage *= 0.05;
   return { damage: damage * mult * (Number.isFinite(roomDmgMultiplier) ? roomDmgMultiplier : 1), mult };
 }
 

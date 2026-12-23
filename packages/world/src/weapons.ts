@@ -122,13 +122,16 @@ export function parseWeaponList(doc: any): WeaponTable {
 }
 
 /** The weapons in the list's own order with their HUD icon (field_icon, as ev.io's parseRaw); the HUD's cards. */
-export function weaponIcons(doc: any): { id: number; icon: string }[] {
+export function weaponIcons(doc: any): { id: number; icon: string; thumb?: string }[] {
   const files = new Map<string, string>();
   for (const i of doc.included ?? []) if (i?.attributes?.uri?.url) files.set(i.id, i.attributes.uri.url);
-  const out: { id: number; icon: string }[] = [];
+  const out: { id: number; icon: string; thumb?: string }[] = [];
   for (const w of doc.data ?? []) {
     const id = w?.attributes?.drupal_internal__nid, icon = files.get(w?.relationships?.field_icon?.data?.id);
-    if (w?.type === "node--weapon" && typeof id === "number") out.push({ id, icon: icon ? CMS_BASE + icon : "" });
+    if (w?.type === "node--weapon" && typeof id === "number") {
+      const thumb = files.get(w?.relationships?.field_weapon_skin_thumb?.data?.id); // shown in modes with weapon tiers
+      out.push({ id, icon: icon ? CMS_BASE + icon : "", ...(thumb ? { thumb: CMS_BASE + thumb } : {}) });
+    }
   }
   return out;
 }
@@ -147,8 +150,6 @@ export function heldWeaponModel(weaponId: number, weapons: WeaponTable, userInfo
 
 /** ev.io's pickup items (GameConstants items), by itemId: model files in the public data folder. */
 export const ITEM_MODELS = ["HealthBoost.evobj", "ArmorBoost.evobj", "Teleport.evobj", "JumpBoost.evobj", "SpeedBoost.evobj", "FragUp.evobj", "SmokeUp.evobj", "FlashUp.evobj", "StickyUp.evobj", "LandmineUp.evobj", "TripwireUp.evobj"];
-/** Game modes whose players spawn without a gun: there, primary weapons lie on the map as an ammo box. */
-export const NO_GUN_MODES = new Set(["social", "swords", "sniper_shotgun", "last_man_standing"]);
 /** Glow colour and opacity by weapon tier (ev.io's WeaponSpawnsRenderer; NFT tiers by name). */
 export const TIER_GLOW: { color: number; opacity: number; tier: string }[] = [
   { color: 0xffffff, opacity: 0.7, tier: "default" }, { color: 0xffffff, opacity: 0.7, tier: "default" },
@@ -161,8 +162,9 @@ export interface SpawnState { weaponId: number; itemId: number; spawnTick: numbe
 /** What a weapon spawn shows: model URL (absolute, or a public-data path), lift above the spot, scale, glow. */
 export interface PickupLook { model: string; lift: number; scale: number; glow: { color: number; opacity: number } | null }
 
+/** noGun: the mode's players start without a gun. In the others a primary weapon on the map is an ammo box. */
 /** As ev.io's WeaponSpawnsRenderer; null: nothing to draw (empty spawn, unknown weapon). */
-export function pickupLook(s: SpawnState, weapons: WeaponTable, gameModeId: string, publicDir: string): PickupLook | null {
+export function pickupLook(s: SpawnState, weapons: WeaponTable, noGun: boolean, publicDir: string): PickupLook | null {
   if (s.weaponId < 0 && s.itemId < 0) return null;
   if (s.nftNid !== null && s.nftNid !== undefined) {
     const g = TIER_GLOW.find((t) => t.tier === s.nftTier);
@@ -175,6 +177,6 @@ export function pickupLook(s: SpawnState, weapons: WeaponTable, gameModeId: stri
   const w = weapons[s.weaponId];
   if (!w) return null;
   const g = TIER_GLOW[s.tier] ?? { color: 0xffffff, opacity: 0 };
-  const ammo = w.primary && NO_GUN_MODES.has(gameModeId);
+  const ammo = w.primary && !noGun;
   return { model: ammo ? publicDir + "data/ammobox.evobj" : w.lod, lift: ammo ? 0.245 : 0, scale: 1, glow: { color: g.color, opacity: g.opacity } };
 }

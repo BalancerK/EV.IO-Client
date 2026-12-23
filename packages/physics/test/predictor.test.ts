@@ -67,3 +67,101 @@ test("zoom: aim held with a weapon that zooms, alive and not reloading; the swit
   p.step(3, [frame([6])], 13);
   assert.equal(p.get("zooming"), false);
 });
+
+test("the room's gravity, time scale and mode rules, and the match state, reach the movement code", () => {
+  const got: any[] = [];
+  const phys: Physics = { ...fake, makeGameSettings: () => ({ Qn0kxxb: 0.07, Qq5sl76: 1 }), tickMovement: (s, _ps, _f, _w, gs, cfg) => { got.push([{ ...(s as object) }, gs, cfg]); } };
+  const p = new Predictor(phys, world, { dataById: {} }, names.names), mode = { name: "Mayhem" };
+  p.reset({ id: "a", position: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0, grounded: true, health: 100 });
+  p.setRoom({ gravity: 0.02, timeScale: 0.5, dmgMultiplier: 2, ticksPerSec: 40 }, mode);
+  p.server = { player: { health: 100, joinState: 1 }, ticksLeft: 500, tick: 10, matchState: 4 };
+  p.step(0, [frame([0])], 11);
+  assert.deepEqual(got[0][0], { Qn0kxxb: 0.02, Qq5sl76: 0.5, Qbb5ka8: 2, Qdh8um3: 40 });
+  assert.equal(got[0][1].Qbu40n9, 4); assert.equal(got[0][2], mode); assert.equal(p.timeScale, 0.5);
+  p.setRoom({ gravity: 0 }, mode); p.step(1, [frame([0])], 12);
+  assert.equal(got[1][0].Qn0kxxb, 0, "no gravity is a setting too");
+  p.setRoom({}, mode); p.step(2, [frame([0])], 13);
+  assert.equal(got[2][0].Qn0kxxb, 0.07, "left out: the default, not the last room's"); assert.equal(p.timeScale, 1);
+});
+
+test("examining: the mouse does not turn the player", () => {
+  const p = new Predictor(fake, world, { dataById: {} }, names.names);
+  p.reset({ id: "a", position: { x: 0, y: 0, z: 0 }, yaw: 1, pitch: 0, grounded: true, health: 100, isExamining: true });
+  p.step(0, [frame([], [], [0.5, 0.2])], 10);
+  assert.equal(p.get("yaw"), 1); assert.equal(p.get("pitch"), 0);
+});
+
+test("gliding: allowed on leaving the ground near the ship and after a portal's throw, not once landed; only in a mode with it", () => {
+  let air = true;
+  const phys: Physics = { ...fake, tickMovement: (_s, ps) => { ps.Qgxywsl = false; ps.Q9t2fit = !air; } };
+  const p = new Predictor(phys, world, { dataById: {} }, names.names), br = { battleRoyale: true, enableGlide: true };
+  const start = (x: number, mode: object) => { p.setRoom({}, mode); p.portals = []; p.reset({ id: "a", position: { x, y: 0, z: 0 }, velocity: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0, grounded: true, health: 100 }); p.server = { player: { health: 100, joinState: 1 }, ticksLeft: 500, tick: 10, matchState: 0, ship: [0, 0, 0] }; };
+  start(50, br); p.step(0, [frame([])], 11); assert.equal(p.get("canUseGlideNow"), true);
+  air = false; p.step(1, [frame([])], 12); assert.equal(p.get("canUseGlideNow"), false);
+  air = true; start(200, br); p.step(0, [frame([])], 11); assert.ok(!p.get("canUseGlideNow"), "far from the ship");
+  p.portals = [{ x: 200, y: 1, z: 0, rotation: 0, radius: 1, to: [1], gameMode: "" }, { x: 0, y: 0, z: 0, rotation: 0, radius: 1, to: [], gameMode: "" }];
+  p.step(1, [frame([])], 12); assert.equal(p.get("canUseGlideNow"), true); assert.equal(p.get("position").y, 300);
+  start(50, {}); p.step(0, [frame([])], 11); assert.equal(p.get("canUseGlideNow"), false);
+});
+
+test("a correction onto a portal's exit does not go straight back through it", () => {
+  const p = new Predictor(fake, world, { dataById: {} }, names.names);
+  p.portals = [0, 50].map((x, i) => ({ x, y: 1, z: 0, rotation: 0, radius: 1, to: [1 - i], gameMode: "" }));
+  const at = (x: number) => ({ id: "a", position: { x, y: 0, z: 0 }, velocity: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0, grounded: true, health: 100, lastCollidingTP: -1 });
+  p.reset(at(20)); for (let t = 0; t < 3; t++) p.step(t, [frame([])], 10 + t);
+  p.reconcile(0, at(50));
+  assert.equal(p.get("position").x, 50);
+});
+
+test("planting: fire held with the bomb near a site holds us still; the bomb becomes the sword at the end", () => {
+  const p = new Predictor(fake, world, { dataById: { 635: { isBomb: true }, 262: {} } }, names.names);
+  p.bombSites = [{ x: 100, y: 0, z: 0 }, { x: 10, y: 0, z: 0 }];
+  p.reset({ id: "a", position: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0, health: 1, deadCounter: 0, team: 2, equippedWeaponId: 635, weapons: { 635: { clip: 1, ammo: 0 }, 262: { clip: 99999, ammo: 0 } } });
+  const at = (planted: boolean) => ({ player: { health: 1, team: 2 }, ticksLeft: 1000, tick: 0, matchState: 0, bomb: { planted, at: null } });
+  p.server = at(false);
+  seen.length = 0;
+  p.step(0, [frame([0, 5], [4])], 1);
+  assert.deepEqual(seen[0], { held: [5], pressed: [] }); // no step, no jump
+  assert.equal(p.get("plantingBombTimer"), 1);
+  p.step(1, [frame([0])], 2); // let go: starts over, free to move
+  assert.equal(p.get("plantingBombTimer"), 0);
+  assert.equal(p.get("position").x, 1);
+  for (let t = 2; t < 81; t++) p.step(t, [frame([5])], t);
+  assert.equal(p.get("equippedWeaponId"), 635);
+  p.step(81, [frame([5])], 81); // the 80th
+  assert.equal(p.get("equippedWeaponId"), 262);
+  assert.equal(p.get("weapons")[635], undefined);
+});
+
+test("defusing starts within 3 m of the planted bomb and goes on within 5; only team 1", () => {
+  const p = new Predictor(fake, world, { dataById: {} }, names.names);
+  const me = (x: number, team = 1) => p.reset({ id: "a", position: { x, y: 0, z: 0 }, yaw: 0, pitch: 0, health: 1, deadCounter: 0, team });
+  const ctx = (team = 1) => ({ player: { health: 1, team }, ticksLeft: 1000, tick: 0, matchState: 0, bomb: { planted: true, at: { x: 0, y: 0, z: 0 } } });
+  me(4); p.server = ctx(); p.step(0, [frame([40])], 1);
+  assert.equal(p.get("defuseTimer"), 0);
+  me(2); p.step(1, [frame([40])], 2); p.step(2, [frame([40])], 3);
+  assert.equal(p.get("defuseTimer"), 2);
+  me(2, 2); p.server = ctx(2); p.step(3, [frame([40])], 4);
+  assert.equal(p.get("defuseTimer"), 0);
+});
+
+test("reviving: a dead teammate within 3 m, only in modes with a resurrection time", () => {
+  const p = new Predictor(fake, world, { dataById: {} }, names.names);
+  p.reset({ id: "a", position: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0, health: 1, deadCounter: 0, team: 1 });
+  p.server = { player: { health: 1, team: 1 }, ticksLeft: 1000, tick: 0, matchState: 0, downed: [{ id: "9", at: { x: 2.5, y: 0, z: 0 } }] };
+  p.step(0, [frame([37])], 1);
+  assert.equal(p.get("resurrectingTimer"), 0);
+  p.setRoom({}, { resurrectionTime: 3 });
+  p.step(1, [frame([0, 37])], 2); p.step(2, [frame([0, 37])], 3);
+  assert.equal(p.get("resurrectingTimer"), 2);
+  assert.equal(String(p.get("resurrectingPlayerId")), "9");
+  assert.equal(p.get("position").x, 0);
+});
+
+test("Instagib and Mayhem refill their weapon every tick", () => {
+  const p = new Predictor(fake, world, { dataById: {} }, names.names);
+  p.reset({ id: "a", position: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0, health: 1, deadCounter: 0, equippedWeaponId: 9, weapons: { 9: { clip: 1, ammo: 0 } } });
+  p.setRoom({}, { name: "Instagib" });
+  p.step(0, [frame([])], 1);
+  assert.deepEqual([p.heldSlot("clip"), p.heldSlot("ammo")], [99, 9999]);
+});

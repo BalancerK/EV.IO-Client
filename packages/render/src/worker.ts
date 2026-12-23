@@ -13,7 +13,7 @@ import { IMPULSE, Ragdoll, type RagdollImpulse } from "./ragdoll.ts";
 import { CollisionWorld, collisionTriangles } from "../../world/src/collision.ts";
 import { buildCharacterTemplate, CharacterInstance, SLIDE_SPEED_THRESHOLD, type CharacterTemplate, type PlayerFrame } from "./character.ts";
 import { applyLegacyColour, GAME, LAYER, setLayer } from "./look.ts";
-import { buildMapScene, decodeMapImages, type MapImages } from "./map-scene.ts";
+import { buildMapScene, decodeMapImages, type MapImages, type MapScene } from "./map-scene.ts";
 import type { Shading } from "./materials.ts";
 import { attachWeapon, buildWeaponTemplate, type WeaponTemplate } from "./held-weapon.ts";
 import { heldWeaponModel, type WeaponTable } from "../../world/src/weapons.ts";
@@ -24,9 +24,10 @@ import { Bullets } from "./bullets.ts";
 import { Projectiles } from "./projectiles.ts";
 import { PlayerMarks } from "./player-marks.ts";
 import { ZoneWall } from "./zone-wall.ts";
-import { Minimap } from "./minimap.ts";
-import { Fairies } from "./fairies.ts";
+import { Minimap, type MapMark } from "./minimap.ts";
+import { DustWind, Fairies } from "./fairies.ts";
 import { Flags } from "./flags.ts";
+import { Bomb } from "./bomb.ts";
 import { isLightningStrikeTick } from "../../world/src/sounds.ts";
 import { zoneAt, type FlagState, type FpPlayer, type ZoneInfo } from "../../world/src/snapshot.ts";
 import { flashAlpha } from "../../world/src/projectiles.ts";
@@ -237,7 +238,7 @@ function fpPlayerAt(b: Float32Array, o: number): FpPlayer {
     position: [b[o + P.X], b[o + P.Y], b[o + P.Z]], yaw: b[o + P.YAW], pitch: b[o + P.PITCH],
     crouching: !!(fl & F.CROUCHING), sprinting: !!(fl & F.SPRINTING), grounded: !!(fl & F.GROUNDED), zooming: false, justTeleported: !!(fl & F.JUST_TELEPORTED),
     ticksSinceSwitchedZoom: 99, ticksSinceBounceGround: 99, lastBounceGroundStrength: b[o + P.BOUNCE_STRENGTH], ticksSinceLastShot: b[o + P.TICKS_SINCE_LAST_SHOT],
-    health: b[o + P.HEALTH], equippedWeaponId: w, spread: 0, examining: false,
+    health: b[o + P.HEALTH], equippedWeaponId: w, spread: 0, examining: false, dancing: false, thirdPerson: false, gliding: false, velocity: [0, 0, 0], scale: 1, maxMoveSpeed: 0,
     switchCountdown: 0, switchDuration: 1, oldEquippedWeaponId: w, reloadCountdown: 0, lastReloadDuration: 0, clip: 1,
   };
 }
@@ -521,7 +522,8 @@ async function loadMap(url: string, name: string) {
   scene.add(built.model);
   viewModel.setLights(built.lights, built.shading.inverseStrength);
   for (const l of built.lights) { scene.add(l); const t = (l as THREE.DirectionalLight).target; if (t) { scene.add(t); mapObjects.push(t); } }
-  scene.fogNode = built.fogNode;
+  scene.fogNode = built.fogNode; mapScene = built; brView = null; ship = null; shipDoors = []; shipTaken = [];
+  built.model.traverse((o) => { if (o.name === "BIND_HexCarrier") ship = o; if (o.name.startsWith("BIND_HexCarLasers")) shipDoors.push(o); });
   scene.background = built.background;
   if (built.sky) { sky = built.sky; scene.add(sky); mapObjects.push(sky); }
   camera.far = built.far; camera.near = built.near; camera.updateProjectionMatrix();
@@ -529,8 +531,8 @@ async function loadMap(url: string, name: string) {
   if (s) freePos.set(-s.x, s.y + 10, s.z);
   mapStats = { ...built.stats, mb: +(bytes.length / 1048576).toFixed(1), fetchMs, parseMs, waitMs: Math.round(t2 - asked), buildMs: Math.round(t3 - t2) };
   zoneWall?.setFog(new THREE.Color(map.fogColor.r, map.fogColor.g, map.fogColor.b));
-  // (a map without the circle: ev.io would fail; we take 300 m around the middle)
-  mapCircle = map.battleRoyaleCircle ? { x: map.battleRoyaleCircle.x, z: map.battleRoyaleCircle.z, w: map.battleRoyaleCircle.w } : { x: 0, z: 0, w: 300 };
+  // (a map without the circle: ev.io takes the middle of its spawns and the furthest of them + 5 m)
+  mapCircle = map.battleRoyaleCircle ? { x: map.battleRoyaleCircle.x, z: map.battleRoyaleCircle.z, w: map.battleRoyaleCircle.w } : spawnCircle(map.playerSpawns);
   mapBackground = scene.background instanceof THREE.Color ? scene.background.clone() : new THREE.Color(1, 1, 1);
   minimap.builtFor = "";
   padPlaces = (map.teleporters ?? []).map((t) => new THREE.Vector3(-t.position.x, t.position.y, t.position.z));
@@ -654,13 +656,51 @@ const skinOf = (id: string, zombie: boolean) => { const s = profiles[id]?.skinUr
 // the previous one, as in ev.io (setWeaponModel(null) changes nothing).
 let weapons: WeaponTable = {};
 let marks: PlayerMarks | null = null;
+let dust: Fairies | null = null, dustWind: DustWind | null = null;
 let fairies: Fairies | null = null, fairyTick = -1;
-let flags: Flags | null = null;
+let flags: Flags | null = null, bomb: Bomb | null = null;
+const bombByTick = new Map<number, [number, number, number]>(), bombFxByTick = new Map<number, "blink" | "explode">();
+let bombFxTick = -1;
+const BOMB_WEAPON = 635;
 const flagsByTick = new Map<number, [FlagState, FlagState]>();
 /** the map's lights at their own brightness, and ev.io's lightning (0: off, 1: dimmed, 2: a strike) */
 let mapLights: { light: THREE.Light; base: number; directional: boolean }[] = [], lightning = 0;
 let zoneWall: ZoneWall | null = null, zoneInfo: ZoneInfo | null = null;
+let mapScene: MapScene | null = null, brView: boolean | null = null;
+let ship: THREE.Object3D | null = null, shipDoors: THREE.Object3D[] = [], shipTaken: [THREE.Object3D, THREE.Object3D][] = [];
+/**
+ * ev.io's battle royale scene: its fog and far plane, the ship's doors gone once the match runs, and
+ * the ship itself once nobody is up there (more than one player, all 100 m below its middle).
+ */
+function battleRoyaleScene() {
+  if (!mapScene || !cur) return;
+  if (brView !== !!zoneInfo) {
+    brView = !!zoneInfo;
+    const v = mapScene.setBattleRoyale(brView);
+    camera.far = v.far; camera.near = v.near; camera.updateProjectionMatrix();
+  }
+  // the next game's countdown on the same map (ours is not loaded again): the ship is back
+  if (zoneInfo && cur[8] === 4 && shipTaken.length) { for (const [o, parent] of shipTaken) parent.add(o); shipTaken = []; }
+  if (!zoneInfo || cur[8] !== 0) return;
+  for (const d of shipDoors) takeAway(d);
+  if (!ship?.parent) return;
+  let players = 0;
+  for (const r of roster) {
+    const o = HEADER + r.slot * PLAYER_STRIDE;
+    if (!(cur[o + P.FLAGS] & F.PRESENT)) continue;
+    players++;
+    if (cur[o + P.Y] > zoneInfo.ship[1] - 100) return;
+  }
+  if (players > 1) takeAway(ship);
+}
+function takeAway(o: THREE.Object3D) { if (o.parent) { shipTaken.unshift([o, o.parent]); o.removeFromParent(); } }
 const minimap = new Minimap();
+function spawnCircle(spawns: { position: { x: number; y: number; z: number } }[]): { x: number; z: number; w: number } {
+  if (!spawns.length) return { x: 0, z: 0, w: 300 };
+  const mid = [0, 0, 0];
+  for (const { position: p } of spawns) { mid[0] += p.x / spawns.length; mid[1] += p.y / spawns.length; mid[2] += p.z / spawns.length; }
+  return { x: -mid[0], z: mid[2], w: Math.max(...spawns.map(({ position: p }) => Math.hypot(p.x - mid[0], p.y - mid[1], p.z - mid[2]))) + 5 };
+}
 let minimapSent = 0, fullMapDown = false, mapCircle: { x: number; z: number; w: number } | null = null, mapBackground = new THREE.Color(1, 1, 1);
 /** the map's teleporters (mirrored like ev.io's), and the pads used in the newest state */
 let padPlaces: THREE.Vector3[] = [], padsUsed: number[] = [];
@@ -749,7 +789,7 @@ function onWorld(m: WorldMessage) {
   else if (m.type === "profiles") profiles = m.profiles;
   else if (m.type === "weapons") { weapons = m.weapons; pickups?.refresh(weapons); if (projectiles && m.projectiles) projectiles.looks = m.projectiles; else if (m.projectiles) pendingLooks = m.projectiles; }
   else if (m.type === "zone") zoneInfo = m.zone;
-  else if (m.type === "spawns") pickups?.setSpawns(m.spawns, m.gameModeId, weapons);
+  else if (m.type === "spawns") pickups?.setSpawns(m.spawns, m.noGun, weapons);
   else if (m.type === "map") loadMap(mapOverride || m.url, mapOverride ? pathOf(mapOverride) : m.name).catch((e) => { status = "map failed: " + e; });
   else if (m.type === "roster") {
     roster = m.roster;
@@ -759,8 +799,11 @@ function onWorld(m: WorldMessage) {
     const slots = new Set(roster.map((r) => r.slot));
     for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); held.delete(c); slotOf.delete(c); effects?.dropFeet(c); flashes?.drop(c); dropDeath(c); characters.delete(slot); characterSkin.delete(slot); skinRetryAt.delete(slot); }
   } else if (m.type === "tick") { if (m.projectiles) projectilesByTick.set(m.tick, m.projectiles); if (projectilesByTick.size > 60) for (const k of projectilesByTick.keys()) { if (k < m.tick - 50) projectilesByTick.delete(k); else break; }
+    clock.tickMs = m.buffer[9] || 50;
     clock.push(m.buffer, m.sync); if (m.bullets) { pendingBullets.push({ tick: m.tick, list: m.bullets }); if (pendingBullets.length > 40) pendingBullets.shift(); }
     if (m.pads) { padsUsed.push(...m.pads); if (padsUsed.length > 40) padsUsed.splice(0, padsUsed.length - 40); }
+    if (m.bombFx) { bombFxByTick.set(m.tick, m.bombFx); if (bombFxByTick.size > 30) bombFxByTick.delete(bombFxByTick.keys().next().value!); }
+    if (m.bomb) { bombByTick.set(m.tick, m.bomb); if (bombByTick.size > 30) bombByTick.delete(bombByTick.keys().next().value!); }
     if (m.flags) { flagsByTick.set(m.tick, m.flags); if (flagsByTick.size > 30) flagsByTick.delete(flagsByTick.keys().next().value!); }
     if (m.myHit) { pendingMyHits.push(m.tick); if (pendingMyHits.length > 20) pendingMyHits.shift(); }
     if (m.numbers && hudPort) { pendingNumbers.push({ tick: m.tick, list: m.numbers }); if (pendingNumbers.length > 40) pendingNumbers.shift(); } }
@@ -795,7 +838,58 @@ function playerAt(slot: number, t: number): PlayerFrame | null {
   frame.gliding = frame.vy < -1.4 && cur[o + P.JOIN_STATE] === 1 && (flags & F.CAN_GLIDE) !== 0;
   frame.dancing = (flags & F.DANCING) !== 0;
   frame.melee = !!weapons[cur[o + P.EQUIPPED_WEAPON]]?.melee;
+  frame.unarmed = (cur[3] & RF.UNARMED_POSES) !== 0; frame.tickMs = cur[9] || 50;
   return frame;
+}
+
+/**
+ * Our own body between the last two predicted ticks, for the third-person view (ev.io draws its
+ * predicted player there, not the server's): the server state's frame `p` with our prediction over it.
+ */
+function ownFrame(p: PlayerFrame, lp: PoseMessage, k: number): PlayerFrame {
+  const a = lp.prev, b = lp.cur, s = b.justTeleported ? 1 : k;
+  p.x = a.position[0] + (b.position[0] - a.position[0]) * s; p.y = a.position[1] + (b.position[1] - a.position[1]) * s; p.z = a.position[2] + (b.position[2] - a.position[2]) * s;
+  p.yaw = lp.yaw; p.pitch = lp.pitch;
+  p.vx = b.velocity[0]; p.vy = b.velocity[1]; p.vz = b.velocity[2]; p.scale = b.scale;
+  p.crouching = b.crouching; p.grounded = b.grounded; p.sprinting = b.sprinting; p.ticksSinceLastShot = b.ticksSinceLastShot; p.bounceStrength = b.lastBounceGroundStrength;
+  p.sliding = b.crouching && b.maxMoveSpeed > 0 && Math.hypot(p.vx, p.vz) >= b.maxMoveSpeed * SLIDE_SPEED_THRESHOLD;
+  p.gliding = b.gliding; p.dancing = b.dancing; p.melee = !!weapons[b.equippedWeaponId]?.melee;
+  return p;
+}
+// ev.io's own third-person camera (SpectatorController for the player itself): GameConstants
+const OWN_CAM = { dist: 6.4, offsetX: 0.7, offsetY: 1, pivotY: 1.7, glideDist: 5, far: 8, near: 2 };
+let ownLeash = OWN_CAM.far, ownThirdOn = false;
+/**
+ * Dancing (or the third-person setting): over the right shoulder, 6.4 m back, turning with us.
+ * Gliding: straight behind, further the faster we fall. Examining: the camera turns alone around us at
+ * the wheel's distance (2 to 8 m). The walls stop it (a 0.5 m ball). Aiming a scoped weapon while
+ * gliding moves it to our head (1 m ahead).
+ */
+function ownCamera(lp: PoseMessage, k: number, dt: number, social: boolean, timeScale: number) {
+  const a = lp.prev, b = lp.cur, exam = b.examining, shoulder = (b.thirdPerson || social) && !exam;
+  if (!ownThirdOn) { ownThirdOn = true; ownLeash = OWN_CAM.far; }
+  if (exam) {
+    for (const d of lp.leash ?? []) ownLeash = d < 0 ? Math.max(ownLeash - 1.2, OWN_CAM.near) : Math.min(ownLeash + 1.2, OWN_CAM.far);
+    lp.leash = undefined; // once
+    ownLeash = Math.max(ownLeash, OWN_CAM.near);
+  } else if (!social) {
+    const fall = -(a.velocity[1] + (b.velocity[1] - a.velocity[1]) * k + 1.4) / (1.6 - 1.4);
+    ownLeash = shoulder ? OWN_CAM.dist : OWN_CAM.glideDist * Math.min(Math.max(fall, 0), 1);
+  }
+  camera.rotation.set(exam && lp.view ? lp.view[1] : lp.pitch, exam && lp.view ? lp.view[0] : lp.yaw, 0);
+  const s = b.justTeleported ? 1 : k, p = camV.set(a.position[0] + (b.position[0] - a.position[0]) * s, a.position[1] + (b.position[1] - a.position[1]) * s + OWN_CAM.pivotY, a.position[2] + (b.position[2] - a.position[2]) * s);
+  const headX = p.x, headY = p.y, headZ = p.z;
+  const back = camera.getWorldDirection(camW).multiplyScalar(-1), bx = back.x, bz = back.z;
+  const lookY = back.y;
+  back.multiplyScalar(ownLeash);
+  if (shoulder && !social) { back.x += bz * OWN_CAM.offsetX; back.y += OWN_CAM.offsetY; back.z -= bx * OWN_CAM.offsetX; }
+  const ax = -bx, ay = -lookY, az = -bz;
+  if (collision) collision.moveSphere(p, back, 0.5); else p.add(back);
+  if (!exam && !shoulder && weapons[b.equippedWeaponId]?.fp?.noDefaultCrosshair) {
+    const z = zoomLevel(b, k, timeScale);
+    p.set(p.x + (headX + ax - p.x) * z, p.y + (headY + ay - p.y) * z, p.z + (headZ + az - p.z) * z);
+  }
+  if (exam) { frames60 = Math.min(dt * 60, 10); camera.position.lerp(p, ease(0.3)); } else camera.position.copy(p);
 }
 
 let last = performance.now(), frames = 0, frameMsSum = 0, renderMsSum = 0, gpuFrames = 0, statsAt = performance.now();
@@ -877,7 +971,8 @@ function drawBullets(b: Bullets, now: number, timeScale: number, takingOver: boo
   }
   if (ownShots.length) {
     const look = livePose ? weapons[livePose.cur.equippedWeaponId]?.bullet : undefined;
-    const from = takingOver && gunShown ? viewModel.muzzle(bulletFrom) : null;
+    const mine = ownThirdOn ? characters.get(rosterById.get(localId ?? "")?.slot ?? -1) : undefined, gun = mine ? held.get(mine)?.object?.getObjectByName("BIND_BULLET") : undefined;
+    const from = gun ? gun.getWorldPosition(bulletFrom) : takingOver && gunShown ? viewModel.muzzle(bulletFrom) : null;
     if (look) for (let i = 0; i + 5 < ownShots.length; i += 6)
       b.fire(look, { x: ownShots[i], y: ownShots[i + 1], z: ownShots[i + 2] }, { x: ownShots[i + 3], y: ownShots[i + 4], z: ownShots[i + 5] }, from, now, timeScale);
     ownShots.length = 0;
@@ -925,8 +1020,15 @@ function render() {
     padsUsed = [];
   }
 
+  // our own body in view: ev.io's third person while we play
+  const ownNow = performance.timeOrigin + performance.now();
+  const ownPose = mode === "first" && !fixedPose && cur && local && followed === local && livePose && ownNow - livePoseAt < 250 && livePose.cur.health > 0 && cur[8] !== 1 && cur[HEADER + local.slot * PLAYER_STRIDE + P.JOIN_STATE] === 1 ? livePose : null;
+  const ownThird = !!ownPose && (ownPose.cur.thirdPerson || ownPose.cur.gliding || !!(cur![3] & RF.SOCIAL_CAM));
+  if (!ownThird) ownThirdOn = false;
+  const showHeld = drawWeapons && !(cur && cur[3] & RF.HIDE_HELD);
   for (const r of roster) {
     const p = playerAt(r.slot, t);
+    if (p && ownThird && r === local) ownFrame(p, ownPose!, poseLerp(ownPose!, ownNow));
     const alive = p && (cur![HEADER + r.slot * PLAYER_STRIDE + P.HEALTH] > 0);
     const c = characters.get(r.slot);
     if (newTick && effects && p && prev && alive) {
@@ -959,24 +1061,25 @@ function render() {
     ensureCharacter(r.slot, r.id, p.zombie);
     if (!c) { queueTag(r, p.x, p.y, p.z, t); continue; }
     // first person, or ev.io's own camera (a fixed pose): the eye's own body is not drawn
-    c.object.visible = !((mode === "first" || (fixedPose && r === local)) && r === followed) && r.slot !== specFirst;
+    c.object.visible = (!((mode === "first" || (fixedPose && r === local)) && r === followed) || (ownThird && r === local && !(weapons[ownPose!.cur.equippedWeaponId]?.fp?.noDefaultCrosshair && zoomLevel(ownPose!.cur, poseLerp(ownPose!, ownNow), timeScale) >= 1))) && r.slot !== specFirst;
     const o = HEADER + r.slot * PLAYER_STRIDE;
     effects?.feet(c, c.feet, cur![o + P.TICKS_SINCE_LAST_JUMP], t % 1, p.scale, timeScale, c.object.visible);
     const u0 = performance.now();
     c.update(p, f, dt, timeScale, poseInterval(c, p.scale));
     updateMsSum += performance.now() - u0;
     if (marks) {
-      const seen = c.object.visible, ownEye = mode === "first" && r === followed;
+      const seen = c.object.visible, ownEye = mode === "first" && r === followed && !ownThird;
       const blind = ownEye ? 0 : flashAlpha(timeScale, cur![o + P.FLASH_STRENGTH], cur![o + P.TICKS_SINCE_FLASH], t % 1);
-      marks.player(seen ? c.object.position : markV.set(p.x, p.y, p.z), p.scale, cur![o + P.INVINCIBLE], seen, seen ? blind : 0, markEye, f);
+      marks.player(seen ? c.object.position : markV.set(p.x, p.y, p.z), p.scale, cur![o + P.INVINCIBLE], seen && !(ownThird && r === local && !ownPose!.cur.thirdPerson), seen ? blind : 0, markEye, f);
     }
     if (c.object.visible) queueTag(r, c.object.position.x, c.object.position.y, c.object.position.z, t);
     else if (!(mode === "first" && r === followed)) queueTag(r, p.x, p.y, p.z, t);
     if (c.landed) effects?.onLand(cur![o + P.X], cur![o + P.Y], cur![o + P.Z], p.scale, clock.ticks, timeScale);
-    if (drawWeapons) updateHeldWeapon(c, r.id, forcedWeapon ?? cur![HEADER + r.slot * PLAYER_STRIDE + P.EQUIPPED_WEAPON]);
+    if (showHeld) updateHeldWeapon(c, r.id, forcedWeapon ?? (ownThird && r === local ? ownPose!.cur.equippedWeaponId : cur![HEADER + r.slot * PLAYER_STRIDE + P.EQUIPPED_WEAPON]));
+    { const h = held.get(c)?.object; if (h) h.visible = showHeld; }
     if (flashes) {
       const wid = cur![o + P.EQUIPPED_WEAPON];
-      flashes.frame(c, cur![o + P.TICKS_SINCE_LAST_SHOT], !weapons[wid] || weapons[wid].melee, drawWeapons ? held.get(c)?.object ?? null : null, p.scale, f, c.object.visible);
+      flashes.frame(c, cur![o + P.TICKS_SINCE_LAST_SHOT], !weapons[wid] || weapons[wid].melee, showHeld ? held.get(c)?.object ?? null : null, p.scale, f, c.object.visible);
     }
   }
 
@@ -989,27 +1092,37 @@ function render() {
     marks.group.visible = drawPlayers && effectsOn;
     marks.end(f, timeScale);
   }
+  battleRoyaleScene();
   const zoneNow = zoneInfo && cur ? zoneAt(zoneInfo, cur[0] + t) : null;
   zoneWall?.frame(zoneNow, zoneInfo?.color ?? 0, f, camera.far);
   // ev.io's minimap: built once the map is in, shown while we play (joinState 1-3)
   const minimapMode = !!cur && (!!(cur[3] & RF.MINIMAP) || !!zoneInfo);
   if (minimapMode && mapCircle && status === "map ready" && minimap.builtFor !== (zoneInfo ? "zone " : "") + loadedMap) {
     const hide = ([sky, effects?.group, marks?.group, zoneWall?.mesh] as (THREE.Object3D | null | undefined)[]).filter((o): o is THREE.Object3D => !!o);
-    minimap.build(renderer, scene, (zoneInfo ? "zone " : "") + loadedMap, mapCircle, zoneInfo ? 3 : 2, !!zoneInfo, mapBackground, hide);
+    minimap.build(renderer, scene, (zoneInfo ? "zone " : "") + loadedMap, mapCircle, cur![10] || 3, !!zoneInfo, mapBackground, hide);
   }
   {
     const lj = local && cur ? cur[HEADER + local.slot * PLAYER_STRIDE + P.JOIN_STATE] : -1;
     const show = minimapMode && !!eye && (local ? lj >= 1 && lj <= 3 : true);
-    const allies: [number, number, number][] = [];
+    // (search and destroy: the one mode with a minimap and no zone)
+    const allies: [number, number, number][] = [], marks: MapMark[] = [], bombMode = show && !zoneInfo;
     if (show && !zoneInfo && local && (cur![3] & RF.TEAMS)) for (const r of roster) {
       if (r === local || r.team !== local.team) continue;
       const q = playerAt(r.slot, t);
-      if (q && cur![HEADER + r.slot * PLAYER_STRIDE + P.HEALTH] > 0) allies.push([q.x, q.z, q.yaw]);
+      if (q && cur![HEADER + r.slot * PLAYER_STRIDE + P.HEALTH] > 0) {
+        if (bombMode && cur![HEADER + r.slot * PLAYER_STRIDE + P.FLAGS] & F.HAS_BOMB) marks.push({ x: q.x, z: q.z, kind: "bomb" });
+        else allies.push([q.x, q.z, q.yaw]);
+      } else if (q && bombMode) marks.push({ x: q.x, z: q.z, kind: "skull" });
+    }
+    if (bombMode && local && cur) {
+      if (eye && cur[HEADER + local.slot * PLAYER_STRIDE + P.FLAGS] & F.HAS_BOMB) marks.push({ x: eye.x, z: eye.z, kind: "bomb" });
+      const lying = local.team === 2 ? bombByTick.get(cur[0]) : undefined;
+      if (lying) marks.push({ x: lying[0], z: lying[2], kind: "bomb" });
     }
     const yaw = mode === "first" && eye ? camera.rotation.y : eye?.yaw ?? 0;
     const shownNow = show && minimap.builtFor !== "" ? (fullMapDown ? 2 : 1) : 0;
     if (shownNow !== minimapSent) { minimapSent = shownNow; post({ type: "minimap", shown: shownNow > 0, full: shownNow === 2 }); }
-    minimap.frame(show, [eye?.x ?? 0, eye?.z ?? 0, yaw], zoneNow, zoneInfo ? [zoneInfo.end[0], zoneInfo.end[1], zoneInfo.end[2]] : null, allies, fullMapDown);
+    minimap.frame(show, [eye?.x ?? 0, eye?.z ?? 0, yaw], zoneNow, zoneInfo ? [zoneInfo.end[0], zoneInfo.end[1], zoneInfo.end[2]] : null, allies, fullMapDown, marks);
   }
   if (effects) { effects.group.visible = drawPlayers && effectsOn; effects.render(localNow); }
   if (pickups && cur) pickups.frame(cur[0] + t, timeScale); // ev.io: serverTick + lerpTime
@@ -1047,9 +1160,12 @@ function render() {
     poseTick = lp.tick;
     if (newTick && lp.cur.crouching !== lp.prev.crouching) crouchTick = lp.tick;
     const f: FpFrame = { cur: lp.cur, prev: lp.prev, tick: lp.tick, lerp, newTick, timeScale, yaw: lp.yaw, pitch: lp.pitch, held: new Set(lp.held), hurtTick: lp.hurtTick, flinch: lp.flinch };
-    placeEye(camera, f, crouchTick);
+    if (ownThird) ownCamera(lp, lerp, dt, !!(cur![3] & RF.SOCIAL_CAM), timeScale); else placeEye(camera, f, crouchTick);
+    if (ownThird) camBranch = "own third";
     const zoom = zoomLevel(lp.cur, lerp, timeScale), weapon = weapons[lp.cur.equippedWeaponId]?.fp;
-    const fov = fieldOfView(viewSettings, weapon, zoom, camera.aspect);
+    // ev.io: aiming never narrows the view while gliding (a scoped weapon moves the camera, ownCamera)
+    const asZombie = !!local && !!(cur![HEADER + local.slot * PLAYER_STRIDE + P.FLAGS] & F.ZOMBIE);
+    const fov = fieldOfView(viewSettings, weapon, lp.cur.gliding && !lp.cur.thirdPerson ? 0 : zoom, camera.aspect, asZombie && !ownThird);
     if (fov !== camera.fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
     // a switch shows the old weapon until half way (ev.io's FirstPersonRenderer)
     const c0 = lp.cur, shown = c0.switchCountdown > 0.5 * c0.switchDuration ? c0.oldEquippedWeaponId : c0.equippedWeaponId;
@@ -1057,10 +1173,11 @@ function render() {
     camera.updateMatrixWorld();
     const shot = lastShots >= 0 && lp.shots > lastShots;
     lastShots = lp.shots;
-    gunShown = gunOn && viewModel.frame(f, camera, zoom, {
+    gunShown = gunOn && !ownThird && !(cur![3] & RF.HIDE_FP_GUN) && viewModel.frame(f, camera, zoom, {
       hideWhenAiming: viewSettings.disableGunVisibilityADS, sees: collision ? (a, b) => collision!.visible(a, b) : null,
       shot, melee: !!weapons[shown]?.melee, muzzleFlash: !viewSettings.disableMuzzleFlash, shells: !viewSettings.disableBulletShells,
     }, dt * 1000);
+    // (the slash and the sparks sit on the camera: ev.io shows them in the third person too)
     if (melee) {
       const w = weapons[lp.cur.equippedWeaponId], mf = meleeFrame;
       mf.alive = lp.cur.health > 0; mf.melee = !!w?.melee; mf.singleHand = !!w?.fp?.singleHand;
@@ -1075,7 +1192,7 @@ function render() {
     }
     fpFov = true;
     const c = lp.cur;
-    nextCrosshair = crosshairState({ health: c.health, examining: c.examining, spread: c.spread, zoomImg: !!weapon?.zoomImg, zooming: c.zooming, scopeLerp: Math.max(0, Math.min(0.3 * (lerp + c.ticksSinceSwitchedZoom), 1)), noDefault: !!weapon?.noDefaultCrosshair, fov: camera.fov });
+    nextCrosshair = crosshairState({ health: c.health, examining: c.examining, spread: c.spread, zoomImg: !!weapon?.zoomImg, zooming: c.zooming, scopeLerp: Math.max(0, Math.min(0.3 * (lerp + c.ticksSinceSwitchedZoom), 1)), noDefault: !!weapon?.noDefaultCrosshair, fov: camera.fov, off: fullMapDown || !!(cur![3] & RF.NO_SHOOTING) });
   } else if (mode === "free" || !eye) {
     camera.position.copy(freePos);
     camera.rotation.set(orbitPitch, orbitYaw, 0);
@@ -1108,16 +1225,29 @@ function render() {
       return q ? { x: q.x, y: q.y, z: q.z, crouching: q.crouching } : null;
     });
   }
+  if (bomb && cur) {
+    const now = (performance.now() / 1000) * timeScale, fx = cur[0] !== bombFxTick ? bombFxByTick.get(cur[0]) : undefined;
+    bombFxTick = cur[0];
+    if (fx) bomb.event(fx, bombByTick.get(cur[0]) ?? null, camera.position, now);
+    bomb.effects.visible = effectsOn;
+    bomb.drawEffects(now);
+  }
+  if (bomb) bomb.frame(cur ? bombByTick.get(cur[0]) ?? null : null, prev ? bombByTick.get(prev[0]) ?? null : null, Math.max(0, Math.min(1, t)), f, !!cur && (cur[3] & RF.BOMB_PLANTED) !== 0);
   if (fairies && cur) {
     // ev.io's FairyRenderer: drifts once a new state is in; explosions are the projectiles gone from it
     if (cur[0] !== fairyTick) {
       fairyTick = cur[0];
+      const dusty = (cur[3] & RF.DUST) !== 0, wind = dusty ? (dustWind ??= new DustWind()).v : undefined;
+      if (dusty && !dust) { dust = new Fairies(fetchBytes); scene.add(dust.group); }
       const now = projectilesByTick.get(cur[0]) ?? NO_PROJECTILES, before = (prev && projectilesByTick.get(prev[0])) || NO_PROJECTILES;
       const gone = before.filter((p) => p.aoe !== null && !now.some((q) => q.id === p.id)).map((p) => ({ x: p.x, y: p.y, z: p.z, aoe: p.aoe! }));
-      fairies.tick(cur[3] & RF.SNOW ? "snow" : cur[3] & RF.RAIN ? "rain" : "fairy", !!viewSettings?.disableFairy, camera.position, clock.ticks, gone);
+      fairies.tick(cur[3] & RF.SNOW ? "snow" : cur[3] & RF.RAIN ? "rain" : "fairy", !!viewSettings?.disableFairy, camera.position, clock.ticks, gone, wind ? { x: 0.35 * wind.x, y: 0.35 * wind.y, z: 0.35 * wind.z } : undefined);
+      dust?.tick("dust", !dusty, camera.position, clock.ticks, [], wind);
+      if (dusty) dustWind!.step();
     }
     fairies.group.visible = effectsOn;
     fairies.frame(Math.max(0, Math.min(1, t)));
+    if (dust) { dust.group.visible = effectsOn; dust.frame(Math.max(0, Math.min(1, t))); }
   }
   if (projectiles && cur) {
     const serverTick = cur[0], newProjectileTick = serverTick !== projectileTick;
@@ -1243,6 +1373,10 @@ async function init(m: InitMessage) {
   flashes = new MuzzleFlashes(scene, Promise.all([loadPublicTexture(fetchBytes, "enemy_muzzle_flash.png"), loadPublicTexture(fetchBytes, "enemy_muzzle_flash_side.png")]).catch(() => null));
   pickups = new Pickups(scene, weaponTemplate, GAME.PUBLIC_DIR, pathOf, loadPublicTexture(fetchBytes, "white_light.png").catch(() => null));
   flags = new Flags(() => weaponTemplate(GAME.PUBLIC_DIR + "data/flag.evobj"), loadPublicTexture(fetchBytes, "white_light.png").catch(() => null)); scene.add(flags.group);
+  loadPublicTexture(fetchBytes, "bomb.png").then((t) => minimap.setMark("bomb", t)).catch(() => {});
+  loadPublicTexture(fetchBytes, "skull_small.png").then((t) => minimap.setMark("skull", t)).catch(() => {});
+  bomb = new Bomb(() => { const w = weapons[BOMB_WEAPON]; return w?.model ? weaponTemplate(pathOf(w.model)) : null; }, loadPublicTexture(fetchBytes, "white_light.png").catch(() => null),
+    loadPublicTexture(fetchBytes, "circle.png").catch(() => null), loadPublicTexture(fetchBytes, "explosion_radial2.png").catch(() => null)); scene.add(bomb.group, bomb.effects);
   m.world.onmessage = (e) => onWorld(e.data as WorldMessage);
   for (const w of early.splice(0)) onWorld(w);
   looping = true;
@@ -1286,7 +1420,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
       const c = characters.get(r.slot);
       if (c) players[r.id] = { pos: c.object.position.toArray().map((v) => +v.toFixed(3)), visible: c.object.visible };
     }
-    post({ type: "probe", flags: cur ? flagsByTick.get(cur[0]) ?? null : null, players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), camBranch, spec: { on: specOn, follow: specFollow, free: specFree, looks: specLooks, yaw: +specYaw.toFixed(2), pitch: +specPitch.toFixed(2), held: [...specHeld] }, victors: cur ? roster.map((r) => { const o = HEADER + r.slot * PLAYER_STRIDE; return [r.slot, cur![o + P.SCORE], cur![o + P.JOIN_STATE], cur![o + P.HEALTH], cur![o + P.DEAD_COUNTER]]; }) : null, gameOverTicks, deathTarget: deathTarget.toArray(), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] }, camera: { position: camera.position.toArray().map((v) => +v.toFixed(3)), rotation: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)], fov: +camera.fov.toFixed(2), mode, live: !!livePose, zooming: livePose?.cur.zooming, weapon: livePose?.cur.equippedWeaponId, fp: livePose ? weapons[livePose.cur.equippedWeaponId]?.fp : undefined, zooms: viewSettings.zooms } } as any);
+    post({ type: "probe", brScene: { ship: !!ship?.parent, doors: shipDoors.filter((d) => d.parent).length, far: camera.far }, flags: cur ? flagsByTick.get(cur[0]) ?? null : null, players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), camBranch, spec: { on: specOn, follow: specFollow, free: specFree, looks: specLooks, yaw: +specYaw.toFixed(2), pitch: +specPitch.toFixed(2), held: [...specHeld] }, victors: cur ? roster.map((r) => { const o = HEADER + r.slot * PLAYER_STRIDE; return [r.slot, cur![o + P.SCORE], cur![o + P.JOIN_STATE], cur![o + P.HEALTH], cur![o + P.DEAD_COUNTER]]; }) : null, gameOverTicks, deathTarget: deathTarget.toArray(), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] }, camera: { position: camera.position.toArray().map((v) => +v.toFixed(3)), rotation: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)], fov: +camera.fov.toFixed(2), mode, live: !!livePose, zooming: livePose?.cur.zooming, weapon: livePose?.cur.equippedWeaponId, fp: livePose ? weapons[livePose.cur.equippedWeaponId]?.fp : undefined, zooms: viewSettings.zooms } } as any);
   }
   else if (m.type === "view") { viewSettings = m.settings; viewWeaponPath = ""; }
   else if (m.type === "camera") {

@@ -46,13 +46,13 @@ export interface SoundCue { name: string; volume: number; x?: number; y?: number
 export interface SoundPlay { name: string; volume: number; pan: number; delayMs?: number; tag?: string; stop?: boolean; update?: boolean; fadeMs?: number; loop?: boolean }
 
 /** ev.io's getVolumeModifier and getSound's stereo for a camera at c looking along forward (fx, fz). */
-export function placeSound(cue: SoundCue, cx: number, cy: number, cz: number, fx: number, fz: number): SoundPlay | null {
+export function placeSound(cue: SoundCue, cx: number, cy: number, cz: number, fx: number, fz: number, falloffScale = 1): SoundPlay | null {
   if (cue.stop) return { name: cue.name, volume: 0, pan: 0, tag: cue.tag, stop: true, ...(cue.fadeMs ? { fadeMs: cue.fadeMs } : {}) };
   let volume = cue.volume, pan = 0;
   if (cue.x !== undefined) {
     const x = cue.x, y = cue.y ?? 0, z = cue.z ?? 0;
     const d = Math.hypot(x - cx, y - cy, z - cz);
-    if (d > 0) volume *= 1 - d / (cue.falloff ?? DEFAULT_FALLOFF);
+    if (d > 0) volume *= 1 - d / ((cue.falloff ?? DEFAULT_FALLOFF) * falloffScale);
     // ev.io: left point (fz, -fx) and right point (-fz, fx) from the camera, normalised in the ground plane
     const n = Math.hypot(fx, fz) || 1, lx = fz / n, lz = -fx / n;
     const dl = Math.hypot(x - (cx + lx), y - cy, z - (cz + lz)), dr = Math.hypot(x - (cx - lx), y - cy, z - (cz - lz));

@@ -38,11 +38,11 @@ test("weapon list: found in event replies, models and flags parsed as ev.io does
 test("pickups: weapon LOD with tier glow, ammo box in no-gun modes, items, empty spawns", () => {
   const weapons = { 4: { model: "m", lod: "https://ev.io/lod.evobj", invisible: false, melee: false, primary: true } };
   const spawn = (o: Partial<SpawnState>): SpawnState => ({ weaponId: -1, itemId: -1, spawnTick: 0, tier: 0, nftNid: null, ...o });
-  assert.deepEqual(pickupLook(spawn({ weaponId: 4, tier: 2 }), weapons, "deathmatch", "/pub/"), { model: "https://ev.io/lod.evobj", lift: 0, scale: 1, glow: { color: 0x4141cc, opacity: 0.7 } });
-  assert.equal(pickupLook(spawn({ weaponId: 4 }), weapons, "last_man_standing", "/pub/")?.model, "/pub/data/ammobox.evobj");
-  assert.deepEqual(pickupLook(spawn({ itemId: 0 }), weapons, "deathmatch", "/pub/"), { model: "/pub/data/HealthBoost.evobj", lift: 0.545, scale: 1, glow: null });
-  assert.equal(pickupLook(spawn({}), weapons, "deathmatch", "/pub/"), null);
-  assert.equal(pickupLook(spawn({ weaponId: 99 }), weapons, "deathmatch", "/pub/"), null);
+  assert.deepEqual(pickupLook(spawn({ weaponId: 4, tier: 2 }), weapons, true, "/pub/"), { model: "https://ev.io/lod.evobj", lift: 0, scale: 1, glow: { color: 0x4141cc, opacity: 0.7 } });
+  assert.equal(pickupLook(spawn({ weaponId: 4 }), weapons, false, "/pub/")?.model, "/pub/data/ammobox.evobj");
+  assert.deepEqual(pickupLook(spawn({ itemId: 0 }), weapons, true, "/pub/"), { model: "/pub/data/HealthBoost.evobj", lift: 0.545, scale: 1, glow: null });
+  assert.equal(pickupLook(spawn({}), weapons, true, "/pub/"), null);
+  assert.equal(pickupLook(spawn({ weaponId: 99 }), weapons, true, "/pub/"), null);
 });
 
 test("bullet look: hitscan weapons with a pseudo speed; ev.io's colour quirk", () => {

@@ -12,6 +12,8 @@ export interface MapScene {
   model: THREE.Group;
   lights: THREE.Light[];
   fogNode: any | null;
+  /** ev.io's battle royale view: its own fog density and far plane for the whole match (it never goes back: ENABLE_FOG_BR is off). */
+  setBattleRoyale(on: boolean): { far: number; near: number };
   sky: THREE.Mesh | null;
   background: THREE.CubeTexture | null;
   far: number;
@@ -20,6 +22,9 @@ export interface MapScene {
   /** Shadow context for other models in this map (characters). */
   shading: Shading;
 }
+
+/** GameConstants.PRE_GAME_BR_FAR_PLANE and PRE_GAME_BR_FOG_DENSITY */
+const BR_FAR = 3000, BR_FOG_DENSITY = 8e-4;
 
 export interface MapSceneOptions { shadows: boolean; maxShadowMapSize: number }
 
@@ -97,14 +102,19 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions, imag
 
   const far = map.featuresExt & 8 && map.cameraFarPlane ? map.cameraFarPlane : GAME.DEFAULT_CAMERA_FAR;
   // ev.io's fog: max(exp2 fog, a linear ramp over the last 30% before the far plane).
+  const fogFar = uniform(far), fogDensity = uniform(map.fogDensity);
   let fogNode = null;
   if (map.fogDensity > 1e-9) {
     const depth = positionView.z.negate();
-    const lastMile = clamp(depth.div(far), 0.7, 1).sub(0.7).div(0.3);
-    fogNode = fog(color(new THREE.Color(map.fogColor.r, map.fogColor.g, map.fogColor.b)), max(lastMile, densityFogFactor(float(map.fogDensity))));
+    const lastMile = clamp(depth.div(fogFar), 0.7, 1).sub(0.7).div(0.3);
+    fogNode = fog(color(new THREE.Color(map.fogColor.r, map.fogColor.g, map.fogColor.b)), max(lastMile, densityFogFactor(fogDensity as TslAny)));
   }
 
   return {
+    setBattleRoyale(on) {
+      fogFar.value = on ? BR_FAR : far; fogDensity.value = on ? BR_FOG_DENSITY : map.fogDensity;
+      return { far: fogFar.value, near: fogFar.value / 1e4 };
+    },
     shading,
     model: object, lights, fogNode, sky: map.gradientSkybox ? gradientSky(map.gradientSkybox) : null, background, far, near: far / 1e4,
     stats: { ...stats, textures: textures.filter(Boolean).length, lights: lights.length, texturesMs, modelMs: Math.round(t3 - t2) },

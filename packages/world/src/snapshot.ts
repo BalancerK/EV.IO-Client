@@ -1,6 +1,7 @@
 // What the net worker sends the render worker each tick: one Float32Array, transferred (no copy,
 // no shared memory). Players sit in stable slots; the roster (slot -> id, name, team) is sent only
 // when it changes.
+import { modeRules, tickMillis } from "./modes.ts";
 import { damageNumber, type DamageNumber } from "./damage-numbers.ts";
 
 export const PLAYER_STRIDE = 46;
@@ -35,24 +36,26 @@ export const F = {
   DANCING: 1024, HAS_FLAG: 2048,
   /** canUseGlideNow (ev.io's isGliding: and falling faster than 1.4, joinState 1) */
   CAN_GLIDE: 4096,
+  /** carrying the bomb (weapons[635].clip > 0, ev.io's playerHasBomb) */
+  HAS_BOMB: 8192,
 } as const;
 /**
  * Header: [tick, timeScale, playerCount (slots used), room flags (RF), ticksLeftInRound, ticksPerSec,
- * showEnemyBarsAfter (seconds; -1 = off), roomParams.gravity, matchState (1: the match is over)]. The flags
- * and bar settings are roomParams.
+ * showEnemyBarsAfter (seconds; -1 = off), roomParams.gravity, matchState (1: the match is over),
+ * tick length (ms), minimap zoom]. The flags and bar settings are the mode's rules (modes.ts).
  */
-export const HEADER = 9;
+export const HEADER = 11;
 /** RESURRECTION: the mode revives dead teammates (ev.io's resurrectionTime: survival, last team standing) */
-export const RF = { TEAMS: 1, HIDE_HEALTH_BARS: 2, HIDE_ENEMY_NON_BOSS_BARS: 4, SURVIVAL: 8, ONLY_TEAM_SPEC: 16, FREE_SPEC_CAM: 32, RESURRECTION: 64, MINIMAP: 128, SNOW: 256, RAIN: 512, LIGHTNING: 1024 } as const;
+export const RF = { TEAMS: 1, HIDE_HEALTH_BARS: 2, HIDE_ENEMY_NON_BOSS_BARS: 4, SURVIVAL: 8, ONLY_TEAM_SPEC: 16, FREE_SPEC_CAM: 32, RESURRECTION: 64, MINIMAP: 128, SNOW: 256, RAIN: 512, LIGHTNING: 1024,
+  /** the mode: no first-person gun, no guns in players' hands, unarmed running poses, the third-person camera allowed, always on */
+  HIDE_FP_GUN: 2048, HIDE_HELD: 4096, UNARMED_POSES: 8192, THIRD_PERSON: 16384, SOCIAL_CAM: 32768,
+  /** the room's drifting dust; the mode has no shooting (no crosshair) */
+  DUST: 65536, NO_SHOOTING: 131072, /** the bomb is planted */ BOMB_PLANTED: 262144 } as const;
 /** The spectator rules of ev.io's game modes (roomParams.gameModeId), step 3.7b: survival (a dead player
  *  spectates, humans only), onlyTeamSpec, allowFreeSpecCam (every other mode allows it). */
 export function spectatorRules(gameModeId: unknown): number {
-  switch (gameModeId) {
-    case "survival": case "survival_earn": return RF.SURVIVAL | RF.FREE_SPEC_CAM;
-    case "last_man_standing": return 0;
-    case "last_team_standing": case "last_team_standing_earn": case "search_and_destroy": return RF.ONLY_TEAM_SPEC;
-  }
-  return RF.FREE_SPEC_CAM;
+  const m = modeRules(gameModeId);
+  return (m.survival ? RF.SURVIVAL : 0) | (m.onlyTeamSpec ? RF.ONLY_TEAM_SPEC : 0) | (m.allowFreeSpecCam ? RF.FREE_SPEC_CAM : 0);
 }
 
 /** renamed: name ≠ displayName (ev.io then shows no colour shaders on the player). */
@@ -68,7 +71,11 @@ export interface TickMessage { type: "tick"; tick: number; buffer: Float32Array;
   /** the map teleporters used in this state (lastTickTeleportersUsed changed), by index */
   pads?: number[];
   /** capture the flag: teams 1 and 2's flags (where they are, null: none; who carries them, a slot or −1) */
-  flags?: [FlagState, FlagState] }
+  flags?: [FlagState, FlagState];
+  /** search and destroy: the bomb where it lies, dropped or planted */
+  bomb?: [number, number, number];
+  /** the planted bomb blinks (each beep) or goes off in this state */
+  bombFx?: "blink" | "explode" }
 export interface FlagState { at: [number, number, number] | null; carrier: number }
 export interface ServerNumber { n: DamageNumber; eye: [number, number, number] }
 /**
@@ -105,7 +112,7 @@ export function zoneAt(z: ZoneInfo, tickExact: number): [number, number, number]
   const k = Math.min(Math.max((tickExact - z.gameStartedAt - z.startTime) / (z.duration * z.ticksPerSec), 0), 1);
   return [z.start[0] + (z.end[0] - z.start[0]) * k, z.start[1] + (z.end[1] - z.start[1]) * k, z.start[2] + (z.end[2] - z.start[2]) * k];
 }
-export interface SpawnsMessage { type: "spawns"; spawns: Record<number, import("./weapons.ts").SpawnState>; gameModeId: string }
+export interface SpawnsMessage { type: "spawns"; spawns: Record<number, import("./weapons.ts").SpawnState>; gameModeId: string; /** the mode's players start without a gun (else primary weapons lie as ammo boxes) */ noGun: boolean }
 /** The predicted local player at the end of a tick: what the first-person camera and gun read. */
 export interface FpPlayer {
   position: [number, number, number]; yaw: number; pitch: number;
@@ -114,6 +121,8 @@ export interface FpPlayer {
   health: number; equippedWeaponId: number;
   /** ev.io's weapon spread now (its crosshair's gap: 312 px per unit); examining hides the crosshair */
   spread: number; examining: boolean;
+  /** the third-person view (ev.io: dancing, examining, its third-person setting, gliding) and the body it shows */
+  dancing: boolean; thirdPerson: boolean; gliding: boolean; velocity: [number, number, number]; scale: number; maxMoveSpeed: number;
   /** weapons: a switch counting down (the old weapon shows for its first half), a reload counting down, rounds in the clip */
   switchCountdown: number; switchDuration: number; oldEquippedWeaponId: number;
   reloadCountdown: number; lastReloadDuration: number; clip: number;
@@ -136,7 +145,9 @@ export interface PoseMessage { type: "pose"; tick: number; at: number; period: n
   /** a held throwable's path, x y z each (ev.io's _refreshThrowingPrediction), 3 points or more */
   arc?: number[];
   /** our last tick hit, and the held weapon's getHitFlinchMultiplier (ev.io's camera roll when hit) */
-  hurtTick?: number; flinch?: number }
+  hurtTick?: number; flinch?: number;
+  /** examining: the camera's own yaw and pitch (we do not turn); wheel steps for its distance */
+  view?: [number, number]; leash?: number[] }
 export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | WeaponsMessage | SpawnsMessage | ZoneMessage | PoseMessage | LookMessage | ShotsMessage;
 
 /** Packs ev.io's fullGameState.players into a snapshot. Slots are kept per id across calls. */
@@ -176,6 +187,20 @@ export class SnapshotPacker {
     return [one(1), one(2)];
   }
 
+  /** ev.io's BombRenderer: the planted bomb blinks with each beep (every 20 / timeScale ticks), and goes off when its time is up. */
+  bombFx(state: Record<string, any>): "blink" | "explode" | undefined {
+    const planted = state.bombHasBeenPlantedAt, rp = state.roomParams ?? {}, tick = Number(state.tick);
+    const fuse = (modeRules(rp.gameModeId).bombDetonationSec ?? 0) * (rp.ticksPerSec ?? 20);
+    if (planted === null || planted === undefined || state.bombHasBeenDefused || !(fuse > 0)) return undefined;
+    if (tick === planted + fuse) return "explode";
+    return tick % Math.floor(20 / (rp.timeScale || 1)) === 0 && Number(state.matchState ?? 0) === 0 && tick - planted < fuse ? "blink" : undefined;
+  }
+  /** The bomb on the ground (bombPosX in the state), when there is one. */
+  bomb(state: Record<string, any>): [number, number, number] | undefined {
+    const x = state.bombPosX;
+    return x === null || x === undefined || !Number.isFinite(Number(x)) ? undefined : [Number(x), Number(state.bombPosY), Number(state.bombPosZ)];
+  }
+
   private padsUsed: Record<string, unknown> | null = null;
   /** the teleporters whose last use changed since the last state (none on the first) */
   pads(state: Record<string, any>): number[] {
@@ -212,12 +237,12 @@ export class SnapshotPacker {
   /** The zone message when the zone changed since the last call, else null. */
   zone(state: Record<string, any>): ZoneMessage | null {
     const rp = state.roomParams ?? {};
-    const br = rp.gameModeId === "last_man_standing";
+    const mode = modeRules(rp.gameModeId), br = (mode.zoneInterval ?? 0) > 0;
     const n = (v: unknown) => Number(v) || 0;
     const zone: ZoneInfo | null = br ? {
-      gameStartedAt: n(state.gameStartedAt), startTime: n(state.zoneStartTime), duration: 25, ticksPerSec: n(rp.ticksPerSec) || 20,
+      gameStartedAt: n(state.gameStartedAt), startTime: n(state.zoneStartTime), duration: mode.zoneDuration ?? 25, ticksPerSec: n(rp.ticksPerSec) || 20,
       start: [n(state.zoneStartX), n(state.zoneStartZ), n(state.zoneStartRadius)], end: [n(state.zoneEndX), n(state.zoneEndZ), n(state.zoneEndRadius)],
-      ship: [n(state.shipCenterX), n(state.shipCenterY), n(state.shipCenterZ)], shipFrom: n(state.gameStartedAt) + 15 * (n(rp.ticksPerSec) || 20),
+      ship: [n(state.shipCenterX), n(state.shipCenterY), n(state.shipCenterZ)], shipFrom: n(state.gameStartedAt) + (mode.shipDealsDmgAfter ?? Infinity) * (n(rp.ticksPerSec) || 20),
       color: rp.mapName === "Issitoq" ? 14804464 : 10617087,
     } : null;
     const key = JSON.stringify(zone);
@@ -231,11 +256,11 @@ export class SnapshotPacker {
     const spawns: SpawnsMessage["spawns"] = {};
     for (const [k, v] of Object.entries<any>(state.weaponSpawns ?? {}))
       spawns[+k] = { weaponId: v?.weaponId ?? -1, itemId: v?.itemId ?? -1, spawnTick: v?.spawnTick ?? 0, tier: v?.tier ?? 0, nftNid: v?.nftNid ?? null, nftModelPath: v?.nftModelPath, nftTier: v?.nftTier };
-    const gameModeId = String(state.roomParams?.gameModeId ?? "");
-    const key = gameModeId + JSON.stringify(spawns);
+    const gameModeId = String(state.roomParams?.gameModeId ?? ""), noGun = !!modeRules(gameModeId).playersSpawnWithNoGun;
+    const key = gameModeId + noGun + JSON.stringify(spawns);
     if (key === this.spawnsKey) return null;
     this.spawnsKey = key;
-    return { type: "spawns", spawns, gameModeId };
+    return { type: "spawns", spawns, gameModeId, noGun };
   }
 
   pack(state: Record<string, any>): { buffer: Float32Array; roster: RosterEntry[] | null } {
@@ -245,15 +270,17 @@ export class SnapshotPacker {
     const used = Math.max(0, ...[...this.slots.values()].map((s) => s + 1));
     const b = new Float32Array(HEADER + used * PLAYER_STRIDE);
     b[0] = state.tick ?? 0; b[1] = state.roomParams?.timeScale ?? 1; b[2] = used;
-    const rp = state.roomParams ?? {};
-    b[3] = (rp.teams ? RF.TEAMS : 0) | (rp.hideHealthBars ? RF.HIDE_HEALTH_BARS : 0) | (rp.hideEnemyNonBossHealthBars ? RF.HIDE_ENEMY_NON_BOSS_BARS : 0) | spectatorRules(rp.gameModeId)
-      | (/^(survival|last_team_standing)/.test(String(rp.gameModeId ?? "")) ? RF.RESURRECTION : 0)
-      | (rp.gameModeId === "last_man_standing" || rp.gameModeId === "search_and_destroy" ? RF.MINIMAP : 0)
-      | (rp.snow ? RF.SNOW : 0) | (rp.rain ? RF.RAIN : 0) | (rp.lightning ? RF.LIGHTNING : 0);
+    const rp = state.roomParams ?? {}, mode = modeRules(rp.gameModeId);
+    b[3] = (mode.teams ? RF.TEAMS : 0) | (mode.hideHealthBars ? RF.HIDE_HEALTH_BARS : 0) | (mode.hideEnemyNonBossHealthBars ? RF.HIDE_ENEMY_NON_BOSS_BARS : 0) | spectatorRules(rp.gameModeId)
+      | ((mode.resurrectionTime ?? 0) > 0 ? RF.RESURRECTION : 0)
+      | (mode.minimap ? RF.MINIMAP : 0) | (mode.dontShowFPWeapons ? RF.HIDE_FP_GUN : 0) | (mode.dontShowWeaponsOnPlayers ? RF.HIDE_HELD : 0)
+      | (mode.alwaysUseSprintAnim ? RF.UNARMED_POSES : 0) | (mode.allow3rdPersonCam ? RF.THIRD_PERSON : 0) | (mode.useSocialCam ? RF.SOCIAL_CAM : 0)
+      | (rp.snow ? RF.SNOW : 0) | (rp.rain ? RF.RAIN : 0) | (rp.lightning ? RF.LIGHTNING : 0) | (rp.dust ? RF.DUST : 0) | (mode.noShooting ? RF.NO_SHOOTING : 0) | (state.bombHasBeenPlantedAt != null && !state.bombHasBeenDefused ? RF.BOMB_PLANTED : 0);
     b[4] = state.ticksLeftInRound ?? 0; b[5] = rp.ticksPerSec ?? 20;
-    b[6] = typeof rp.showEnemyBarsAfter === "number" ? rp.showEnemyBarsAfter : -1;
+    b[6] = typeof mode.showEnemyBarsAfter === "number" ? mode.showEnemyBarsAfter : -1;
     b[7] = typeof rp.gravity === "number" ? rp.gravity : 0.07;
     b[8] = state.matchState ?? 0;
+    b[9] = tickMillis(rp); b[10] = mode.minimapZoom ?? 3;
     const roster: RosterEntry[] = [];
     const v3 = (b: Float32Array, o: number, v: any) => { b[o] = v?.x ?? 0; b[o + 1] = v?.y ?? 0; b[o + 2] = v?.z ?? 0; };
     for (const [id, slot] of this.slots) {
@@ -290,7 +317,7 @@ export class SnapshotPacker {
         | (p.joinState === 1 || p.joinState === 4 ? F.IN_GAME : 0)
         | (p.crouching ? F.CROUCHING : 0) | (p.grounded ? F.GROUNDED : 0) | (p.sprinting ? F.SPRINTING : 0)
         | (p.justTeleported ? F.JUST_TELEPORTED : 0) | (p.isBot ? F.IS_BOT : 0) | (p.isZombie ? F.ZOMBIE : 0) | (p.isBoss ? F.BOSS : 0) | (p.lastDamageActor && p.lastDamageActor.playerIDDoingDamage === "" ? F.RULES_DAMAGE : 0)
-        | (p.isDancing ? F.DANCING : 0) | (p.canUseGlideNow ? F.CAN_GLIDE : 0) | (Number(p.weapons?.[523]?.clip) > 0 ? F.HAS_FLAG : 0);
+        | (p.isDancing ? F.DANCING : 0) | (p.canUseGlideNow ? F.CAN_GLIDE : 0) | (Number(p.weapons?.[523]?.clip) > 0 ? F.HAS_FLAG : 0) | (Number(p.weapons?.[635]?.clip) > 0 ? F.HAS_BOMB : 0);
       roster.push({ slot, id, name: String(p.displayName ?? p.name ?? id), team: Number(p.team ?? 0), isBot: !!p.isBot, renamed: p.name !== p.displayName });
     }
     roster.sort((a, b) => a.slot - b.slot);

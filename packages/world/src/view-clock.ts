@@ -33,6 +33,8 @@ export class ViewClock<T> {
   private sync = 0;
   private steady = 0;
   private acc = 0;
+  /** the room's tick length (ms; half in a "double ticks" room) */
+  tickMs = TICK_MS;
   private last = -1;
   private started = false;
 
@@ -58,11 +60,11 @@ export class ViewClock<T> {
       return true;
     }
     this.acc += dt;
-    const period = TICK_MS + this.sync * SYNC_STEP;
+    const period = this.tickMs + this.sync * SYNC_STEP;
     let changed = false;
     if (this.acc > 1000) this.acc = period; // asleep (hidden tab): do not replay a backlog of ticks
     while (this.acc > period) { this.acc -= period; this.tick(this.acc > period); changed = true; }
-    this.subtick = this.acc / TICK_MS;
+    this.subtick = this.acc / this.tickMs;
     return changed;
   }
 

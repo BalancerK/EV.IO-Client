@@ -18,13 +18,13 @@ export interface CrosshairMessage {
 }
 
 /** The crosshair state for a frame; null hides everything. */
-export function crosshairState(o: { health: number; examining: boolean; spread: number; zoomImg: boolean; zooming: boolean; scopeLerp: number; noDefault: boolean; fov: number }): CrosshairMessage | null {
+export function crosshairState(o: { health: number; examining: boolean; spread: number; zoomImg: boolean; zooming: boolean; scopeLerp: number; noDefault: boolean; fov: number; /** no lines: the full map is open, or the mode has no shooting */ off?: boolean }): CrosshairMessage | null {
   if (o.examining) return null;
   let scope = 0;
   if (o.zoomImg) scope = o.zooming ? o.scopeLerp : 1 - o.scopeLerp;
   const scopeSize = 2.9 / (2 * Math.tan((o.fov * Math.PI) / 360));
   return {
-    type: "crosshair", show: o.health > 0 && !o.noDefault, gap: Math.round((3 + 312 * o.spread) * 2) / 2,
+    type: "crosshair", show: o.health > 0 && !o.noDefault && !o.off, gap: Math.round((3 + 312 * o.spread) * 2) / 2,
     alpha: Math.round((1 - scope) * 50) / 50, scope: Math.round(scope * 50) / 50, scopeSize: Math.round(scopeSize * 100) / 100, noDefault: o.noDefault,
   };
 }
@@ -46,7 +46,10 @@ export class CrosshairView {
     this.ctx = lines.getContext("2d")!;
     Object.assign(this.scope.style, { position: "fixed", left: "50%", top: "50%", transform: "translate(-50%, -50%)", pointerEvents: "none", zIndex: z, display: "none", opacity: "0" });
     this.scope.src = scopeUrl;
-    document.documentElement.append(lines, this.scope);
+    // the scope's shade under the HUD, as in ev.io (the same z-index: the order decides)
+    const hud = document.getElementById("evio-client-hud");
+    if (hud) hud.before(this.scope); else document.documentElement.append(this.scope);
+    document.documentElement.append(lines);
   }
 
   /**

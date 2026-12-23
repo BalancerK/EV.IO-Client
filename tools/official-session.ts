@@ -36,10 +36,14 @@ const built = (f: string) => fs.readFileSync(path.join(dist, f), "utf8");
 const codeBase = "https://ev.io/__evio_client/";
 
 const ext = makeHarnessExtension("harness-ext-official", [RECORDER_PATCH]);
-const profile = path.join(root, "work/official-profile");
+// closing the window opens ev.io's "leave the page?" prompt while the browser goes away: Playwright's answer to
+// it then fails outside any call of ours, which once ended this tool before it saved
+process.on("unhandledRejection", (e) => { console.log("(ignored)", String((e as Error)?.message ?? e).split("\n")[0]); });
+const profile = process.env.EVIO_SESSION_PROFILE ?? path.join(root, "work/official-profile");
 fs.mkdirSync(profile, { recursive: true });
 const ctx = await chromium.launchPersistentContext(profile, {
-  executablePath: process.env.EVIO_BROWSER, headless: false, viewport: null,
+  executablePath: process.env.EVIO_BROWSER, headless: process.env.EVIO_HEADLESS === "1", // (hidden: checks of the tool)
+  viewport: null,
   args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--enable-unsafe-webgpu", "--start-maximized"],
 });
 // our client's files, answered inside the browser (no local network); the movement code only for the takeover
@@ -101,9 +105,18 @@ const pull = async () => {
   if (rec) record = rec;
   Object.assign(report, comparer.report);
 };
-let closed = false;
+// saved while playing too (the packets, the largest file, once a minute): nothing much is lost if this tool ends early
+const save = (packets: boolean) => {
+  if (!report.packets && !record) return;
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify(report, null, 1));
+  if (packets) fs.writeFileSync(path.join(outDir, "packets.json.gz"), zlib.gzipSync(JSON.stringify({ build: "1-7-1", source: "official servers, the user's own play (tools/official-session.ts)", chains: comparer.chains })));
+  if (record) fs.writeFileSync(path.join(outDir, "record.json"), JSON.stringify(record, null, 1));
+  fs.writeFileSync(path.join(outDir, "timeline.json"), JSON.stringify(timeline));
+};
+let closed = false, pulls = 0;
 ctx.on("close", () => { closed = true; });
-const timer = setInterval(() => { pull().catch(() => {}); }, 10000);
+const timer = setInterval(() => { pull().then(() => save(++pulls % 6 === 0)).catch(() => {}); }, 10000);
 let lastLine = "";
 const until = process.env.EVIO_SESSION_SECONDS ? Date.now() + 1000 * Number(process.env.EVIO_SESSION_SECONDS) : Infinity;
 while (!closed && ctx.pages().length && Date.now() < until) {
@@ -116,11 +129,7 @@ if (until !== Infinity) console.log("smoke:", JSON.stringify(await ctx.pages()[0
 clearInterval(timer); clearInterval(sampler);
 await ctx.close().catch(() => {});
 
-fs.mkdirSync(outDir, { recursive: true });
-fs.writeFileSync(path.join(outDir, "report.json"), JSON.stringify(report, null, 1));
-fs.writeFileSync(path.join(outDir, "packets.json.gz"), zlib.gzipSync(JSON.stringify({ build: "1-7-1", source: "official servers, the user's own play (tools/official-session.ts)", chains: comparer.chains })));
-if (record) fs.writeFileSync(path.join(outDir, "record.json"), JSON.stringify(record, null, 1));
-fs.writeFileSync(path.join(outDir, "timeline.json"), JSON.stringify(timeline));
+save(true);
 console.log(`saved in ${outDir}: ${report.packets} packets (${report.chains} chains), ${report.equal} of ${report.checkpoints} checkpoints equal to ev.io's decoding, ${report.scanStopped} with data we do not know ${JSON.stringify(report.unknownOps)}`);
 console.log("paths that differ:", JSON.stringify(Object.entries(report.mismatchPaths).sort((a, b) => b[1] - a[1]).slice(0, 10)));
 console.log(`changed by ev.io's client between packets (not decoding) at ${report.outside} checkpoints:`, JSON.stringify(Object.entries(report.outsidePaths).sort((a, b) => b[1] - a[1]).slice(0, 10)));

@@ -9,6 +9,7 @@ test("crosshair: ev.io's gap and scope fade; hidden while examining, dead or for
   assert.equal(crosshairState({ ...base, examining: true }), null);
   assert.equal(crosshairState({ ...base, health: 0 })!.show, false);
   assert.equal(crosshairState({ ...base, noDefault: true })!.show, false);
+  assert.equal(crosshairState({ ...base, off: true })!.show, false, "the full map open, or no shooting in this mode");
   // sniper: aimed halfway, scope half in; 2.9 m at 1 m under a 40° field of view = 3.98 screen heights
   const s = crosshairState({ ...base, zoomImg: true, zooming: true, scopeLerp: 0.5, fov: 40 })!;
   assert.deepEqual([s.alpha, s.scope, s.scopeSize], [0.5, 0.5, 3.98]);

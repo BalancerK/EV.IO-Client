@@ -9,7 +9,7 @@ import type { FpPlayer } from "../../world/src/snapshot.ts";
 const player = (tick: number): FpPlayer => ({
   position: [0, 0, 0], yaw: 0, pitch: 0, crouching: false, sprinting: false, grounded: true, zooming: false, justTeleported: false,
   ticksSinceSwitchedZoom: 99, ticksSinceBounceGround: 99, lastBounceGroundStrength: 0, ticksSinceLastShot: tick, health: 1, equippedWeaponId: 4,
-  spread: 0, examining: false, switchCountdown: 0, switchDuration: 0, oldEquippedWeaponId: 4, reloadCountdown: 0, lastReloadDuration: 0, clip: 10,
+  spread: 0, examining: false, dancing: false, thirdPerson: false, gliding: false, velocity: [0, 0, 0], scale: 1, maxMoveSpeed: 0, switchCountdown: 0, switchDuration: 0, oldEquippedWeaponId: 4, reloadCountdown: 0, lastReloadDuration: 0, clip: 10,
 });
 const frame = (tick: number): FpFrame => ({ cur: player(99), prev: player(99), tick, lerp: 0, newTick: true, timeScale: 1, yaw: 0, pitch: 0, held: new Set() });
 const options = (shot: boolean) => ({ hideWhenAiming: false, sees: null, shot, melee: false, muzzleFlash: false, shells: false });

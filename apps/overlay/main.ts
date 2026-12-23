@@ -209,7 +209,8 @@ async function start() {
   }
   function onTakeover(m: { started: boolean; stats: any }) {
     takeoverStats = m.stats;
-    if (m.started && !gate.on) {
+    // wantTakeover: a "started" of the takeover just given back can still be on its way
+    if (m.started && !gate.on && wantTakeover) {
       // asleep from here: ev.io's input is not sent, and it draws a few frames a second
       gate.on = true; frames.asleep = true; wantTakeover = false; takeoverNote = ""; resumeAfterMenu = false; record.takeovers++;
       toastUntil = 0; toast.style.display = "none"; minimapHelp(minimapShown, minimapFull);
@@ -241,6 +242,10 @@ async function start() {
     speedLines = 0; drawSpeedLines(); screenFx.off(); minimapHelp(false, false);
     render.postMessage({ type: "fullMap", down: false } satisfies RenderIn); // X still held: its release is ev.io's
     passiveCamera();
+    // ev.io's own HUD: its menu hides it, and only a pointer lock on ITS canvas shows it again. If that menu came
+    // and went while we held the lock, it stayed hidden after the give-back
+    const showHud = () => { const h = document.getElementById("game_hud"); if (h && !gate.on && !inMenu() && h.style.display === "none") h.style.display = "block"; };
+    showHud(); setTimeout(showHud, 500);
   }
   // M4 4.3: watching while ev.io plays, our view is ev.io's own (first person) in an online game: the
   // third-person camera, behind and above the player, sees over cover. Custom lobbies keep it
@@ -324,7 +329,7 @@ async function start() {
   }
   // over our canvas (same layer, added later), under the label: ev.io's scope image, from its own
   // files (GAME.PUBLIC_DIR, written out here: look.ts would bring three into the page script)
-  const crosshairView = new CrosshairView("/dist/1-7-1/public/sniper-zoom.png", "2147483646");
+  const crosshairView = new CrosshairView("/dist/1-7-1/public/img/sniper-zoom.png", "2147483646");
   const size = () => ({ width: Math.max(1, canvas.clientWidth), height: Math.max(1, canvas.clientHeight), dpr: Math.min(devicePixelRatio, 2) });
   const offscreen = canvas.transferControlToOffscreen();
   send({ type: "init", canvas: offscreen, ...size(), assetBase: location.origin, world: channel.port1, forceWebGL: false, shadows: true, rawCache: rawCacheOn(), ...(numbersChannel ? { hud: numbersChannel.port1 } : {}) }, [offscreen, channel.port1, ...(numbersChannel ? [numbersChannel.port1] : [])]);

@@ -216,6 +216,8 @@ export interface PlayerFrame {
   /** ev.io's poses: velocity.y; isSliding (crouched, faster than 1.1 × maxMoveSpeed); isGliding; isDancing;
    * holding a melee weapon (the sword poses) */
   vy?: number; sliding?: boolean; gliding?: boolean; dancing?: boolean; melee?: boolean;
+  /** the mode's unarmed poses (ev.io's alwaysUseSprintAnim: social) */
+  unarmed?: boolean; /** the room's tick length (ms) */ tickMs?: number;
 }
 
 export class CharacterInstance {
@@ -293,7 +295,7 @@ export class CharacterInstance {
     let X = Math.sqrt(V * V + q * q);
     if (!p.grounded) X *= 1e-4;
     this.nullWeights();
-    const sprintAnim = p.sprinting && p.ticksSinceLastShot > 10;
+    const sprintAnim = p.unarmed || p.sprinting && p.ticksSinceLastShot > 10;
     // ev.io: the sword poses with a melee weapon, unless running
     const sword = !sprintAnim && !!p.melee;
     if (this.lastSliding !== !!p.sliding) this.lastTickSwitchSliding = f;
@@ -302,7 +304,7 @@ export class CharacterInstance {
       const up = l > 0 ? l / HALF_PI : 0, down = l < 0 ? -l / HALF_PI : 0;
       this.w(sword ? STAND.SWORD_LOOK_UP : STAND.LOOK_UP, up * H); this.w(sword ? STAND.SWORD_LOOK_DOWN : STAND.LOOK_DOWN, down * H);
       this.w(sword ? CROUCH.SWORD_LOOK_UP : CROUCH.LOOK_UP, up * W); this.w(sword ? CROUCH.SWORD_LOOK_DOWN : CROUCH.LOOK_DOWN, down * W);
-      this.walk(3.5 * X * timeScale, Y - s, l, W, H, sword, sprintAnim, p.scale);
+      this.walk((3.5 * X * timeScale * 50) / (p.tickMs ?? 50), Y - s, l, W, H, sword, sprintAnim, p.scale);
     } else this.w(STAND.ZOMBIE_RUN, 1);
 
     o.rotation.y = Math.PI + s;
@@ -403,11 +405,16 @@ export class CharacterInstance {
     const o = (f - this.lastTickJumped) * timeScale;
     const s = pitch > 0 ? pitch / HALF_PI : 0, l = pitch < 0 ? -pitch / HALF_PI : 0;
     const A = this.actions;
+    if (p.gliding) return; // the Fly pose stays
     if (!p.grounded) {
       this.w(STAND.IDLE, 0); this.w(STAND.SWORD_IDLE, 0);
       if (!p.zombie) this.nullWeights();
       this.w(STAND.RUN_FORWARD, 0);
-      if (o < 3.5) {
+      if (p.unarmed) {
+        const n = o < 3.5 ? STAND.JUMP_START_NO_WEAPON : STAND.JUMP_NO_WEAPON;
+        if (o < 3.5 && A[n]) A[n].time = 0.1 * o;
+        this.w(n, 1);
+      } else if (o < 3.5) {
         for (const n of [STAND.JUMP_START, STAND.JUMP_START_LOOK_UP, STAND.JUMP_START_LOOK_DOWN]) if (A[n]) A[n].time = 0.1 * o;
         this.w(STAND.JUMP_START_LOOK_UP, s); this.w(STAND.JUMP_START_LOOK_DOWN, l); this.w(STAND.JUMP_START, 1 - Math.max(s, l));
       } else {
@@ -417,6 +424,7 @@ export class CharacterInstance {
     const u = (f - this.lastTickLanded) * timeScale;
     if (p.grounded && u < 2.5) {
       if (!p.zombie) this.nullWeights();
+      if (p.unarmed) { this.w(STAND.JUMP_LAND_NO_WEAPON, 1); if (A[STAND.JUMP_LAND_NO_WEAPON]) A[STAND.JUMP_LAND_NO_WEAPON].time = 0.1 * u; return; }
       for (const n of [STAND.JUMP_LAND, STAND.JUMP_LAND_LOOK_UP, STAND.JUMP_LAND_LOOK_DOWN]) if (A[n]) A[n].time = 0.1 * u;
       this.w(STAND.JUMP_LAND_LOOK_UP, s); this.w(STAND.JUMP_LAND_LOOK_DOWN, l); this.w(STAND.JUMP_LAND, 1 - Math.max(s, l));
     }

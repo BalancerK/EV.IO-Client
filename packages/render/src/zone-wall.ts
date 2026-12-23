@@ -2,7 +2,7 @@
 // 1200 high, centred on the zone at y 0 (so it shows from y −600 to 600, fading out over the top
 // quarter of its upper half: smoothstep(.5, .25, y)). A moving noise field (fieldFn, u_time = 0.1 ×
 // the local tick) sets its opacity between 0.4 and 1; it fogs like the map with ev.io's battle royale
-// density 8e-4 to the far plane (ev.io leaves the BR fog off, so this never changes). Drawn first
+// density 8e-4 to the far plane (ev.io never restores the map's own fog, so this never changes). Drawn first
 // (renderOrder −500), both sides, no depth writes.
 import * as THREE from "three/webgpu";
 import { Fn, abs, clamp, dot, exp, float, max, mix, positionLocal, positionView, positionWorld, sin, smoothstep, uniform, vec3, vec4 } from "three/tsl";

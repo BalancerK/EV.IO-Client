@@ -42,11 +42,11 @@ const stats = { connections: 0, packets: 0, scansStopped: 0, notState: 0, decode
 const pending: WorldMessage[] = [];
 
 // the HUD: its state sent when it changes; the weapon list once (and on reconnects)
-let hudPort: MessagePort | null = null, hudKey = "", hudWeapons: { id: number; icon: string }[] = [];
+let hudPort: MessagePort | null = null, hudKey = "", hudWeapons: { id: number; icon: string; thumb?: string }[] = [];
 const hudSend = (m: HudPortIn) => hudPort?.postMessage(m);
 function updateHud() {
   if (!hudPort) return;
-  const s = hudState(state.fullGameState, localId, hudWeapons.map((x) => x.id), takeover.hud());
+  const s = hudState(state.fullGameState, localId, hudWeapons.map((x) => x.id), takeover.hud(), takeover.bombSites);
   const key = JSON.stringify(s);
   if (key !== hudKey) { hudKey = key; hudSend({ type: "state", s }); }
 }
@@ -139,10 +139,10 @@ function onTap(e: TapEvent) {
   if (zone) send(zone);
   const bullets = packer.bullets(g), numbers = packer.numbers(g, localId);
   const projectiles = packProjectiles(g);
-  const pads = packer.pads(g), flags = packer.flags(g);
+  const pads = packer.pads(g), flags = packer.flags(g), bomb = packer.bomb(g), bombFx = packer.bombFx(g);
   if (projectiles.length > stats.projectilesMax) stats.projectilesMax = projectiles.length;
   takeover.stateSounds(g, bullets, localId, projectiles);
-  send({ type: "tick", tick: buffer[0], buffer, sync: typeof packet[0] === "number" ? packet[0] : 0, ...(bullets.length ? { bullets } : {}), ...(numbers.length ? { numbers } : {}), ...(projectiles.length ? { projectiles } : {}), ...(packer.localHit ? { myHit: true } : {}), ...(pads.length ? { pads } : {}), ...(flags ? { flags } : {}) }, [buffer.buffer]);
+  send({ type: "tick", tick: buffer[0], buffer, sync: typeof packet[0] === "number" ? packet[0] : 0, ...(bullets.length ? { bullets } : {}), ...(numbers.length ? { numbers } : {}), ...(projectiles.length ? { projectiles } : {}), ...(packer.localHit ? { myHit: true } : {}), ...(pads.length ? { pads } : {}), ...(flags ? { flags } : {}), ...(bomb ? { bomb } : {}), ...(bombFx ? { bombFx } : {}) }, [buffer.buffer]);
   updateHud();
   // the match state when it changes (step 3.7b: the end of a match), else every 40 packets
   const matchChanged = g.matchState !== lastMatchState; lastMatchState = g.matchState;
@@ -183,6 +183,6 @@ self.onmessage = (ev: MessageEvent) => {
   else if (m.type === "players") {
     // harness: where everyone is, as decoded by us
     const players = state.fullGameState.players ?? {};
-    post({ type: "players", list: Object.entries(players).map(([id, p]: [string, any]) => ({ id, name: p?.name, x: p?.position?.x, y: p?.position?.y, z: p?.position?.z, health: p?.health, grounded: p?.grounded, crouching: p?.crouching, ticksSinceLastJump: p?.ticksSinceLastJump, tick: state.fullGameState.serverTick ?? state.fullGameState.tick, local: id === localId })) });
+    post({ type: "players", list: Object.entries(players).map(([id, p]: [string, any]) => ({ id, name: p?.name, x: p?.position?.x, y: p?.position?.y, z: p?.position?.z, health: p?.health, team: p?.team, grounded: p?.grounded, crouching: p?.crouching, ticksSinceLastJump: p?.ticksSinceLastJump, weapon: p?.equippedWeaponId, dancing: !!p?.isDancing, examining: !!p?.isExamining, joinState: p?.joinState, tick: state.fullGameState.serverTick ?? state.fullGameState.tick, local: id === localId })) });
   }
 };

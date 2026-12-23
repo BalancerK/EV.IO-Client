@@ -25,7 +25,7 @@ export type HudIn =
   /** the abilities' icons (by icon name: grey and coloured) and the bullets icon, decoded by the page */
   | { type: "images"; abilities: Record<string, { l0: ImageBitmap; l1: ImageBitmap }>; bullets: ImageBitmap | null };
 /** From the net worker, on the port. */
-export type HudPortIn = { type: "state"; s: HudState | null } | { type: "weapons"; list: { id: number; icon: string }[] };
+export type HudPortIn = { type: "state"; s: HudState | null } | { type: "weapons"; list: { id: number; icon: string; thumb?: string }[] };
 
 const FONT = `Rajdhani, "Arial Narrow", sans-serif`;
 const FONT_CSS = "https://fonts.googleapis.com/css2?family=Rajdhani:wght@500&display=swap";
@@ -47,6 +47,7 @@ let keys: Record<string, number> = {};
 let abilityImgs: Record<string, { l0: ImageBitmap | OffscreenCanvas; l1: ImageBitmap }> = {};
 let bulletsImg: ImageBitmap | null = null;
 const weaponImgs = new Map<number, ImageBitmap | null>();
+/** by weapon; by minus the weapon: its picture for the modes with weapon tiers */
 let weaponIconUrls = new Map<number, string>();
 
 const ask = () => {
@@ -144,6 +145,7 @@ function drawPanels(s: HudState) {
   // weapons, bottom up
   const right = w - 9, bottom = h - 10;
   const list = s.weapons;
+  if (list.some((wp) => wp.tier !== undefined)) { drawTierCards(list); return; }
   list.forEach((wp, i) => {
     const top = bottom - (list.length - i) * CARD_H;
     const img = weaponImgs.get(wp.id);
@@ -166,6 +168,34 @@ function drawPanels(s: HudState) {
     const bh = 45, bw = (bh * bulletsImg.width) / bulletsImg.height;
     c.globalAlpha = 0.3; c.drawImage(bulletsImg, w - 305 - bw, h - 60, bw, bh); c.globalAlpha = 1;
   }
+}
+
+// ev.io's cards in modes with weapon tiers: the panel at 0.7, a card 140 × 58.8, 3.5 apart
+const TIER = 0.7, TIER_W = 200 * TIER, TIER_H = 84 * TIER, TIER_COLORS = ["", "rgba(176,176,176,.3)", "rgba(87,87,240,.3)", "rgba(175,50,206,.3)", "rgba(247,213,109,.3)"];
+function drawTierCards(list: HudState["weapons"]) {
+  const c = g!, right = w - 10;
+  list.forEach((wp, i) => {
+    const top = h - 10 - (list.length - i) * (TIER_H + 5 * TIER) + 5 * TIER, img = weaponImgs.get(-wp.id);
+    c.fillStyle = TIER_COLORS[wp.tier ?? 1]; c.fillRect(right - TIER_W, top, TIER_W, TIER_H);
+    if (img === undefined) void loadWeaponIcon(-wp.id);
+    if (img) { const iw = (wp.active ? 156 : 117) * TIER, ih = (iw * img.height) / img.width; c.drawImage(img, right - 17 * TIER - iw, top + 15 * TIER, iw, ih); }
+    if (wp.active) { c.fillStyle = "#fff"; c.fillRect(right - 5 * TIER, top, 5 * TIER, TIER_H); }
+    const key = keyLabel(weaponAction(wp.id), keys);
+    if (key) text(key, right - 22 * TIER, top + 24 * TIER, 25 * TIER, HOTKEY, "right");
+    text(wp.ammo, right - 25 * TIER, top + TIER_H - 18 * TIER, 21 * TIER, "#fff", "right");
+  });
+}
+
+/** ev.io's prompt for planting, defusing and reviving, and its bar (400 × 30, white, over the middle). */
+function drawPrompt(p: NonNullable<HudState["prompt"]>, now: number): boolean {
+  const c = g!;
+  text(p.text.replace("{0}", p.key === undefined ? "" : keyLabel(p.key, keys)), w / 2, h * 0.4 + 25, 24, "rgba(162,255,167,.87)", "center");
+  if (!p.bar) return false;
+  const done = Math.min((p.bar.done + Math.min((now - stateAt) / p.bar.tickMs, 1)) / p.bar.total, 1), x = w / 2 - 200, y = h / 2;
+  c.strokeStyle = c.fillStyle = "rgba(255,255,255,.9)"; c.lineWidth = 2;
+  c.strokeRect(x + 1, y + 1, 398, 28);
+  c.fillRect(x + 4, y + 4, 392 * done, 22);
+  return true;
 }
 
 /** armor: a plain bar over health (no white back, ev.io's #armorDiv) */
@@ -193,8 +223,25 @@ function drawCaption(c: { name: string; freeKey: boolean; health: number | null 
 }
 
 /** the clock's smaller lines (survival's next wave, bots alive; the round counter) */
-function drawTimerLines(lines: string[]) {
-  lines.forEach((l, i) => text(l, w / 2, 55 + 27 * i, 15, "#fff", "center", 2));
+function drawTimerLines(lines: string[], top: number) {
+  lines.forEach((l, i) => text(l, w / 2, top + 27 * i, 15, "#fff", "center", 2));
+}
+
+/** ev.io's team scores: 200 × 31 px each side of the clock, fading outwards, ours green and theirs red. */
+function drawTeams(t: NonNullable<HudState["teams"]>) {
+  const c = g!;
+  c.font = `500 24px ${FONT}`; (c as any).letterSpacing = "3px";
+  const clock = state!.timer ? c.measureText(state!.timer).width + (state!.timerIcon ? 25 : 0) : 0;
+  (c as any).letterSpacing = "0px";
+  const half = Math.max(80, clock + 20) / 2 + 5;
+  for (const side of [1, 2] as const) {
+    const x = side === 1 ? w / 2 - half - 200 : w / 2 + half, rgb = side === t.ours ? "103, 199, 9" : "190, 29, 34";
+    const grad = c.createLinearGradient(x, 0, x + 200, 0);
+    grad.addColorStop(side === 1 ? 0 : 1, `rgba(${rgb}, 0)`); grad.addColorStop(side === 1 ? 1 : 0, `rgba(${rgb}, 0.5)`);
+    c.fillStyle = grad;
+    c.beginPath(); c.roundRect(x, 10, 200, 31, side === 1 ? [0, 9, 9, 0] : [9, 0, 0, 9]); c.fill();
+    text(side === 1 ? t.left : t.right, side === 1 ? x + 190 : x + 10, 32, 22, "#fff", side === 1 ? "right" : "left", 0, false);
+  }
 }
 
 function drawTimer(t: string, withIcon: boolean) {
@@ -230,7 +277,7 @@ function drawReload(r: NonNullable<HudState["reload"]>, now: number): boolean {
 function draw() {
   if (!g || !cv) return;
   const now = performance.now();
-  const turning = (!!state?.reload || !!state?.flash) && shown;
+  const turning = (!!state?.reload || !!state?.flash || !!state?.prompt?.bar) && shown;
   if (!dirty && !turning) return;
   dirty = false;
   g.setTransform(1, 0, 0, 1, 0, 0);
@@ -241,13 +288,18 @@ function draw() {
   if (caption) { if (caption.health !== null) bar(20, h - 38, BAR_W, 10, caption.health, HEALTH_STOPS, "rgb(80, 217, 29)"); }
   else if (state.panels) drawPanels(state);
   if (state.timer) drawTimer(state.timer, state.timerIcon);
-  drawTimerLines(state.timerLines);
+  if (state.teams) drawTeams(state.teams);
+  if (state.goal) text(state.goal.text, w / 2, state.goal.big ? 72 : 66, state.goal.big ? 26 : 18, state.goal.big ? "#60e2ff" : "#fff", "center");
+  const linesTop = state.goal ? 92 : 55;
+  drawTimerLines(state.timerLines, linesTop);
   if (state.alive) {
-    const y = 55 + 27 * state.timerLines.length;
-    text(state.alive.text, w / 2, y, 17, "#fff", "center", 2);
-    if (state.alive.placed) text(state.alive.placed, w / 2, y + 26, 22, "#ffd400", "center", 3);
+    // ev.io's #left_alive: 25 px from the right, 166 down; .top_position: 40 down, centred, 22 px
+    const { top, placed } = state.alive, x = top ? w / 2 : w - 25, y = top ? Math.max(62, linesTop + 27 * state.timerLines.length) : 180, size = top ? 22 : 14, align = top ? "center" : "right";
+    text(state.alive.text, x, y, size, "#fff", align);
+    if (placed) text(placed, x, y + size * 1.4, size, "#fbdf50", align);
   }
   if (caption) drawCaption(caption);
+  if (state.prompt && !caption && drawPrompt(state.prompt, now)) ask();
   if (state.reload && drawReload(state.reload, now)) ask();
   drawNumbers();
   if (state.flash && drawFlash(state.flash, now)) ask();
@@ -276,7 +328,7 @@ function drawNumbers() {
 }
 
 function onPort(m: HudPortIn) {
-  if (m.type === "weapons") { weaponIconUrls = new Map(m.list.map((x) => [x.id, x.icon])); weaponImgs.clear(); changed(); }
+  if (m.type === "weapons") { weaponIconUrls = new Map(m.list.flatMap((x): [number, string][] => [[x.id, x.icon], [-x.id, x.thumb ?? x.icon]])); weaponImgs.clear(); changed(); }
   else if (m.type === "state") { state = m.s; stateAt = performance.now(); changed(); }
 }
 

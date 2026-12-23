@@ -4,12 +4,15 @@
 // Every frame it draws a 150 px square 85 px in from the top right corner (held X: the whole map,
 // 75% of the screen's height, in the middle) with its shader: the map turned with our yaw, outside the
 // zone tinted purple, the next zone's white ring, a yellow arrow for us and green ones for teammates.
-// ev.io's search and destroy shows teammates' avatars instead of arrows: we draw arrows there too.
+// ev.io's search and destroy shows pictures there: teammates' avatars (we draw the arrows), the bomb
+// for whoever carries it and, for the attackers, where it lies, and a skull for a dead teammate: 1/16 of
+// the map wide (1/32 on the full one), turning with the map.
 import * as THREE from "three/webgpu";
 import { abs, clamp, dot, float, length, max, min, mix, sign, smoothstep, sqrt, texture, uniform, uniformArray, uv, vec2, vec3 } from "three/tsl";
 import { LAYER } from "./look.ts";
 
-const SIZE = 150, MAX_ALLIES = 12;
+const SIZE = 150, MAX_ALLIES = 12, MAX_MARKS = 12;
+export interface MapMark { x: number; z: number; kind: "bomb" | "skull" }
 /** ev.io's arrow distance function (its shader's, scale 40, q = (0.4, −1)) at p, in map units */
 function arrowDistance(p0: any): any {
   const q = vec2(0.4, -1);
@@ -32,6 +35,10 @@ export class Minimap {
     player: uniform(new THREE.Vector4()), cur: uniform(new THREE.Vector3(0.5, 0.5, 10)), next: uniform(new THREE.Vector3(0.5, 0.5, 10)),
     count: uniform(0), allies: uniformArray(Array.from({ length: MAX_ALLIES }, () => new THREE.Vector4())),
   };
+  private readonly marks: THREE.Mesh[] = [];
+  private readonly markMaterials: Record<MapMark["kind"], THREE.MeshBasicNodeMaterial | null> = { bomb: null, skull: null };
+  private markList: MapMark[] = [];
+  private readonly me = [0, 0, 0];
   /** the map the texture is of ("" none) */
   builtFor = "";
 
@@ -78,6 +85,31 @@ export class Minimap {
     this.scene.visible = false;
   }
 
+  /** The pictures for the bomb and a dead teammate. */
+  setMark(kind: MapMark["kind"], map: THREE.Texture) {
+    this.markMaterials[kind] = new THREE.MeshBasicNodeMaterial({ map, transparent: true, depthTest: false, depthWrite: false, fog: false });
+  }
+  /** Places the pictures (in render(), once the square's size is known). */
+  private placeMarks(size: number, x: number, y: number, full: boolean) {
+    const inv = this.u.invSize.value, zoom = 1 / this.u.invZoom.value, scale = full ? size : size * zoom, side = scale / (full ? 32 : 16);
+    const sin = Math.sin(this.me[2]), cos = Math.cos(this.me[2]);
+    let n = 0;
+    for (const m of this.markList) {
+      const mat = this.markMaterials[m.kind];
+      if (!mat || n === MAX_MARKS) continue;
+      // on the map (north up), from its middle or from us; then turned with our yaw on the small one
+      const dx = (m.x - (full ? 0 : this.me[0])) * inv * scale, dy = (-m.z + (full ? 0 : this.me[1])) * inv * scale;
+      const px = full ? dx : dx * cos + dy * sin, py = full ? dy : -dx * sin + dy * cos;
+      if (Math.abs(px) > (size - side) / 2 || Math.abs(py) > (size - side) / 2) continue;
+      const mesh = this.marks[n] ??= new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
+      if (!mesh.parent) { mesh.frustumCulled = false; mesh.renderOrder = 1; this.scene.add(mesh); }
+      mesh.material = mat; mesh.visible = true;
+      mesh.scale.setScalar(side); mesh.position.set(x + px, y + py, 0); mesh.rotation.z = full ? 0 : -this.me[2];
+      n++;
+    }
+    for (; n < this.marks.length; n++) this.marks[n].visible = false;
+  }
+
   /**
    * Renders the map from above into the texture (ev.io: once, when the map's textures are in).
    * circle: the map's battleRoyaleCircle (x, y, z, radius); zoom: pixels per metre; enableCircle: zones.
@@ -104,9 +136,10 @@ export class Minimap {
    * Every frame. show: the mode has a minimap and we play (joinState 1-3); at: our x, z and yaw; zone,
    * next: the zone now and where it goes (x, z, radius), if any; allies: teammates' x, z, yaw.
    */
-  frame(show: boolean, at: [number, number, number], zone: [number, number, number] | null, next: [number, number, number] | null, allies: [number, number, number][], full: boolean) {
+  frame(show: boolean, at: [number, number, number], zone: [number, number, number] | null, next: [number, number, number] | null, allies: [number, number, number][], full: boolean, marks: MapMark[] = []) {
     this.scene.visible = show && !!this.target;
     if (!this.scene.visible) return;
+    this.markList = marks; this.me[0] = at[0]; this.me[1] = at[1]; this.me[2] = at[2];
     const u = this.u, inv = u.invSize.value;
     u.player.value.set(at[0], -at[1], Math.sin(at[2]), Math.cos(at[2]));
     if (zone) u.cur.value.set(0.5 + zone[0] * inv, 0.5 - zone[1] * inv, zone[2] * inv);
@@ -124,6 +157,8 @@ export class Minimap {
     if (c.right !== w || c.top !== h) { c.left = 0; c.right = w; c.bottom = 0; c.top = h; c.updateProjectionMatrix(); }
     if (this.u.full.value) { this.mesh.scale.setScalar(0.75 * h); this.mesh.position.set(w / 2, h / 2, 0); }
     else { this.mesh.scale.setScalar(SIZE); this.mesh.position.set(w - 85, h - 85, 0); }
+    const fullMap = !!this.u.full.value;
+    this.placeMarks(fullMap ? 0.75 * h : SIZE, fullMap ? w / 2 : w - 85, fullMap ? h / 2 : h - 85, fullMap);
     const auto = renderer.autoClear;
     renderer.autoClear = false;
     renderer.render(this.scene, c);

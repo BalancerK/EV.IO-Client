@@ -26,3 +26,10 @@ test("placeNumber: at the point at first, full opacity until ~0.27 s, gone after
   assert.ok(placeNumber(n, 0, 0, 10, 60, 1280, 720, 500, 0)!.alpha < 0.3);
   assert.equal(placeNumber(n, 0, 0, 10, 60, 1280, 720, 601, 0), null);
 });
+
+test("hitDamage: battle royale's base (0.7, or the weapon's own) and tiers", () => {
+  const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-12, `${a} ${b}`);
+  near(hitDamage(4, { dmg: 10 }, false, false, 1, {}, { battleRoyale: true, useWeaponTiers: true, tier: 1 }).damage, 0.07);
+  near(hitDamage(4, { dmg: 10 }, false, false, 1, {}, { useWeaponTiers: true, tier: 3 }).damage, 0.1 * 1.15 ** 2);
+  near(hitDamage(4, { dmg: 10, brDmg: 8, dmgPerTier: 1.2 }, false, false, 1, {}, { battleRoyale: true, useWeaponTiers: true, tier: 2 }).damage, 0.096);
+});

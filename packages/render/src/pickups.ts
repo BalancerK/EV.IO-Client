@@ -20,7 +20,7 @@ export class Pickups {
   readonly group = new THREE.Group();
   private spots: THREE.Vector3[] = [];
   private state: Record<number, SpawnState> = {};
-  private gameModeId = "";
+  private noGun = false;
   private looks: (PickupLook | null)[] = [];
   private weapons: WeaponTable = {};
   private readonly models = new Map<string, Model | "loading" | "failed">();
@@ -61,14 +61,14 @@ export class Pickups {
     this.refresh(this.weapons); // spawns may have come before the map
   }
 
-  setSpawns(spawns: Record<number, SpawnState>, gameModeId: string, weapons: WeaponTable): void {
-    this.state = spawns; this.gameModeId = gameModeId;
+  setSpawns(spawns: Record<number, SpawnState>, noGun: boolean, weapons: WeaponTable): void {
+    this.state = spawns; this.noGun = noGun;
     this.refresh(weapons);
   }
 
   refresh(weapons: WeaponTable): void {
     this.weapons = weapons;
-    this.looks = this.spots.map((_, i) => (this.state[i] ? pickupLook(this.state[i], weapons, this.gameModeId, this.publicDir) : null));
+    this.looks = this.spots.map((_, i) => (this.state[i] ? pickupLook(this.state[i], weapons, this.noGun, this.publicDir) : null));
   }
 
   private buildGlow() {

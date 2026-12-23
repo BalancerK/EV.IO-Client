@@ -1,4 +1,8 @@
+import { modeRules, tickMillis } from "../../world/src/modes.ts";
+import { ABILITIES as RULES, energyCost } from "../../physics/src/abilities.ts";
+import type { ModeRules } from "../../world/src/modes.ts";
 import { flashAlpha } from "../../world/src/projectiles.ts";
+import { BOMB_DEFUSE_DISTANCE, BOMB_PLANT_DISTANCE, DEFUSE_TICKS, distance, nearest, PLANT_TICKS, RESURRECTION_RANGE } from "../../physics/src/predictor.ts";
 // What the HUD shows, worked out from ev.io's game state (M3 step 3.5) in the net worker, so the HUD
 // worker gets a small plain object only when something it shows has changed. As ev.io's HUD module
 // (updateStateOnTick, updateOwnHealthbar, updateOwnStamina, updateActiveAbilityCooldowns,
@@ -15,8 +19,10 @@ import { flashAlpha } from "../../world/src/projectiles.ts";
 //     ROUND_COMPLETE_MESSAGE_TICKS (400) past the end (step 3.7b);
 //   - dead (joinState 4): no stamina (ev.io's own client shows its bar empty then; step 3.7b);
 //   - the panels hide between rounds (matchState 1 or 2) and while spectating (joinState 2 or 3).
-// Not here: game modes' own lines (survival waves, the circle, team scores, "Game starts in"), the
-// mode's energy cost factor (energyCostMod) and god mode's, weapon tiers (Battle Royale).
+//   - what the game mode changes (its clock's lines, hidden weapon panel, energy costs): modes.ts.
+//   - in modes with weapon tiers (battle royale, survival, infection) the cards are ev.io's smaller ones,
+//     coloured by tier, all the same size, with the weapon's picture;
+//   - planting, defusing, reviving: the prompt and the bar under it (updateChannelingUI).
 
 /** The active abilities: energy per level, the state field it is paid from, its hotkey action, its
  *  icon (ev.io's icons/new_abilities_square/<icon>_l0.svg and _l1.svg) and hotkey colour. */
@@ -55,7 +61,10 @@ export function keyLabel(action: number, keyCodeToActionMap: Record<string, numb
 }
 
 export interface HudCard { id: number; fill: number; count: number }
-export interface HudWeapon { id: number; ammo: string; active: boolean }
+/** tier: its card's colour (1 to 4), only in modes with weapon tiers */
+export interface HudWeapon { id: number; ammo: string; active: boolean; tier?: number }
+/** ev.io's #resurrect_div: a line, {0} the key of an action, and a bar filling (ticks done of all) */
+export interface HudPrompt { text: string; key?: number; bar?: { done: number; total: number; tickMs: number } }
 export interface HudState {
   /** the corner panels (bars, cards, weapons) */
   panels: boolean;
@@ -69,9 +78,15 @@ export interface HudState {
   timerIcon: boolean;
   /** the smaller lines under it: survival's next wave and bots alive, the round counter */
   timerLines: string[];
+  /** the teams' scores beside the clock (ev.io's #team_1_top_score, #team_2_top_score); ours green, theirs red */
+  teams?: { left: string; right: string; ours: 1 | 2 };
+  /** the goal under the clock (ev.io's #missionInfoDiv); big: infection's "you are a …" */
+  goal?: { text: string; big: boolean };
   /** battle royale (ev.io's #left_alive): "{n} left alive and {k} kills" ("{n} left alive" when out),
    * and "You placed {n}" once we died */
-  alive?: { text: string; placed: string | null };
+  alive?: { text: string; placed: string | null; /** out of the match (watching): under the clock, else at the right under the minimap */ top: boolean };
+  /** planting, defusing, reviving */
+  prompt?: HudPrompt;
   /** a reload in progress: ticks left of all, and a tick's length (ms); null none */
   reload: { left: number; total: number; tickMs: number } | null;
   /** a flash grenade's white (ev.io's #flashWhiteDiv, PlayerState.getFlashAlpha): null none (step 3.7a) */
@@ -81,7 +96,9 @@ export interface HudState {
 /** The predicted values that replace the state's while we play (the HUD then answers at once). */
 export interface HudPredicted { equippedWeaponId: number; clip: number; reloadCountdown: number; lastReloadDuration: number; health: number;
   /** stamina and the abilities' energy: mana, mana2 … mana8 */
-  energy: Record<string, number> }
+  energy: Record<string, number>;
+  /** ticks of planting, defusing and reviving so far, and whom */
+  planting?: number; defusing?: number; reviving?: number; revivingId?: string }
 export const ENERGY_FIELDS = ["mana", "mana2", "mana3", "mana4", "mana5", "mana6", "mana7", "mana8"];
 
 const ammoText = (w: { clip?: number; ammo?: number } | undefined) => {
@@ -92,22 +109,12 @@ const ammoText = (w: { clip?: number; ammo?: number } | undefined) => {
 export const ROUND_COMPLETE_MESSAGE_TICKS = 400;
 const formatTime = (s: number) => `${Math.floor(s / 60)}:${(Math.floor(s) % 60).toString().padStart(2, "0")}`;
 
-/** The modes' clock settings (ev.io's gameModes config, the fields its clock reads). */
-interface ModeClock { minPlayersToStartRound?: number; startDelayBR?: number; zoneInterval?: number; shipDealsDmgAfter?: number; countSubRounds?: number; survival?: { waveInitialDelay: number; wavePeriod: number } }
-const SURVIVAL: ModeClock = { startDelayBR: 30, survival: { waveInitialDelay: 2.5, wavePeriod: 25 } };
-const MODE_CLOCKS: Record<string, ModeClock> = {
-  infection: { minPlayersToStartRound: 2 },
-  last_man_standing: { minPlayersToStartRound: 5, startDelayBR: 40, zoneInterval: 80, shipDealsDmgAfter: 15 },
-  last_team_standing: { countSubRounds: 5 }, last_team_standing_earn: { countSubRounds: 5 },
-  search_and_destroy: { countSubRounds: 6 },
-  survival: SURVIVAL, survival_earn: SURVIVAL,
-};
 // ev.io compares gameStartsIn with the previous state's: "Game starts in" only while it counts down
 let lastGameStartsIn = 0;
 
 /** ev.io's round clock (IngameUI.updateStateOnTick): the line, its icon, and the lines under it. */
 export function roundClock(g: Record<string, any>, me: Record<string, any>, tps: number): { text: string; icon: boolean; lines: string[] } {
-  const mode = MODE_CLOCKS[String(g.roomParams?.gameModeId ?? "")] ?? {};
+  const mode = modeRules(g.roomParams?.gameModeId);
   const y = g.roundEndAt == null ? Number(g.ticksLeftInRound) : g.roundEndAt - g.tick;
   const startsIn = Number(g.gameStartsIn) || 0, prevStartsIn = lastGameStartsIn;
   lastGameStartsIn = startsIn;
@@ -122,8 +129,8 @@ export function roundClock(g: Record<string, any>, me: Record<string, any>, tps:
     plain(h >= 0 ? `Game starts in ${formatTime(h / tps)}` : "Waiting for a human player to join");
   } else if (y > 0) {
     const since = g.tick - g.gameStartedAt;
-    if (mode.survival) {
-      const z = mode.survival.wavePeriod * tps, j = mode.survival.waveInitialDelay * tps;
+    if (mode.survival && mode.survivalParams) {
+      const z = mode.survivalParams.wavePeriod * tps, j = mode.survivalParams.waveInitialDelay * tps;
       const wave = Math.floor((since - j) / z) + 1, next = z - ((((since + z - j) % z) + z) % z);
       plain(formatTime(Math.max(0, since) / tps));
       lines.push(`Wave ${wave} spawns in ${formatTime(next / tps)}`);
@@ -142,9 +149,83 @@ export function roundClock(g: Record<string, any>, me: Record<string, any>, tps:
   return { text, icon, lines };
 }
 
+const BOMB_WEAPON = 635, has = (p: Record<string, any>, id: number) => (p.weapons?.[id]?.clip ?? 0) > 0;
+
+/** ev.io's line on the bomb (search and destroy): team 1 defends, team 2 plants. */
+function bombGoal(g: Record<string, any>, me: Record<string, any>, mode: ModeRules, tps: number): string {
+  const won = (yes: boolean) => (yes ? "Your team won" : "Your team lost");
+  if (g.bombHasBeenDefused) return won(me.team === 1);
+  if (g.bombHasBeenPlantedAt != null && mode.bombDetonationSec !== undefined) {
+    const left = mode.bombDetonationSec - (g.tick - g.bombHasBeenPlantedAt) / (Number(g.roomParams?.timeScale) || 1) / tps;
+    return left <= 0 ? won(me.team === 2) : `The bomb will detonate in ${Math.ceil(left)} sec`;
+  }
+  if (has(me, BOMB_WEAPON)) return "You have the bomb. Plant it at one of the bomb sites!";
+  if (me.team === 2) return Object.values<any>(g.players ?? {}).some((q) => q.team === 2 && q !== me && q.joinState === 1 && has(q, BOMB_WEAPON)) ? "Your team needs to plant the bomb!" : "The bomb has been dropped. Pick it up!";
+  return me.team === 1 ? "Prevent the other team from planting the bomb!" : "";
+}
+
+/** ev.io's line on the flags (capture the flag). */
+function flagGoal(g: Record<string, any>, me: Record<string, any>, localId: string): string {
+  const us = me.team === 1 ? 1 : 2, them = 3 - us, theirs = g[`team${them}FlagCarriedByPlId`];
+  if (g[`team${us}FlagCarriedByPlId`] != null) return "An enemy player has your flag. Get it back!";
+  if (!g[`team${us}FlagIsInDefaultSpot`]) return "Return your flag!";
+  return theirs == null ? "Get the enemy flag!" : String(theirs) === localId ? "You have the flag! Return to base!" : "Your teammate has the enemy flag!";
+}
+
+// infection: what we are, for 9 s from when it is first known or changes
+let infected: { zombie: boolean; since: number } | null = null;
+const INFECTION_SECONDS = 9;
+
+/** The teams' scores and the goal (IngameUI.updateStateOnTick: only while the round's time runs). */
+export function teamLine(g: Record<string, any>, me: Record<string, any>, localId: string, tps: number): Pick<HudState, "teams" | "goal"> {
+  const mode = modeRules(g.roomParams?.gameModeId), out: Pick<HudState, "teams" | "goal"> = {};
+  const left = g.roundEndAt == null ? Number(g.ticksLeftInRound) : g.roundEndAt - g.tick;
+  const running = left > 0 && g.matchState !== 3 && g.matchState !== 4 && !mode.survival && mode.zoneInterval === undefined;
+  const flags = g.team1FlagPosX != null;
+  let text = "";
+  if (running) {
+    if (mode.showTeamScore && mode.teams) {
+      const size = (t: number) => Object.values<any>(g.players ?? {}).filter((q) => q.team === t).length;
+      const score = (t: number) => String(g.teamScores?.[t]?.[flags ? "flags" : "kills"] ?? 0);
+      out.teams = { ours: me.team === 2 ? 2 : 1, ...(mode.showTeamSizeInsteadOfScore ? { left: `${size(1)} Humans`, right: `${size(2)} Zombies` } : { left: score(1), right: score(2) }) };
+    }
+    if (flags) text = flagGoal(g, me, localId);
+    if (mode.defuseTheBomb) text = bombGoal(g, me, mode, tps);
+  }
+  if (mode.isInfection && me.joinState === 1) {
+    const zombie = !!me.isZombie;
+    if (!infected || infected.zombie !== zombie || g.tick < infected.since) infected = { zombie, since: g.tick };
+    if (g.tick - infected.since < INFECTION_SECONDS * tps) return { ...out, goal: { text: zombie ? "You are a zombie! Kill all humans!" : "You are a human! Kill all zombies!", big: true } };
+  } else if (!mode.isInfection) infected = null;
+  if (text) out.goal = { text, big: false };
+  return out;
+}
+
+/** ev.io's updateChannelingUI: what we plant, defuse or revive, else what we could here. */
+export function promptLine(g: Record<string, any>, me: Record<string, any>, now: HudPredicted | null | undefined, bombSites: { x: number; y: number; z: number }[]): HudPrompt | undefined {
+  const room = g.roomParams ?? {}, mode = modeRules(room.gameModeId), tps = room.ticksPerSec > 0 ? room.ticksPerSec : 20, scale = Number(room.timeScale) || 1, tickMs = tickMillis(room);
+  const alive = (now?.health ?? me.health) > 0, at = me.position, playing = me.joinState === 1;
+  const going = (done: number, total: number, doing: string, finished: string): HudPrompt => done < total ? { text: doing, bar: { done, total, tickMs } } : { text: finished };
+  let out: HudPrompt | undefined;
+  const reviving = now?.reviving ?? (Number(me.resurrectingTimer) || 0), planting = now?.planting ?? (Number(me.plantingBombTimer) || 0), defusing = now?.defusing ?? (Number(me.defuseTimer) || 0);
+  if (mode.resurrectionTime !== undefined && reviving > 0 && alive) {
+    const who = g.players?.[now?.revivingId ?? me.resurrectingPlayerId];
+    if (who) out = going(reviving, mode.resurrectionTime * tps, `Resurrecting player ${who.displayName}`, `Player ${who.displayName} has been resurrected`);
+  } else if ((mode.resurrectionTime ?? 0) > 0 && playing && at) {
+    const dead = Object.values<any>(g.players ?? {}).filter((q) => q.health <= 0 && q.team === me.team && q.position), i = nearest(dead.map((q) => q.position), at, RESURRECTION_RANGE);
+    if (i >= 0) out = { text: `Press and hold {0} to resurrect player ${dead[i].displayName}`, key: 37 };
+  }
+  const planted = g.bombHasBeenPlantedAt !== null && g.bombHasBeenPlantedAt !== undefined;
+  if (planting > 0 && alive) out = going(planting, PLANT_TICKS / scale, "Planting bomb ...", "Bomb has been planted.");
+  else if (!planted && me.team === 2 && playing && at && has(me, BOMB_WEAPON) && nearest(bombSites, at, BOMB_PLANT_DISTANCE) >= 0) out = { text: "Select the bomb and hold the fire button to plant it!" };
+  if (defusing > 0 && alive) out = going(defusing, DEFUSE_TICKS / scale, "Defusing bomb ...", "Bomb has been defused.");
+  else if (planted && me.team === 1 && playing && at && g.bombPosX != null && distance({ x: g.bombPosX, y: g.bombPosY, z: g.bombPosZ }, at) <= BOMB_DEFUSE_DISTANCE) out = { text: "Press and hold {0} to defuse the bomb!", key: 40 };
+  return out;
+}
+
 /** ev.io's battle royale line (IngameUI): players alive in the game, our kills, our place once dead. */
-export function battleRoyaleLine(g: Record<string, any>, me: Record<string, any>): { alive?: { text: string; placed: string | null } } {
-  if (g.roomParams?.gameModeId !== "last_man_standing") return {};
+export function battleRoyaleLine(g: Record<string, any>, me: Record<string, any>): Pick<HudState, "alive"> {
+  if (!modeRules(g.roomParams?.gameModeId).battleRoyale) return {};
   let alive = 0;
   for (const id in g.players ?? {}) { const q = g.players[id]; if (q.health > 0 && q.joinState === 1) alive++; }
   const kills = Number(me.playerScore?.kills) || 0, out = me.joinState === 4 || me.joinState === 3;
@@ -154,12 +235,12 @@ export function battleRoyaleLine(g: Record<string, any>, me: Record<string, any>
     const place = alive + 1;
     placedText = `You placed ${place === 1 ? "1st" : place === 2 ? "2nd" : place === 3 ? "3rd" : `${place}th`}`;
   }
-  return { alive: { text: out ? `${alive} left alive` : `${alive} left alive and ${kills} kills`, placed: placedText } };
+  return { alive: { text: out ? `${alive} left alive` : `${alive} left alive and ${kills} kills`, placed: placedText, top: out } };
 }
 let placedText: string | null = null;
 
 /** The HUD for the local player; weaponOrder: the weapon list's ids in its own order. */
-export function hudState(g: Record<string, any>, localId: string | null, weaponOrder: number[], predicted?: HudPredicted | null): HudState | null {
+export function hudState(g: Record<string, any>, localId: string | null, weaponOrder: number[], predicted?: HudPredicted | null, bombSites: { x: number; y: number; z: number }[] = []): HudState | null {
   const p = localId != null ? g.players?.[localId] : undefined;
   if (!p) return null;
   const room = g.roomParams ?? {}, ticksPerSec = room.ticksPerSec > 0 ? room.ticksPerSec : 20;
@@ -168,12 +249,12 @@ export function hudState(g: Record<string, any>, localId: string | null, weaponO
   const health = predicted ? predicted.health : Number(p.health) || 0;
   const panels = g.matchState !== 1 && g.matchState !== 2 && p.joinState !== 2 && p.joinState !== 3;
 
-  const cards: HudCard[] = [];
+  const mode = modeRules(room.gameModeId), cards: HudCard[] = [];
   const build: number[] = Array.isArray(p.abilityBuild) ? p.abilityBuild : [];
   for (const a of ABILITIES) {
     const level = build[a.id] ?? 0;
-    if (!(level > 0)) continue;
-    const cost = a.energy[level - 1] ?? 0, energy = energyOf(a.field);
+    if (!(level > 0) || (mode.disableImpulse && a.id === 16) || (mode.noGrenades && a.id !== 0)) continue; // (ev.io's refreshAbilityIcons)
+    const rule = RULES.find((r) => r.id === a.id), cost = rule ? energyCost((k) => p[k], rule, mode) : a.energy[level - 1] ?? 0, energy = energyOf(a.field);
     const v = cost > 0 ? energy / cost : 0;
     cards.push({ id: a.id, fill: Math.round(50 * Math.min(v, 1)) / 50, count: Math.floor(v) });
   }
@@ -183,20 +264,21 @@ export function hudState(g: Record<string, any>, localId: string | null, weaponO
   const own = (id: number) => (id === equipped && predicted && weapons[id] ? { ...weapons[id], clip: predicted.clip } : weapons[id]);
   const flag = weapons[FLAG_WEAPON]?.clip > 0;
   const list: HudWeapon[] = [];
-  for (let i = weaponOrder.length - 1; i >= 0; i--) {
+  if (!mode.hideWeaponUI) for (let i = weaponOrder.length - 1; i >= 0; i--) {
     const id = weaponOrder[i];
     if (!weaponAction(id)) continue;
     const w = own(id);
     const shown = flag ? id === FLAG_WEAPON : (w && ((w.clip ?? 0) > 0 || (w.ammo ?? 0) > 0)) || id === equipped;
-    if (shown) list.push({ id, ammo: ammoText(w), active: id === equipped && !!w });
+    if (shown) list.push({ id, ammo: ammoText(w), active: id === equipped && !!w, ...(mode.useWeaponTiers ? { tier: Math.max(1, Math.min(4, Number(w?.tier) || 1)) } : {}) });
   }
 
   const left = predicted ? predicted.reloadCountdown : p.weaponReloadingCooldownCountdown ?? 0;
   const total = predicted ? predicted.lastReloadDuration : p.lastWeaponReloadDuration ?? 0;
-  const tickMs = 50 * (room.isDoubleTicks ? 0.5 : 1); // TICK_LENGTH_MILLIS
+  const tickMs = tickMillis(room); // TICK_LENGTH_MILLIS
   const reload = left >= 1 && total > 0 && health > 0 && panels ? { left, total, tickMs } : null;
 
   const strength = Number(p.lastFlashStrength) || 0, since = Number(p.ticksSinceLastFlash), timeScale = Number(room.timeScale) || 1;
   const flash = strength > 0 && Number.isFinite(since) && flashAlpha(timeScale, strength, since, 0) > 0 ? { strength, since, timeScale, tickMs } : null;
-  return { panels, health, armor: Number(p.armor) || 0, stamina: p.joinState === 4 ? 0 : energyOf("mana"), cards, weapons: list, timer, timerIcon, timerLines, reload, flash, ...battleRoyaleLine(g, p) };
+  const prompt = promptLine(g, p, predicted, bombSites);
+  return { ...(prompt ? { prompt } : {}), panels, health, armor: Number(p.armor) || 0, stamina: p.joinState === 4 ? 0 : energyOf("mana"), cards, weapons: list, timer, timerIcon, timerLines, reload, flash, ...teamLine(g, p, localId!, ticksPerSec), ...battleRoyaleLine(g, p) };
 }
