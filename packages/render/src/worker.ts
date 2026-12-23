@@ -72,7 +72,7 @@ export interface PerfMessage { type: "perf"; shadows?: boolean; pickups?: boolea
   /** look checks (refused online): every player holds this weapon id; null: their own */
   heldWeapon?: number | null }
 /** The player's ev.io view settings (first person): field of view, zoomed fields of view, gun options. */
-export interface ViewMessage { type: "view"; settings: FovSettings & { disableFairy?: boolean; lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean; disableBulletTracers: boolean; disableBulletImpactSmoke: boolean; disableBulletSparks: boolean; resolution?: number; autoResolution?: boolean; disableShadows?: boolean; frameCap?: number } }
+export interface ViewMessage { type: "view"; settings: FovSettings & { disableFairy?: boolean; lowDetailWeapons: boolean; disableGunVisibilityADS: boolean; disableMuzzleFlash: boolean; disableBulletShells: boolean; disableGunSmoke: boolean; disableBulletTracers: boolean; disableBulletImpactSmoke: boolean; disableBulletSparks: boolean; resolution?: number; autoResolution?: boolean; disableShadows?: boolean; frameCap?: number; noBigAnimatedSprites?: boolean } }
 /** Drawing on or off: off while our canvas is hidden (mode "off"), so a hidden client costs no frames. */
 export interface DrawMessage { type: "draw"; on: boolean }
 /** ev.io's full map key (X) held or let go */
@@ -1303,6 +1303,7 @@ function render() {
     bombFxTick = cur[0];
     if (fx) bomb.event(fx, bombByTick.get(cur[0]) ?? null, camera.position, now);
     bomb.effects.visible = effectsOn;
+    bomb.noBigSprites = !!viewSettings.noBigAnimatedSprites;
     bomb.drawEffects(now);
   }
   if (bomb) bomb.frame(cur ? bombByTick.get(cur[0]) ?? null : null, prev ? bombByTick.get(prev[0]) ?? null : null, Math.max(0, Math.min(1, t)), f, !!cur && (cur[3] & RF.BOMB_PLANTED) !== 0);
@@ -1455,7 +1456,7 @@ async function init(m: InitMessage) {
   loadPublicTexture(fetchBytes, "bomb.png").then((t) => minimap.setMark("bomb", t)).catch(() => {});
   loadPublicTexture(fetchBytes, "skull_small.png").then((t) => minimap.setMark("skull", t)).catch(() => {});
   bomb = new Bomb(() => { const w = weapons[BOMB_WEAPON]; return w?.model ? weaponTemplate(pathOf(w.model)) : null; }, loadPublicTexture(fetchBytes, "white_light.png").catch(() => null),
-    loadPublicTexture(fetchBytes, "circle.png").catch(() => null), loadPublicTexture(fetchBytes, "explosion_radial2.png").catch(() => null)); scene.add(bomb.group, bomb.effects);
+    loadPublicTexture(fetchBytes, "circle.png").catch(() => null), loadPublicTexture(fetchBytes, "explosion_radial2.png").catch(() => null), loadPublicTexture(fetchBytes, "fairy.png").catch(() => null)); scene.add(bomb.group, bomb.effects);
   m.world.onmessage = (e) => onWorld(e.data as WorldMessage);
   for (const w of early.splice(0)) onWorld(w);
   looping = true;

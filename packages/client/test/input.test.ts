@@ -68,3 +68,8 @@ test("view settings: field of view, its kind and the zoomed fields of view, ev.i
   const v = readViewSettings(JSON.stringify({ fov: 105, horizontalFOV: true, zoomAr: 50, zoomSniper: "x", lowDetailWeapons: true, inputs: {} }));
   assert.deepEqual([v.fov, v.horizontalFOV, v.zooms.zoomAr, v.zooms.zoomSniper, v.lowDetailWeapons], [105, true, 50, 40, true]);
 });
+
+test("the display settings (M5 5.2): off by default, as stored else", () => {
+  const off = readViewSettings(null), on = readViewSettings(JSON.stringify({ showFPS: true, showPing: true, enableCinematicMode: true, noBigAnimatedSprites: true }));
+  for (const k of ["showFPS", "showPing", "enableCinematicMode", "noBigAnimatedSprites"] as const) { assert.equal(off[k], false, k); assert.equal(on[k], true, k); }
+});

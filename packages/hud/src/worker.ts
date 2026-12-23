@@ -21,6 +21,8 @@ export type HudIn =
   | { type: "init"; canvas: OffscreenCanvas; w: number; h: number; dpr: number; port: MessagePort; render: MessagePort }
   | { type: "size"; w: number; h: number; dpr: number }
   | { type: "show"; on: boolean }
+  /** ev.io's cinematic mode: its #game_hud_inner hidden, so all of ours but the damage numbers and the flash */
+  | { type: "cinematic"; on: boolean }
   | { type: "keys"; map: Record<string, number> }
   /** the abilities' icons (by icon name: grey and coloured) and the bullets icon, decoded by the page */
   | { type: "images"; abilities: Record<string, { l0: ImageBitmap; l1: ImageBitmap }>; bullets: ImageBitmap | null };
@@ -38,7 +40,7 @@ const MANA_STOPS: [number, string][] = [[0, "rgb(234, 37, 200)"], [0.75, "rgb(18
 const UI = 0.9, CARD_W = 200 * UI, CARD_H = 84 * UI;
 
 let cv: OffscreenCanvas | null = null, g: OffscreenCanvasRenderingContext2D | null = null;
-let w = 0, h = 0, dpr = 1, shown = false, dirty = true, frameAsked = false;
+let w = 0, h = 0, dpr = 1, shown = false, cinematic = false, dirty = true, frameAsked = false;
 let state: HudState | null = null, stateAt = 0;
 let numbers: ScreenNumber[] = [];
 /** ev.io's spec_target_div while spectating (step 3.7b) */
@@ -284,6 +286,13 @@ function draw() {
   g.clearRect(0, 0, cv.width, cv.height);
   if (!shown || !state) return;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (!cinematic) drawHud(state, now);
+  drawNumbers();
+  if (state.flash && drawFlash(state.flash, now)) ask();
+}
+
+/** what ev.io has in its #game_hud_inner */
+function drawHud(state: HudState, now: number) {
   // spectating: ev.io shows the followed player's health bar, not our own panels
   if (caption) { if (caption.health !== null) bar(20, h - 38, BAR_W, 10, caption.health, HEALTH_STOPS, "rgb(80, 217, 29)"); }
   else if (state.panels) drawPanels(state);
@@ -301,8 +310,6 @@ function draw() {
   if (caption) drawCaption(caption);
   if (state.prompt && !caption && drawPrompt(state.prompt, now)) ask();
   if (state.reload && drawReload(state.reload, now)) ask();
-  drawNumbers();
-  if (state.flash && drawFlash(state.flash, now)) ask();
 }
 
 /** ev.io's flash: the page's white layer at getFlashAlpha, fading as the ticks pass. */
@@ -344,6 +351,7 @@ self.onmessage = (ev: MessageEvent<HudIn>) => {
     resize(); void loadFont();
   } else if (m.type === "size") { w = m.w; h = m.h; dpr = m.dpr; resize(); }
   else if (m.type === "show") { shown = m.on; changed(); }
+  else if (m.type === "cinematic") { cinematic = m.on; changed(); }
   else if (m.type === "keys") { keys = m.map; changed(); }
   else if (m.type === "images") {
     abilityImgs = {};

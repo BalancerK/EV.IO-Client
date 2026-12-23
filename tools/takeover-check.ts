@@ -99,7 +99,7 @@ try {
   const { page, worker } = official
     ? { page: await openOfficialPrivate(ctx, { initScript, bots, mode: process.env.EVIO_START_MODE, map: process.env.EVIO_OFFICIAL_MAP, shots: path.join(root, "work") }), worker: null }
     : await openCustomLobby(ctx, "evio-client-takeover", map, initScript, process.env.EVIO_START_MODE ? { gameMode: process.env.EVIO_START_MODE } : {});
-  page.on("console", (m) => { if (/evio-client|error/i.test(m.text())) console.error("[page]", m.text().slice(0, 300)); });
+  page.on("console", (m) => { if (/evio-client|error/i.test(m.text())) console.error("[page]", m.text().slice(0, /evio-client tree/.test(m.text()) ? 4000 : 300)); });
   page.on("pageerror", (e) => console.error("[page error]", String(e.stack ?? e).slice(0, 600)));
   const t0run = Date.now(), since = () => ((Date.now() - t0run) / 1000).toFixed(1) + " s";
   page.on("crash", () => console.error("[page crashed]", since()));
@@ -678,6 +678,18 @@ try {
       }
       const c1 = await counts(); console.log(`slideland: corrections ${c1.corrections - c0.corrections} of ${c1.checked - c0.checked}`);
       for (const d of (await state(page)).stats.diffs ?? []) console.log("  slideland correction", d);
+    }],
+    // EVIO_SETTINGS='{"showFPS":true,"showPing":true}' (or enableCinematicMode, thirdPersonCam, disableBulletGlow): where
+    // ev.io's page elements for them are and what is on the screen; ours beside it (M5 5.2, battle royale's counter 5.3)
+    ["display", async () => {
+      await page.waitForTimeout(4500); await shot("display");
+      await page.mouse.down(); await page.waitForTimeout(250); await shot("display-fire"); await page.mouse.up();
+      console.log("display:", JSON.stringify(await page.evaluate(() => ["fps_div", "ping_div", "left_alive", "game_hud_inner", "chat-window", "killMessagesDiv", "canvas_crosshair", "minimap_canvas", "statsTableDivCont", "speedLinesDiv", "vignetteDiv", "evio-client-hud", "evio-client-fps", "ping_span"].map((id) => {
+        const e = document.getElementById(id); if (!e) return [id, null];
+        const r = e.getBoundingClientRect(), s = getComputedStyle(e), up: string[] = []; for (let p = e.parentElement; p; p = p.parentElement) up.push(p.id || p.tagName);
+        if (id === "game_hud_inner") console.log("evio-client tree", [...document.querySelectorAll("#game_hud *[id]")].map((x) => (x.closest("#game_hud_inner") ? "in:" : "OUT:") + x.id).filter((x) => !/weapon_div|abil/.test(x)).join(" "), "| body:", [...document.body.children].map((x) => x.id).filter(Boolean).join(" ").slice(0, 900));
+        return [id, e.textContent?.trim().slice(0, 60), [r.x, r.y, r.width, r.height].map(Math.round), s.display, s.position, s.fontSize, s.color, s.zIndex, s.textAlign, up.join("<")];
+      }))));
     }],
     // battle royale's countdown (EVIO_START_MODE=last_man_standing): walking into the ship's closed doors, solid only then
     ["shipdoor", async () => {

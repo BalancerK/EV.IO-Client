@@ -54,6 +54,19 @@ const minimapHelp = (shown: boolean, full: boolean) => {
   if (!shown && helpSpan) { helpSpan.remove(); helpSpan = null; }
   if (helpSpan) helpSpan.style.visibility = full ? "hidden" : "visible";
 };
+// ev.io's frame rate line (its setting showFPS), with ours: its own, which counts its few frames asleep, is
+// hidden while we play (see raise). Its ping line is raised as it is: ev.io keeps asking the server
+let fpsLine: HTMLDivElement | null = null;
+const showFps = (on: boolean) => {
+  if (!on) { fpsLine?.remove(); fpsLine = null; return; }
+  const evio = document.getElementById("fps_div");
+  if (fpsLine || !evio) return;
+  const s = getComputedStyle(evio);
+  fpsLine = document.createElement("div");
+  fpsLine.id = "evio-client-fps";
+  Object.assign(fpsLine.style, { position: "absolute", left: s.left, top: s.top, font: s.font, color: s.color, textTransform: s.textTransform, textShadow: s.textShadow, letterSpacing: s.letterSpacing, zIndex: "2147483647", pointerEvents: "none" });
+  document.body.appendChild(fpsLine);
+};
 const audio = new GameAudio(() => soundsBase(document, location.href), () => { const v = g.Howler?.volume?.(); return typeof v === "number" ? (g.Howler._muted ? 0 : v) : 0.5; });
 
 async function workerFrom(name: string): Promise<Worker> {
@@ -128,7 +141,7 @@ async function start() {
   // "Killed by". ev.io keeps them up to date as it sleeps; none has a stacking parent, so z-index lifts them.
   const raise = document.createElement("style");
   raise.id = "evio-client-raise";
-  raise.textContent = "#chat-window,#chat_input,.chat-input-sending-to,#statsTableDivCont,#killMessagesDiv,#my_kill_div,#killed_by_div,#speedLinesDiv,#vignetteDiv,.evio-client-help,html.in_menu #game_menu_overlay{z-index:2147483647!important}.mini_map_view_full:not(.evio-client-help){display:none!important}";
+  raise.textContent = "#chat-window,#chat_input,.chat-input-sending-to,#statsTableDivCont,#killMessagesDiv,#my_kill_div,#killed_by_div,#speedLinesDiv,#vignetteDiv,#ping_div,.evio-client-help,html.in_menu #game_menu_overlay{z-index:2147483647!important}.mini_map_view_full:not(.evio-client-help),#fps_div{display:none!important}";
   // while we play, ev.io's own canvas under ours is hidden: the page then has one layer less to
   // combine into every frame (on a busy CPU that frame hand-off is what misses the display's deadline)
   const hideEvio = document.createElement("style");
@@ -223,6 +236,7 @@ async function start() {
     viewSettings = readViewSettings(stored);
     send({ type: "view", settings: viewSettings });
     reader.oneClickTP = viewSettings.oneClickTP;
+    sendHud({ type: "cinematic", on: viewSettings.enableCinematicMode });
     crosshairView.copyFromPage();
     net!.postMessage({ type: "takeover", on: true, settings: { disableFairy: viewSettings.disableFairy } });
   }
@@ -232,7 +246,7 @@ async function start() {
     if (m.started && !gate.on && wantTakeover) {
       // asleep from here: ev.io's input is not sent, and it draws a few frames a second
       gate.on = true; frames.asleep = true; wantTakeover = false; takeoverNote = ""; resumeAfterMenu = false; record.takeovers++;
-      toastUntil = 0; toast.style.display = "none"; minimapHelp(minimapShown, minimapFull);
+      toastUntil = 0; toast.style.display = "none"; minimapHelp(minimapShown, minimapFull); showFps(viewSettings.showFPS && !viewSettings.enableCinematicMode);
       if (!viewKept) modeBefore = mode;
       viewKept = false; document.documentElement.classList.remove("evio-client-kept"); mode = "full"; layout();
       hudCanvas.style.display = "block"; sendHud({ type: "show", on: true });
@@ -265,7 +279,7 @@ async function start() {
     if (document.pointerLockElement === canvas) document.exitPointerLock();
     scoreboard(false); audio.stop();
     if (keepView) { viewKept = true; document.documentElement.classList.add("evio-client-kept"); } else dropView();
-    speedLines = 0; drawSpeedLines(); screenFx.off(); minimapHelp(false, false);
+    speedLines = 0; drawSpeedLines(); screenFx.off(); minimapHelp(false, false); showFps(false);
     render.postMessage({ type: "fullMap", down: false } satisfies RenderIn); // X still held: its release is ev.io's
     if (!keepView) passiveCamera();
     // ev.io's own HUD: its menu hides it, and only a pointer lock on ITS canvas shows it again. If that menu came
@@ -377,7 +391,7 @@ async function start() {
   send({ type: "view", settings: startSettings });
   new ResizeObserver(() => send({ type: "resize", ...size() })).observe(canvas);
   render.onmessage = (ev) => {
-    if (ev.data.type === "stats") renderStats = ev.data;
+    if (ev.data.type === "stats") { renderStats = ev.data; if (fpsLine) fpsLine.textContent = `FPS: ${Math.round(ev.data.fps)}`; }
     if (ev.data.type === "error") { g.__evioClientError = ev.data.message; if (gate.on) giveBack(ev.data.message); }
     if (ev.data.type === "probe") { probeReply?.(ev.data); probeReply = null; return; }
     if (ev.data.type === "trace") { traceReply?.(ev.data.rows); traceReply = null; return; }

@@ -62,10 +62,12 @@ export interface ViewSettings { fov: number; horizontalFOV: boolean; zooms: Reco
   /** "disable fairy" (also stops the rain), one-click teleport */
   disableFairy: boolean; oneClickTP: boolean;
   /** the drawing's resolution (0.01-1) and ev.io's automatic one; anti-aliasing (read at the page's start, as ev.io); shadows; the frame cap */
-  resolution: number; autoResolution: boolean; enableAA: boolean; disableShadows: boolean; frameCap: number }
+  resolution: number; autoResolution: boolean; enableAA: boolean; disableShadows: boolean; frameCap: number;
+  /** the frame rate and ping lines; no HUD but the crosshair; the big explosion as a fading light (M5 5.2) */
+  showFPS: boolean; showPing: boolean; enableCinematicMode: boolean; noBigAnimatedSprites: boolean }
 const DEFAULT_ZOOMS = { zoomDEagle: 30, zoomSMG: 30, zoomAr: 30, zoomHandgun: 30, zoomLaser: 30, zoomShotgun: 30, zoomSniper: 40, zoomBR: 30 };
 export function readViewSettings(stored: string | null): ViewSettings {
-  const v: ViewSettings = { fov: 90, horizontalFOV: false, zooms: { ...DEFAULT_ZOOMS }, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false, disableBulletTracers: false, disableBulletImpactSmoke: false, disableBulletSparks: false, disableFairy: false, oneClickTP: false, resolution: 0.8, autoResolution: true, enableAA: true, disableShadows: false, frameCap: 144 };
+  const v: ViewSettings = { fov: 90, horizontalFOV: false, zooms: { ...DEFAULT_ZOOMS }, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false, disableBulletTracers: false, disableBulletImpactSmoke: false, disableBulletSparks: false, disableFairy: false, oneClickTP: false, resolution: 0.8, autoResolution: true, enableAA: true, disableShadows: false, frameCap: 144, showFPS: false, showPing: false, enableCinematicMode: false, noBigAnimatedSprites: false };
   if (!stored) return v;
   try {
     const s = JSON.parse(stored) ?? {};
@@ -85,6 +87,10 @@ export function readViewSettings(stored: string | null): ViewSettings {
     if (s.autoResolution !== undefined) v.autoResolution = !!s.autoResolution;
     if (s.enableAA !== undefined) v.enableAA = !!s.enableAA;
     v.disableShadows = !!s.disableShadows;
+    v.showFPS = !!s.showFPS;
+    v.showPing = !!s.showPing;
+    v.enableCinematicMode = !!s.enableCinematicMode;
+    v.noBigAnimatedSprites = !!s.noBigAnimatedSprites;
     if (Number.isFinite(s.frameCap) && s.frameCap > 0) v.frameCap = s.frameCap;
     for (const [k, n] of Object.entries(s)) if (/^zoom[A-Z]/.test(k) && Number.isFinite(n)) v.zooms[k] = n as number;
   } catch { /* corrupted: defaults */ }

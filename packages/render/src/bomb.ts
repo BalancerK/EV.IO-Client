@@ -2,7 +2,8 @@
 // model under a white light sprite (7 large ± 0.5, turning, opacity 0.4 ± 0.03), between two states.
 // Planted, it blinks at every beep: a red circle 0.3 of the way to the camera, 1.4 to 1.65 large and
 // growing 6 a second, gone in a third of a second. When it goes off: the 5 × 5 explosion sheet, 95 m
-// large, 0.065 s a picture, rising 1 m a second.
+// large, 0.065 s a picture, rising 1 m a second; with ev.io's "disable big animated sprites" (its
+// noBigAnimatedSprites) one white light of that size instead, fading in a second.
 import * as THREE from "three/webgpu";
 import type { WeaponTemplate } from "./held-weapon.ts";
 import { LAYER } from "./look.ts";
@@ -19,6 +20,9 @@ export class Bomb {
   private readonly last = new THREE.Vector3();
   private circle: SpriteBatch | null = null;
   private sheet: SpriteBatch | null = null;
+  private plain: SpriteBatch | null = null;
+  /** ev.io's noBigAnimatedSprites */
+  noBigSprites = false;
   private asked = false;
   private readonly light: THREE.Sprite;
   /** ev.io's second light, on the planted bomb */
@@ -26,11 +30,12 @@ export class Bomb {
   private readonly loadModel: () => Promise<WeaponTemplate | null> | null;
 
   /** loadModel: null while the weapon list is not in yet (asked again) */
-  constructor(loadModel: () => Promise<WeaponTemplate | null> | null, glow: Promise<THREE.Texture | null>, circle: Promise<THREE.Texture | null>, sheet: Promise<THREE.Texture | null>) {
+  constructor(loadModel: () => Promise<WeaponTemplate | null> | null, glow: Promise<THREE.Texture | null>, circle: Promise<THREE.Texture | null>, sheet: Promise<THREE.Texture | null>, fairy: Promise<THREE.Texture | null>) {
     this.loadModel = loadModel;
     this.effects.name = "bomb effects";
     circle.then((t) => { if (t) this.effects.add((this.circle = new SpriteBatch(t, 4, "bomb blink")).sprite); }).catch(() => {});
     sheet.then((t) => { if (t) this.effects.add((this.sheet = new SpriteBatch(t, 1, "bomb explosion", 5)).sprite); }).catch(() => {});
+    fairy.then((t) => { if (t) this.effects.add((this.plain = new SpriteBatch(t, 1, "bomb explosion, plain")).sprite); }).catch(() => {});
     this.group.name = "bomb"; this.group.visible = false;
     const m = new THREE.SpriteMaterial({ depthWrite: false, transparent: true, opacity: 0.5 });
     glow.then((t) => { if (t) { m.map = t; m.needsUpdate = true; } }).catch(() => {});
@@ -56,8 +61,14 @@ export class Bomb {
       this.circle.end();
     }
     if (this.blast && now - this.blast.at >= BLAST_FRAMES * BLAST_FRAME) this.blast = null;
+    if (this.plain) {
+      const b = this.noBigSprites ? this.blast : null, n = b ? now - b.at : 1;
+      this.plain.begin();
+      if (b && n < 1) this.plain.add(b.x, b.y + n, b.z, 95, 0, Math.min(1, 1 - n));
+      this.plain.end();
+    }
     if (this.sheet) {
-      const b = this.blast;
+      const b = this.noBigSprites ? null : this.blast;
       this.sheet.begin();
       if (b) this.sheet.add(b.x, b.y + (now - b.at), b.z, 95, 0, 1, 1, 1, 1, Math.floor(Math.max(0, now - b.at) / BLAST_FRAME));
       this.sheet.end();
