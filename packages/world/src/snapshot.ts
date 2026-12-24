@@ -4,7 +4,7 @@
 import { modeRules, tickMillis } from "./modes.ts";
 import { damageNumber, type DamageNumber } from "./damage-numbers.ts";
 
-export const PLAYER_STRIDE = 46;
+export const PLAYER_STRIDE = 54;
 export const P = {
   X: 0, Y: 1, Z: 2, YAW: 3, PITCH: 4, VX: 5, VZ: 6, SCALE: 7, HEALTH: 8, FLAGS: 9,
   TICKS_SINCE_RESPAWN: 10, BOUNCE_STRENGTH: 11, TICKS_SINCE_LAST_SHOT: 12, EQUIPPED_WEAPON: 13,
@@ -27,6 +27,9 @@ export const P = {
   LOCKED_SLOT: 43,
   /** poses: velocity.y (gliding), attributes.maxMoveSpeed (sliding) */
   VY: 44, MAX_MOVE_SPEED: 45,
+  /** spectating them in first person: ticksSinceSwitchedZoom, ticksSinceLastMove, ticksSinceBounceGround, the reload
+   * and the weapon switch counting down with their lengths, oldEquippedWeaponId */
+  TICKS_SINCE_ZOOM: 46, TICKS_SINCE_MOVE: 47, TICKS_SINCE_BOUNCE: 48, RELOAD: 49, RELOAD_LENGTH: 50, SWITCH: 51, SWITCH_LENGTH: 52, OLD_WEAPON: 53,
 } as const;
 export const F = {
   PRESENT: 1, IN_GAME: 2, CROUCHING: 4, GROUNDED: 8, SPRINTING: 16, JUST_TELEPORTED: 32, IS_BOT: 64, ZOMBIE: 128, BOSS: 256,
@@ -38,6 +41,7 @@ export const F = {
   CAN_GLIDE: 4096,
   /** carrying the bomb (weapons[635].clip > 0, ev.io's playerHasBomb) */
   HAS_BOMB: 8192,
+  ZOOMING: 16384,
 } as const;
 /**
  * Header: [tick, timeScale, playerCount (slots used), room flags (RF), ticksLeftInRound, ticksPerSec,
@@ -311,13 +315,16 @@ export class SnapshotPacker {
       b[o + P.RESURRECTING] = Number(p.resurrectingTimer) || 0;
       const reviving = p.resurrectingPlayerId;
       b[o + P.VY] = vel.y; b[o + P.MAX_MOVE_SPEED] = Number(p.attributes?.maxMoveSpeed) || 0;
+      b[o + P.TICKS_SINCE_ZOOM] = p.ticksSinceSwitchedZoom ?? 99; b[o + P.TICKS_SINCE_MOVE] = p.ticksSinceLastMove ?? 99; b[o + P.TICKS_SINCE_BOUNCE] = p.ticksSinceBounceGround ?? 99;
+      b[o + P.RELOAD] = Number(p.weaponReloadingCooldownCountdown) || 0; b[o + P.RELOAD_LENGTH] = Number(p.lastWeaponReloadDuration) || 0;
+      b[o + P.SWITCH] = Number(p.switchWeaponCountdown) || 0; b[o + P.SWITCH_LENGTH] = Number(p.attributes?.weaponSwitchDurationTicks) || 0; b[o + P.OLD_WEAPON] = p.oldEquippedWeaponId ?? -1;
       b[o + P.LOCKED_SLOT] = p.lockedTargetId ? this.slots.get(String(p.lockedTargetId)) ?? -1 : -1;
       b[o + P.RESURRECTING_SLOT] = reviving !== undefined && reviving !== -1 && reviving !== "" ? this.slots.get(String(reviving)) ?? -1 : -1;
       b[o + P.FLAGS] = F.PRESENT
         | (p.joinState === 1 || p.joinState === 4 ? F.IN_GAME : 0)
         | (p.crouching ? F.CROUCHING : 0) | (p.grounded ? F.GROUNDED : 0) | (p.sprinting ? F.SPRINTING : 0)
         | (p.justTeleported ? F.JUST_TELEPORTED : 0) | (p.isBot ? F.IS_BOT : 0) | (p.isZombie ? F.ZOMBIE : 0) | (p.isBoss ? F.BOSS : 0) | (p.lastDamageActor && p.lastDamageActor.playerIDDoingDamage === "" ? F.RULES_DAMAGE : 0)
-        | (p.isDancing ? F.DANCING : 0) | (p.canUseGlideNow ? F.CAN_GLIDE : 0) | (Number(p.weapons?.[523]?.clip) > 0 ? F.HAS_FLAG : 0) | (Number(p.weapons?.[635]?.clip) > 0 ? F.HAS_BOMB : 0);
+        | (p.isDancing ? F.DANCING : 0) | (p.canUseGlideNow ? F.CAN_GLIDE : 0) | (Number(p.weapons?.[523]?.clip) > 0 ? F.HAS_FLAG : 0) | (Number(p.weapons?.[635]?.clip) > 0 ? F.HAS_BOMB : 0) | (p.zooming ? F.ZOOMING : 0);
       roster.push({ slot, id, name: String(p.displayName ?? p.name ?? id), team: Number(p.team ?? 0), isBot: !!p.isBot, renamed: p.name !== p.displayName });
     }
     roster.sort((a, b) => a.slot - b.slot);

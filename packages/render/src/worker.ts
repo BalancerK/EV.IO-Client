@@ -14,6 +14,8 @@ import { CollisionWorld, collisionTriangles } from "../../world/src/collision.ts
 import { buildCharacterTemplate, CharacterInstance, SLIDE_SPEED_THRESHOLD, type CharacterTemplate, type PlayerFrame, updatesUnless } from "./character.ts";
 import { drawPieces } from "./static-model.ts";
 import { applyLegacyColour, GAME, LAYER, setLayer } from "./look.ts";
+import { Flyover } from "./flyover.ts";
+import { spectatorView, victoryView } from "./camera-choice.ts";
 import { buildMapScene, decodeMapImages, type MapImages, type MapScene } from "./map-scene.ts";
 import type { Shading } from "./materials.ts";
 import { attachWeapon, buildWeaponTemplate, type WeaponTemplate } from "./held-weapon.ts";
@@ -44,6 +46,7 @@ import { poseLerp } from "./eye.ts";
 import { MeleeEffects, type MeleeFrame } from "./melee-effects.ts";
 import { AbilityPreviews } from "./ability-previews.ts";
 import { WEAPON_SKIN_FIELDS } from "../../world/src/weapons.ts";
+import { weaponSpread } from "../../client/src/spread.ts";
 import { crosshairState, sameCrosshair, type CrosshairMessage } from "../../client/src/crosshair.ts";
 import { placeNumber, type DamageNumber, type ScreenNumber } from "../../world/src/damage-numbers.ts";
 
@@ -243,10 +246,10 @@ function fpPlayerAt(b: Float32Array, o: number): FpPlayer {
   const fl = b[o + P.FLAGS], w = b[o + P.EQUIPPED_WEAPON];
   return {
     position: [b[o + P.X], b[o + P.Y], b[o + P.Z]], yaw: b[o + P.YAW], pitch: b[o + P.PITCH],
-    crouching: !!(fl & F.CROUCHING), sprinting: !!(fl & F.SPRINTING), grounded: !!(fl & F.GROUNDED), zooming: false, justTeleported: !!(fl & F.JUST_TELEPORTED),
-    ticksSinceSwitchedZoom: 99, ticksSinceBounceGround: 99, lastBounceGroundStrength: b[o + P.BOUNCE_STRENGTH], ticksSinceLastShot: b[o + P.TICKS_SINCE_LAST_SHOT],
+    crouching: !!(fl & F.CROUCHING), sprinting: !!(fl & F.SPRINTING), grounded: !!(fl & F.GROUNDED), zooming: !!(fl & F.ZOOMING), justTeleported: !!(fl & F.JUST_TELEPORTED),
+    ticksSinceSwitchedZoom: b[o + P.TICKS_SINCE_ZOOM], ticksSinceBounceGround: b[o + P.TICKS_SINCE_BOUNCE], lastBounceGroundStrength: b[o + P.BOUNCE_STRENGTH], ticksSinceLastShot: b[o + P.TICKS_SINCE_LAST_SHOT],
     health: b[o + P.HEALTH], equippedWeaponId: w, spread: 0, examining: false, dancing: false, thirdPerson: false, gliding: false, velocity: [0, 0, 0], scale: 1, maxMoveSpeed: 0,
-    switchCountdown: 0, switchDuration: 1, oldEquippedWeaponId: w, reloadCountdown: 0, lastReloadDuration: 0, clip: 1,
+    switchCountdown: b[o + P.SWITCH], switchDuration: Math.floor(b[o + P.SWITCH_LENGTH] / (b[1] || 1)) || 1, oldEquippedWeaponId: b[o + P.OLD_WEAPON], reloadCountdown: b[o + P.RELOAD], lastReloadDuration: b[o + P.RELOAD_LENGTH], clip: 1,
   };
 }
 /** ev.io's setFPCam for a spectated player: their eye, their view, their gun. */
@@ -260,16 +263,20 @@ function spectateFirstPerson(r: RosterEntry, dt: number, t: number, timeScale: n
   const lerp = Math.max(0, Math.min(1, t));
   const f: FpFrame = { cur: curP, prev: prevP, tick: c[0], lerp, newTick, timeScale, yaw: lerpAngle(prevP.yaw, curP.yaw, lerp), pitch: lerpAngle(prevP.pitch, curP.pitch, lerp), held: new Set(curP.sprinting ? [7] : []) };
   placeEye(camera, f, specCrouchTick);
-  const weapon = weapons[curP.equippedWeaponId]?.fp;
-  const fov = fieldOfView(viewSettings, weapon, 0, camera.aspect);
+  const weapon = weapons[curP.equippedWeaponId]?.fp, zoom = zoomLevel(curP, lerp, timeScale);
+  const fov = fieldOfView(viewSettings, weapon, zoom, camera.aspect);
   if (fov !== camera.fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
   fpFov = true;
-  updateViewWeapon(curP.equippedWeaponId);
+  const shown = curP.switchCountdown > 0.5 * curP.switchDuration && curP.oldEquippedWeaponId >= 0 ? curP.oldEquippedWeaponId : curP.equippedWeaponId;
+  updateViewWeapon(shown);
   camera.updateMatrixWorld();
-  gunShown = gunOn && viewModel.frame(f, camera, 0, {
+  gunShown = gunOn && cur![8] !== 1 && !(cur![3] & RF.HIDE_FP_GUN) && viewModel.frame(f, camera, zoom, {
     hideWhenAiming: viewSettings.disableGunVisibilityADS, sees: collision ? (a, b) => collision!.visible(a, b) : null,
-    shot: newTick && curP.ticksSinceLastShot === 0, melee: !!weapons[curP.equippedWeaponId]?.melee, muzzleFlash: !viewSettings.disableMuzzleFlash, shells: !viewSettings.disableBulletShells,
+    shot: newTick && curP.ticksSinceLastShot === 0, melee: !!weapons[shown]?.melee, muzzleFlash: !viewSettings.disableMuzzleFlash, shells: !viewSettings.disableBulletShells,
   }, dt * 1000);
+  // (their crosshair and scope too)
+  const spread = weaponSpread(timeScale, weapon?.spread ?? {}, { zooming: curP.zooming, grounded: curP.grounded, ticksSinceLastMove: c[o + P.TICKS_SINCE_MOVE], ticksSinceLastShot: curP.ticksSinceLastShot });
+  nextCrosshair = crosshairState({ health: curP.health, examining: false, spread, zoomImg: !!weapon?.zoomImg, zooming: curP.zooming, scopeLerp: Math.max(0, Math.min(0.3 * (lerp + curP.ticksSinceSwitchedZoom), 1)), noDefault: !!weapon?.noDefaultCrosshair, fov: camera.fov, off: curP.reloadCountdown > 0 || fullMapDown || !!(c[3] & RF.NO_SHOOTING) });
 }
 function spectatorCamera(local: RosterEntry, dt: number, t: number, timeScale: number) {
   const rf = cur![3];
@@ -314,16 +321,19 @@ function spectatorCamera(local: RosterEntry, dt: number, t: number, timeScale: n
   camera.position.lerp(p, ease(0.1));
   specPos.copy(camera.position);
 }
+/** behind ev.io's menu (not in the match yet) */
+let flyover = new Flyover();
 /** What the HUD says while spectating: the followed player's name; "" with spectatingFree: the free camera. */
 let spectating: string | null = null, spectatingFree = false, sentCaption = "null";
 /** The match is over: the camera rises toward the best-scoring living player and watches them. */
 function victoryCamera(local: RosterEntry, dt: number) {
   frames60 = Math.min(dt * 60, 10);
   let best = -1, score = -999;
+  // (ourselves by our own state, as ev.io does: a server that freezes everyone by deadCounter does not count there)
   for (const r of roster) {
     const o = HEADER + r.slot * PLAYER_STRIDE;
     if (o + PLAYER_STRIDE > cur!.length) continue;
-    if (cur![o + P.SCORE] > score && cur![o + P.JOIN_STATE] === 1 && cur![o + P.HEALTH] > 0 && cur![o + P.DEAD_COUNTER] <= 0) { best = r.slot; score = cur![o + P.SCORE]; }
+    if (cur![o + P.SCORE] > score && cur![o + P.JOIN_STATE] === 1 && cur![o + P.HEALTH] > 0 && (r === local || cur![o + P.DEAD_COUNTER] <= 0)) { best = r.slot; score = cur![o + P.SCORE]; }
   }
   if (best < 0) return;
   if (gameOverTicks === 0) deathTarget.copy(camera.position);
@@ -471,6 +481,7 @@ function updateViewWeapon(weaponId: number) {
 }
 let viewWeaponPath = "";
 let gunShown = false, fpFov = false, gunOn = true;
+function setFov(fov: number) { if (fov !== camera.fov) { camera.fov = fov; camera.updateProjectionMatrix(); } fpFov = true; }
 let trace: { frames: number; rows: number[][] } | null = null;
 let crosshair: CrosshairMessage | null = null, nextCrosshair: CrosshairMessage | null = null;
 let drawPlayers = true;
@@ -584,6 +595,7 @@ async function loadMap(url: string, name: string) {
   const t2 = performance.now();
   mapStep("parsed");
   const maxTex = (renderer.backend as any).device?.limits?.maxTextureDimension2D ?? 4096;
+  const paths = new Flyover(map.cameraPaths);
   const built = await buildMapScene(map, { shadows, maxShadowMapSize: maxTex }, await images);
   await compileAhead(built);
   if (loadedMap !== url) { built.dispose(); return; } // another map since
@@ -598,6 +610,7 @@ async function loadMap(url: string, name: string) {
   for (const o of mapObjects) o.removeFromParent();
   const last = mapScene;
   mapObjects = [built.model, ...built.lights];
+  flyover = paths; drawnOnMap = false;
   mapLights = built.lights.map((l) => ({ light: l, base: l.intensity, directional: (l as THREE.DirectionalLight).isDirectionalLight === true })); lightning = 0;
   sky = null;
   scene.add(built.model);
@@ -872,6 +885,7 @@ function ensureCharacter(slot: number, id: string, zombie: boolean) {
     const c = new CharacterInstance(t, zombie);
     templateOf.set(c, t);
     setLayer(c.object, LAYER.PLAYERS);
+    c.object.visible = false; // (at the map's origin until its first frame)
     characters.set(slot, c);
     mark("firstCharacter");
     slotOf.set(c, slot);
@@ -902,6 +916,7 @@ function onWorld(m: WorldMessage) {
     for (const r of roster) rosterById.set(r.id, r);
     for (const id of tagged) if (!roster.some((r) => r.id === id)) tagged.delete(id);
     const slots = new Set(roster.map((r) => r.slot));
+    for (const slot of pending.keys()) if (!slots.has(slot)) pending.delete(slot); // left while the skin loaded: not added any more
     for (const [slot, c] of characters) if (!slots.has(slot)) { c.dispose(); held.delete(c); slotOf.delete(c); effects?.dropFeet(c); flashes?.drop(c); dropDeath(c); characters.delete(slot); characterSkin.delete(slot); skinRetryAt.delete(slot); }
   } else if (m.type === "tick") { if (m.projectiles) projectilesByTick.set(m.tick, m.projectiles); if (projectilesByTick.size > 60) for (const k of projectilesByTick.keys()) { if (k < m.tick - 50) projectilesByTick.delete(k); else break; }
     clock.tickMs = m.buffer[9] || 50;
@@ -1098,6 +1113,22 @@ let gpuTimer: GpuTimer | null = null, gpuFrameMs: number | null = null;
 /** pixels per CSS pixel, by ev.io's settings (not told yet, as in the viewer: the display's own) */
 const pixelRatio = () => (viewSettings.resolution === undefined ? displayRatio : viewSettings.autoResolution ? autoResolution.ratio : fixedResolution(viewSettings.resolution));
 let drawOn = true, looping = false, loopOn = false;
+// Between two rounds (matchState 2) ev.io's SceneRenderer.renderFrame does nothing: the picture stands still. Ours too,
+// once this map was drawn; a resized canvas is empty, so then the same scene is drawn once more.
+let drawnOnMap = false, still = false, redraw = false, gunWasShown = false, stillSince = false;
+// The match over (matchState 1): players' animations, sprites and projectiles stop; the clock they stopped at
+let overAt: { f: number; seconds: number } | null = null;
+/** True: nothing changes in this frame. */
+function standStill(): boolean {
+  if (!(cur && cur[8] === 2 && drawnOnMap && status === "map ready" && !warmGroup && !fixedPose && mode === "first")) {
+    // what the rounds' pause left behind is not shown late
+    if (still) { still = false; pendingBullets.length = 0; pendingNumbers.length = 0; pendingMyHits.length = 0; ownShots.length = 0; padsUsed = []; }
+    return false;
+  }
+  still = stillSince = true;
+  if (redraw) { redraw = false; renderer.render(scene, camera); if (gunWasShown) viewModel.render(renderer, camera); minimap.render(renderer, cssW, cssH); }
+  return true;
+}
 // drawn while shown, and while a map's warm-up waits for its frames (hidden or not)
 function loop() {
   const on = looping && (drawOn || !!warmDrawn);
@@ -1110,12 +1141,16 @@ function render() {
   last = now;
   clock.frame(now);
   prev = clock.view0; cur = clock.view1;
+  if (standStill()) { frameStartAt = now; frames++; everySecond(now); return; }
+  redraw = false;
   const t = clock.subtick; // not clamped, as ev.io's subtickTime
   const localNow = clock.ticks + t;
   const newTick = clock.ticks !== effectsTick;
   effectsTick = clock.ticks;
   const timeScale = cur ? cur[1] || 1 : 1;
   let takingOver = false;
+  const over = !!cur && cur[8] === 1;
+  if (!over) overAt = null; else overAt ??= { f: localNow, seconds: (now / 1000) * timeScale };
   const f = localNow; // ev.io's localTickExact: keeps counting when no packet comes (ViewClock)
   const local = followLocal && localId !== null ? roster.find((r) => r.id === localId) : undefined;
   const followed = local ?? (roster.length ? roster[((followIndex % roster.length) + roster.length) % roster.length] : undefined);
@@ -1137,16 +1172,17 @@ function render() {
 
   // our own body in view: ev.io's third person while we play
   const ownNow = performance.timeOrigin + performance.now();
-  const ownPose = mode === "first" && !fixedPose && cur && local && followed === local && livePose && ownNow - livePoseAt < 250 && livePose.cur.health > 0 && cur[8] !== 1 && cur[HEADER + local.slot * PLAYER_STRIDE + P.JOIN_STATE] === 1 ? livePose : null;
+  const ownPose = mode === "first" && !fixedPose && cur && local && followed === local && livePose && ownNow - livePoseAt < 250 && livePose.cur.health > 0 && cur[HEADER + local.slot * PLAYER_STRIDE + P.JOIN_STATE] === 1 ? livePose : null;
   const ownThird = !!ownPose && (ownPose.cur.thirdPerson || ownPose.cur.gliding || !!(cur![3] & RF.SOCIAL_CAM));
   if (!ownThird) ownThirdOn = false;
+  const victory = over && mode === "first" && !!local && !ownThird && victoryView(cur![HEADER + local.slot * PLAYER_STRIDE + P.JOIN_STATE], cur![3]);
   const showHeld = drawWeapons && !(cur && cur[3] & RF.HIDE_HELD);
   for (const r of roster) {
     const p = playerAt(r.slot, t);
     if (p && ownThird && r === local) ownFrame(p, ownPose!, poseLerp(ownPose!, ownNow));
     const alive = p && (cur![HEADER + r.slot * PLAYER_STRIDE + P.HEALTH] > 0);
     const c = characters.get(r.slot);
-    if (newTick && effects && p && prev && alive) {
+    if (newTick && effects && p && prev && alive && !over) {
       // ev.io: once per new tick, players in both states, from the newer one
       const o = HEADER + r.slot * PLAYER_STRIDE;
       if (o + PLAYER_STRIDE <= prev.length && (prev[o + P.FLAGS] & F.PRESENT)) {
@@ -1176,21 +1212,21 @@ function render() {
     ensureCharacter(r.slot, r.id, p.zombie);
     if (!c) { queueTag(r, p.x, p.y, p.z, t); continue; }
     // first person, or ev.io's own camera (a fixed pose): the eye's own body is not drawn
-    c.object.visible = (!((mode === "first" || (fixedPose && r === local)) && r === followed) || (ownThird && r === local && !(weapons[ownPose!.cur.equippedWeaponId]?.fp?.noDefaultCrosshair && zoomLevel(ownPose!.cur, poseLerp(ownPose!, ownNow), timeScale) >= 1))) && r.slot !== specFirst;
+    c.object.visible = (victory || !((mode === "first" || (fixedPose && r === local)) && r === followed) || (ownThird && r === local && !(weapons[ownPose!.cur.equippedWeaponId]?.fp?.noDefaultCrosshair && zoomLevel(ownPose!.cur, poseLerp(ownPose!, ownNow), timeScale) >= 1))) && r.slot !== specFirst;
     const o = HEADER + r.slot * PLAYER_STRIDE;
     effects?.feet(c, c.feet, cur![o + P.TICKS_SINCE_LAST_JUMP], t % 1, p.scale, timeScale, c.object.visible);
     const u0 = performance.now();
     const every = poseInterval(c, p.scale);
-    c.update(p, f, dt, timeScale, every); c.resting = every === Infinity;
+    c.update(p, f, over ? 0 : dt, timeScale, every); c.resting = every === Infinity;
     updateMsSum += performance.now() - u0;
     if (marks) {
-      const seen = c.object.visible, ownEye = mode === "first" && r === followed && !ownThird;
+      const seen = c.object.visible, ownEye = mode === "first" && r === followed && !ownThird && !victory;
       const blind = ownEye ? 0 : flashAlpha(timeScale, cur![o + P.FLASH_STRENGTH], cur![o + P.TICKS_SINCE_FLASH], t % 1);
       marks.player(seen ? c.object.position : markV.set(p.x, p.y, p.z), p.scale, cur![o + P.INVINCIBLE], seen && !(ownThird && r === local && !ownPose!.cur.thirdPerson), seen ? blind : 0, markEye, f);
     }
     if (c.object.visible) queueTag(r, c.object.position.x, c.object.position.y, c.object.position.z, t);
     else if (!(mode === "first" && r === followed)) queueTag(r, p.x, p.y, p.z, t);
-    if (c.landed) effects?.onLand(cur![o + P.X], cur![o + P.Y], cur![o + P.Z], p.scale, clock.ticks, timeScale);
+    if (c.landed && !over) effects?.onLand(cur![o + P.X], cur![o + P.Y], cur![o + P.Z], p.scale, clock.ticks, timeScale);
     if (showHeld) updateHeldWeapon(c, r.id, forcedWeapon ?? (ownThird && r === local ? ownPose!.cur.equippedWeaponId : cur![HEADER + r.slot * PLAYER_STRIDE + P.EQUIPPED_WEAPON]));
     { const h = held.get(c)?.object; if (h) h.visible = showHeld; }
     if (flashes) {
@@ -1240,29 +1276,30 @@ function render() {
     if (shownNow !== minimapSent) { minimapSent = shownNow; post({ type: "minimap", shown: shownNow > 0, full: shownNow === 2 }); }
     minimap.frame(show, [eye?.x ?? 0, eye?.z ?? 0, yaw], zoneNow, zoneInfo ? [zoneInfo.end[0], zoneInfo.end[1], zoneInfo.end[2]] : null, allies, fullMapDown, marks, f);
   }
-  if (effects) { effects.group.visible = drawPlayers && effectsOn; effects.render(localNow); }
+  if (effects) { effects.group.visible = drawPlayers && effectsOn; effects.render(overAt?.f ?? localNow); }
   if (pickups && cur) pickups.frame(cur[0] + t, timeScale); // ev.io: serverTick + lerpTime
 
   camBranch = "other";
   // the death and victory cameras start over each time
-  if (!(mode === "first" && local && cur && cur[8] === 1)) gameOverTicks = 0;
+  if (!victory) gameOverTicks = 0;
   const localJoin = mode === "first" && local && cur ? cur[HEADER + local.slot * PLAYER_STRIDE + P.JOIN_STATE] : -1;
-  const spectate = localJoin === 2 || localJoin === 3 || (localJoin === 4 && !!(cur![3] & RF.SURVIVAL));
+  const spectate = localJoin >= 0 && spectatorView(localJoin, cur![8], cur![3]);
   if (localJoin !== 4 || spectate) deathCamOn = false;
   if (!spectate) { if (specOn) specLeash = 8; specOn = false; spectating = null; specFirst = -1; specFpSlot = -1; }
   if (fixedPose) {
     camera.position.set(...fixedPose.position);
     camera.quaternion.set(...fixedPose.quaternion);
     if (camera.fov !== fixedPose.fov) { camera.fov = fixedPose.fov; camera.updateProjectionMatrix(); }
-  } else if (mode === "first" && local && cur && cur[8] === 1) {
+  } else if (victory) {
     // the match is over: ev.io's victory camera on the best living player
-    victoryCamera(local, dt); camBranch = "victory";
+    victoryCamera(local!, dt); camBranch = "victory"; fpFov = true; // (the field of view stays what it was)
   } else if (spectate) {
     // dead in survival, or out of the match: ev.io's spectator camera
+    setFov(fieldOfView(viewSettings, undefined, 0, camera.aspect));
     spectatorCamera(local!, dt, t, timeScale); camBranch = specFirst >= 0 ? "spectate first" : "spectate";
   } else if (localJoin === 4) {
     // we are dead and wait to respawn: ev.io's death camera
-    deathCamera(local!, dt); camBranch = "death";
+    deathCamera(local!, dt); camBranch = "death"; fpFov = true; // (ev.io's stays what it was)
   } else if (mode === "first" && livePose && followed === local && performance.timeOrigin + performance.now() - livePoseAt < 250) {
     takingOver = true;
     // our own prediction, drawn one tick behind as ev.io draws it: lerp(previous tick, last tick) (eye.ts)
@@ -1308,7 +1345,11 @@ function render() {
     }
     fpFov = true;
     const c = lp.cur;
-    nextCrosshair = crosshairState({ health: c.health, examining: c.examining, spread: c.spread, zoomImg: !!weapon?.zoomImg, zooming: c.zooming, scopeLerp: Math.max(0, Math.min(0.3 * (lerp + c.ticksSinceSwitchedZoom), 1)), noDefault: !!weapon?.noDefaultCrosshair, fov: camera.fov, off: fullMapDown || !!(cur![3] & RF.NO_SHOOTING) });
+    nextCrosshair = crosshairState({ health: c.health, examining: c.examining, spread: c.spread, zoomImg: !!weapon?.zoomImg, zooming: c.zooming, scopeLerp: Math.max(0, Math.min(0.3 * (lerp + c.ticksSinceSwitchedZoom), 1)), noDefault: !!weapon?.noDefaultCrosshair, fov: camera.fov, off: c.reloadCountdown > 0 || fullMapDown || !!(cur![3] & RF.NO_SHOOTING) });
+  } else if (localJoin === 0 || localJoin === 2 || localJoin === 3 || (mode === "first" && !eye)) {
+    // not in the match, or waiting for its players (matchState 3): along the map's camera paths
+    flyover.frame(camera, dt); camBranch = "flyover";
+    setFov(fieldOfView(viewSettings, undefined, 0, camera.aspect));
   } else if (mode === "free" || !eye) {
     camera.position.copy(freePos);
     camera.rotation.set(orbitPitch, orbitYaw, 0);
@@ -1342,7 +1383,7 @@ function render() {
     }, occludedInView);
   }
   if (bomb && cur) {
-    const now = (performance.now() / 1000) * timeScale, fx = cur[0] !== bombFxTick ? bombFxByTick.get(cur[0]) : undefined;
+    const now = overAt?.seconds ?? (performance.now() / 1000) * timeScale, fx = cur[0] !== bombFxTick ? bombFxByTick.get(cur[0]) : undefined;
     bombFxTick = cur[0];
     if (fx) bomb.event(fx, bombByTick.get(cur[0]) ?? null, camera.position, now);
     bomb.effects.visible = effectsOn;
@@ -1366,7 +1407,7 @@ function render() {
     fairies.frame(Math.max(0, Math.min(1, t)));
     if (dust) { dust.group.visible = effectsOn; dust.frame(Math.max(0, Math.min(1, t))); }
   }
-  if (projectiles && cur) {
+  if (projectiles && cur && !over) {
     const serverTick = cur[0], newProjectileTick = serverTick !== projectileTick;
     projectileTick = serverTick;
     projectiles.group.visible = effectsOn;
@@ -1374,6 +1415,7 @@ function render() {
       lerp: Math.max(0, Math.min(1, t)), now: localNow, dt, timeScale, camera, localId, playerAt: drawnPlayerAt });
     projectilesMax = Math.max(projectilesMax, projectiles.count);
   }
+  if (localJoin === 0) tagQueue.length = 0; // ev.io: names and bars only once in the match (joinState 1-4)
   drawTags();
   if (hudPort) drawNumbers();
   // the spectator caption, when it changes
@@ -1405,7 +1447,8 @@ function render() {
   if (gunShown) viewModel.render(renderer, camera); else viewModel.hide();
   minimap.render(renderer, cssW, cssH);
   mapScene?.trimShadow();
-  gunShown = false;
+  gunWasShown = gunShown; gunShown = false;
+  if (status === "map ready" && !warmGroup) drawnOnMap = true;
   if (forced) for (const [o, visible] of forced) { o.count = 0; o.visible = visible; }
   if (warmGroup && ++warmFrames >= WARM_FRAMES) { warmGroup = null; warmDrawn?.(); warmDrawn = null; }
   const r1 = performance.now();
@@ -1422,9 +1465,15 @@ function render() {
     gpuFrames = 0; resolving = true;
     renderer.resolveTimestampsAsync(THREE.TimestampQuery.RENDER).then((ms) => { if (typeof ms === "number" && ms > 0) { gpuSum += ms; gpuN++; } }).finally(() => { resolving = false; });
   }
+  everySecond(now, followed);
+}
+let lastFollowed: RosterEntry | undefined;
+function everySecond(now: number, followed = lastFollowed) {
+  lastFollowed = followed;
   if (now - statsAt >= 1000) {
     gpuFrameMs = gpuTimer?.take() ?? null;
-    if (viewSettings.autoResolution && drawOn && status === "map ready" && autoResolution.second((frames * 1000) / (now - statsAt), gpuFrameMs)) { setAntialias(autoResolution.antialias); if (renderer.getPixelRatio() !== pixelRatio()) resize(cssW, cssH, displayRatio); }
+    const stood = stillSince; stillSince = false; // (a second with frames not drawn says nothing about the graphics card)
+    if (!stood && viewSettings.autoResolution && drawOn && status === "map ready" && autoResolution.second((frames * 1000) / (now - statsAt), gpuFrameMs)) { setAntialias(autoResolution.antialias); if (renderer.getPixelRatio() !== pixelRatio()) resize(cssW, cssH, displayRatio); }
     const info = renderer.info.render;
     const s: RenderStats = {
       type: "stats", backend, fps: Math.round((frames * 1000) / (now - statsAt)), frameMs: +(frameMsSum / frames).toFixed(2),
@@ -1521,7 +1570,7 @@ let displayRatio = 1;
 function resize(w: number, h: number, dpr: number) {
   cssW = w; cssH = h; displayRatio = dpr;
   renderer.setPixelRatio(pixelRatio());
-  renderer.setSize(w, h, false);
+  renderer.setSize(w, h, false); redraw = true;
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
@@ -1548,7 +1597,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
   if (m.type === "init") init(m).catch((err) => post({ type: "error", message: String(err?.stack ?? err) }));
   else if (m.type === "resize") resize(m.width, m.height, m.dpr);
   else if (m.type === "fullMap") fullMapDown = m.down;
-  else if (m.type === "draw") { drawOn = m.on; loop(); }
+  else if (m.type === "draw") { drawOn = m.on; redraw = true; loop(); }
   else if (m.type === "perf") {
     if (m.shadows !== undefined) setShadows(m.shadows);
     if (m.antialias !== undefined) setAntialias(m.antialias);
@@ -1568,7 +1617,7 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
       const c = characters.get(r.slot);
       if (c) players[r.id] = { pos: c.object.position.toArray().map((v) => +v.toFixed(3)), visible: c.object.visible };
     }
-    post({ type: "probe", brScene: { ship: !!ship?.parent, doors: shipDoors.filter((d) => d.parent).length, far: camera.far }, flags: cur ? flagsByTick.get(cur[0]) ?? null : null, players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), camBranch, spec: { on: specOn, follow: specFollow, free: specFree, looks: specLooks, yaw: +specYaw.toFixed(2), pitch: +specPitch.toFixed(2), held: [...specHeld] }, victors: cur ? roster.map((r) => { const o = HEADER + r.slot * PLAYER_STRIDE; return [r.slot, cur![o + P.SCORE], cur![o + P.JOIN_STATE], cur![o + P.HEALTH], cur![o + P.DEAD_COUNTER]]; }) : null, gameOverTicks, deathTarget: deathTarget.toArray(), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] }, camera: { position: camera.position.toArray().map((v) => +v.toFixed(3)), rotation: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)], fov: +camera.fov.toFixed(2), mode, live: !!livePose, zooming: livePose?.cur.zooming, weapon: livePose?.cur.equippedWeaponId, fp: livePose ? weapons[livePose.cur.equippedWeaponId]?.fp : undefined, zooms: viewSettings.zooms } } as any);
+    post({ type: "probe", brScene: { ship: !!ship?.parent, doors: shipDoors.filter((d) => d.parent).length, far: camera.far }, flags: cur ? flagsByTick.get(cur[0]) ?? null : null, players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), camBranch, still, over: !!overAt, fov: +camera.fov.toFixed(2), spec: { on: specOn, follow: specFollow, free: specFree, looks: specLooks, yaw: +specYaw.toFixed(2), pitch: +specPitch.toFixed(2), held: [...specHeld] }, victors: cur ? roster.map((r) => { const o = HEADER + r.slot * PLAYER_STRIDE; return [r.slot, cur![o + P.SCORE], cur![o + P.JOIN_STATE], cur![o + P.HEALTH], cur![o + P.DEAD_COUNTER]]; }) : null, gameOverTicks, deathTarget: deathTarget.toArray(), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] }, camera: { position: camera.position.toArray().map((v) => +v.toFixed(3)), rotation: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)], fov: +camera.fov.toFixed(2), mode, live: !!livePose, zooming: livePose?.cur.zooming, weapon: livePose?.cur.equippedWeaponId, fp: livePose ? weapons[livePose.cur.equippedWeaponId]?.fp : undefined, zooms: viewSettings.zooms } } as any);
   }
   else if (m.type === "avatars") {
     minimap.setAvatars(m.present, m.added.map(({ id, picture }) => {

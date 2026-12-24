@@ -19,6 +19,7 @@
 //
 // Uses the built client in dist/viewer (`npm run viewer:build`). Everything the page loads from us
 // comes through https://ev.io/__evio_client/, answered inside the browser (no local network).
+import { WATCH } from "./helper-watch.ts";
 import { execFile } from "node:child_process";
 import { readInputConfig, readViewSettings } from "../packages/client/src/input.ts";
 import fs from "node:fs";
@@ -68,6 +69,8 @@ const HUD = `JSON.stringify([...document.querySelectorAll("#game_hud, #game_hud 
 const recorder = process.env.EVIO_RECORDER as "heavy" | "light" | undefined;
 // EVIO_JITTER=period,min,max (ms): the sim's packets held back in bursts, as an official server's arrive
 const jitter = process.env.EVIO_JITTER ? process.env.EVIO_JITTER.split(",").map(Number) : null;
+// EVIO_HELPER=1: ev.io's own client only as a helper, as in the extension; 0: whole, but watched (evcost)
+const lite = process.env.EVIO_HELPER;
 const ext = makeHarnessExtension("harness-ext-takeover" + (process.env.EVIO_RUN ? "-" + process.env.EVIO_RUN : ""), [...(recorder ? [RECORDER_PATCH] : []), CAMERA_PATCH], [...(Number(process.env.EVIO_BOT_DAMAGE) > 0 ? [] : [HARMLESS_BOTS]), ...(/boss|specnext|portal|bomb|glide/.test(process.env.EVIO_PHASES ?? "") ? [PLACE] : []), HOOK, ...(/ammo/.test(process.env.EVIO_PHASES ?? "") ? [EMPTY] : []), ...(process.env.EVIO_DUST === "1" ? [DUST] : []), ...BOT_DEBUG, ...(jitter ? [JITTER] : [])]);
 const simFiles = new Set(["three.core.min.js", "three.module.min.js", "physics_extracted.js"]);
 // EVIO_HEADLESS=1: no window (a Chromium with extensions, e.g. Playwright's own)
@@ -95,6 +98,7 @@ let exitCode = 0;
 try {
   // EVIO_START_MODE: the game mode from the first join (EVIO_GAME_MODE changes it only from the next game,
   // which ev.io's client does not read: it takes the mode at join)
+  if (lite !== undefined) await ctx.addInitScript({ content: WATCH(lite === "1") });
   if (recorder) await ctx.addInitScript({ content: recorderScript(recorder === "heavy") });
   // EVIO_LANG=es-ES: the browser's language, for ev.io's and our translated texts
   await ctx.addInitScript({ content: "{ const s = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { if (d instanceof ArrayBuffer || ArrayBuffer.isView(d)) globalThis.__gameSocket = this; if (typeof d === 'string' && d[0] === '!') (globalThis.__signals ??= []).push(d); return s.call(this, d); }; }" });
@@ -163,7 +167,7 @@ try {
     if (/toggle/.test(process.env.EVIO_PHASES ?? "")) { await page.waitForTimeout(7000); await page.evaluate(`globalThis.__hudBefore = ${HUD}`); }
     await page.evaluate(() => { (globalThis as any).__uiBefore = JSON.stringify([...document.querySelectorAll<HTMLElement>("body [id], html > [id]")].filter((e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 4 && r.height > 4 && s.display !== "none" && s.visibility !== "hidden" && +s.opacity > 0; }).map((e) => e.id)); });
     await page.screenshot({ path: path.join(outDir, "takeover-evio-before.png") });
-    await page.keyboard.press("F8"); // the player's way; the API below only if it does not take
+    if (lite !== "1") await page.keyboard.press("F8"); else await page.evaluate(() => (globalThis as any).__evioClient.takeover(true)); // the player's way (a helper: F8 leaves); the API below only if it does not take
     for (let i = 0; i < 50 && !(await state(page)).on; i++) await page.waitForTimeout(200);
     let s = await state(page);
     console.log("F8 took over:", s.on);
@@ -295,6 +299,32 @@ try {
       await page.keyboard.down("KeyW"); for (let i = 0; i < 8; i++) { await turn(i % 2 ? -150 : 150); await page.waitForTimeout(600); } await page.keyboard.up("KeyW");
       const r = await page.evaluate(() => new Promise((ok) => { new BroadcastChannel("traffic-out").onmessage = (e) => ok(e.data); new BroadcastChannel("traffic").postMessage("stop"); }));
       printTraffic("in play " + JSON.stringify(page.viewportSize()), r);
+    }],
+    ["evcost", async () => {
+      // what ev.io's sleeping client costs: main-thread tasks, memory, WebGL, processor time by process
+      await page.waitForTimeout(Number(process.env.EVIO_SETTLE ?? 10) * 1000);
+      const c = await ctx.newCDPSession(page); await c.send("Performance.enable");
+      const gl0 = await page.evaluate(() => ({ ...(globalThis as any).__gl }));
+      const m0 = (await c.send("Performance.getMetrics")).metrics, t0 = Date.now(), cpu0 = await cpuByRole();
+      await page.keyboard.down("KeyW"); for (let i = 0; i < 9; i++) { await turn(i % 2 ? -150 : 150); await page.waitForTimeout(700); } await page.keyboard.up("KeyW");
+      const cpu1 = await cpuByRole(), dt = (Date.now() - t0) / 1000, m1 = (await c.send("Performance.getMetrics")).metrics;
+      const m = (k: string) => (((m1.find((x) => x.name === k)?.value ?? 0) - (m0.find((x) => x.name === k)?.value ?? 0)) / dt * 1000).toFixed(0);
+      // whose code runs on the main thread (a separate 6 s: the profiler costs time itself)
+      await c.send("Profiler.enable"); await c.send("Profiler.setSamplingInterval", { interval: 500 }); await c.send("Profiler.start");
+      await page.keyboard.down("KeyW"); for (let i = 0; i < 9; i++) { await turn(i % 2 ? -150 : 150); await page.waitForTimeout(600); } await page.keyboard.up("KeyW");
+      const pr = (await c.send("Profiler.stop")).profile, secs = (pr.endTime - pr.startTime) / 1e6, own = new Map<number, number>();
+      pr.samples!.forEach((id, i) => own.set(id, (own.get(id) ?? 0) + pr.timeDeltas![i] / 1000));
+      const node = new Map(pr.nodes.map((n) => [n.id, n])), up = new Map<number, number>(); for (const n of pr.nodes) for (const k of n.children ?? []) up.set(k, n.id);
+      // a sample belongs to the outermost named script (the task's owner); runs of one owner are one block
+      const owner = (id: number) => { let r = ""; for (let n: number | undefined = id; n !== undefined; n = up.get(n)) { const f = node.get(n)!.callFrame; if (f.url) r = f.url; } const f = node.get(id)!.callFrame.functionName; return r ? (r.startsWith("blob:") ? "ev.io" : r.replace(/\?.*/, "").split("/").slice(-2).join("/")) : f; };
+      const ownerOf = new Map(pr.nodes.map((n) => [n.id, owner(n.id)])), sum = new Map<string, number>(), top = new Map<string, number>(), blocks: number[] = []; let run = 0;
+      pr.samples!.forEach((id, i) => { const o = ownerOf.get(id)!, d = pr.timeDeltas![i] / 1000; sum.set(o, (sum.get(o) ?? 0) + d); if (o === "ev.io") { run += d; const f = node.get(id)!.callFrame, k = `${f.functionName || "?"}@${f.columnNumber}`; top.set(k, (top.get(k) ?? 0) + d); } else if (o !== "(garbage collector)" && run) { blocks.push(run); run = 0; } });
+      blocks.sort((a, b) => b - a); const list = (x: Map<string, number>, n: number) => [...x].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${k} ${(v / secs).toFixed(1)}`).join(", ");
+      console.log(`evcost main thread, ms/s by owner: ${list(sum, 9)}\n  ev.io's blocks: over 4 ms ${(blocks.filter((x) => x > 4).length / secs).toFixed(1)}/s, longest ${blocks.slice(0, 6).map((x) => x.toFixed(0)).join(" ")} ms; its functions: ${list(top, 14)}`);
+      await c.send("HeapProfiler.collectGarbage"); const heap = (await c.send("Runtime.getHeapUsage")).usedSize / 1e6, gl = await page.evaluate(() => (globalThis as any).__gl);
+      const ps = `$all = Get-CimInstance Win32_Process; $r = $all | ? { $_.CommandLine -like '*${path.basename(profile)}*' }; $r | % { $t = if ($_.CommandLine -match '--type=([a-z-]+)') { $matches[1] } else { 'browser' }; $t + '=' + [math]::Round((Get-Process -Id $_.ProcessId).PrivateMemorySize64 / 1MB) }`;
+      const mem: Record<string, number> = {}; for (const x of (await import("node:child_process")).execFileSync("powershell.exe", ["-NoProfile", "-Command", ps], { encoding: "utf8" }).trim().split(/\r?\n/)) { const [k, v] = x.split("="); mem[k] = (mem[k] ?? 0) + Number(v); }
+      console.log(`evcost ${lite ?? "-"}: main thread ${m("TaskDuration")} ms/s (script ${m("ScriptDuration")}), heap ${heap.toFixed(0)} MB; ev.io WebGL ${(gl.tex / 1e6).toFixed(0)} MB textures ${(gl.buf / 1e6).toFixed(0)} MB buffers, ${((gl.draws - gl0.draws) / dt).toFixed(0)} draws/s; memory ${JSON.stringify(mem)}; cpu ${JSON.stringify(Object.fromEntries(Object.keys(cpu1).map((k) => [k, Math.round((cpu1[k] - (cpu0[k] ?? 0)) / dt)]).filter(([, v]) => (v as number) > 5)))}`);
     }],
     ["gpuload", async () => {
       // the graphics card's 3D load from this browser by Windows' own count (ours, ev.io's and the browser's putting the page together), 8 readings a second apart
@@ -509,6 +539,29 @@ try {
       } else { await page.mouse.click(640, 360); await page.waitForTimeout(500); }
       const a = await pos(); await page.keyboard.down("w"); await page.waitForTimeout(1000); await page.keyboard.up("w"); await page.waitForTimeout(300); const b = await pos();
       if (firstLap) console.log(`end next game walk: moved ${a && b ? Math.hypot(b.x - a.x, b.z - a.z).toFixed(2) : "?"} m, lock ${await page.evaluate(() => document.pointerLockElement?.id ?? null)}, on ${(await state(page)).on}`);
+    }],
+    // A match from its end to the next one: which camera, and does the picture stand still?
+    // (EVIO_ROUND_TICKS=200 EVIO_SIM=intermissionTicks=160,roundWaitTicks=120; roundEndGameMode=2: a pause between two rounds)
+    ["rounds", async () => {
+      const look = () => page.evaluate(async () => {
+        const c = (globalThis as any).__evioClient, p = await c.probe(), k = document.getElementById("evio-client-canvas") as HTMLCanvasElement;
+        const o = document.createElement("canvas"); o.width = 320; o.height = 180; const g = o.getContext("2d")!; g.drawImage(k, 0, 0, 320, 180);
+        return { ms: c.stats.live?.matchState, js: c.stats.live?.joinState, cam: p.camBranch, still: p.still, fov: p.fov, at: p.camera.position.map((v: number) => +v.toFixed(2)), me: Object.values(p.players).filter((q: any) => q.visible).length, on: !!c.takeoverState?.on, px: [...g.getImageData(0, 0, 320, 180).data] };
+      });
+      const seen = new Set<string>(), t0 = Date.now();
+      let state = "", since = 0;
+      while (Date.now() - t0 < Number(process.env.EVIO_ROUNDS_MS ?? 45000)) {
+        const s = await page.evaluate(() => { const l = (globalThis as any).__evioClient.stats.live; return `match ${l?.matchState} join ${l?.joinState}${document.documentElement.classList.contains("in_menu") ? " menu" : ""}`; });
+        if (s !== state) { state = s; since = Date.now(); console.log(`rounds ${((Date.now() - t0) / 1000).toFixed(1)} s: ${s}`); }
+        if (!seen.has(s) && Date.now() - since > 1500) {
+          seen.add(s); const name = "rounds-" + s.replaceAll(" ", "-");
+          if (baseline) { await shot(name); await page.waitForTimeout(1200); await shot(name + "-b"); continue; }
+          const a = await look(); await shot(name); await page.waitForTimeout(1200); const b = await look(); await shot(name + "-b");
+          let n = 0; for (let i = 0; i < a.px.length; i += 4) if (Math.abs(a.px[i] - b.px[i]) + Math.abs(a.px[i + 1] - b.px[i + 1]) + Math.abs(a.px[i + 2] - b.px[i + 2]) > 12) n++;
+          console.log(`  ${s}: ${JSON.stringify({ ...a, px: undefined })} -> ${JSON.stringify(b.at)}, ${n} of 57600 pixels changed in 1.2 s${b.px.every((v, i) => i % 4 === 3 || v === 0) ? " (EMPTY picture)" : ""}`);
+        }
+        await page.waitForTimeout(100);
+      }
     }],
     ["killed", async () => {
       // step 3.7b: a bot kills us (run with EVIO_BOT_DAMAGE > 0, EVIO_BOT_LEVEL 10): the death camera turns to the killer
@@ -1203,6 +1256,11 @@ try {
   for (const d of st.hitDiffs ?? []) console.log("  hit", d);
   if (process.env.EVIO_RAY_DEBUG === "1") for (const l of (await worker?.evaluate("__rayLog")) as string[]) console.log("  sim", l.slice(0, 200));
 
+  if (lite === "1") {
+    // (a helper cannot play: F8 is a refresh into ev.io's whole client, see tools/extension-check.ts)
+    await page.screenshot({ path: path.join(outDir, "takeover-end.png") });
+    await ctx.close().catch(() => {}); fs.rmSync(profile, { recursive: true, force: true }); process.exit(exitCode);
+  }
   // give back: ev.io's client must play again (its view moves under its own input)
   if (process.env.EVIO_HIDE_HUD === "1") await page.evaluate(() => { document.getElementById("game_hud")!.style.display = "none"; });
   await page.keyboard.press("F8");

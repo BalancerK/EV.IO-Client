@@ -7,7 +7,18 @@
 const w = window as any;
 const on = () => { try { return localStorage.getItem("evioWebGPU") === "1"; } catch { return false; } };
 
-if (window === window.top && !w.__EVIO_CLIENT__ && on()) {
+// F8, or a fault of ours: one visit with ev.io's whole client (apps/overlay leave()); F8 again, or a refresh, ends it
+const full = () => { try { const why = sessionStorage.getItem("evioWebGPUFull"); sessionStorage.removeItem("evioWebGPUFull"); return why; } catch { return null; } };
+const why = window === window.top && on() ? full() : null;
+if (why) {
+  addEventListener("keydown", (e) => { if (e.code === "F8" && !e.repeat) { e.preventDefault(); location.reload(); } }, true);
+  const line = document.createElement("div");
+  line.id = "evio-client-toast";
+  line.style.cssText = "position:fixed;left:50%;top:18%;transform:translateX(-50%);z-index:2147483647;font:14px/1.5 system-ui,sans-serif;color:#fff;background:rgba(0,0,0,.75);padding:6px 14px;border-radius:6px;pointer-events:none";
+  line.textContent = "ev.io's own client is playing" + (why === "F8" ? "" : " (" + why + ")") + ". F8 or a refresh: the WebGPU accelerator";
+  const show = () => { if (document.documentElement) { document.documentElement.append(line); setTimeout(() => line.remove(), 8000); } else setTimeout(show, 20); };
+  show();
+} else if (window === window.top && !w.__EVIO_CLIENT__ && on()) {
   const status = (reason: string) => window.postMessage({ source: "evio-ext-page-hook", type: "webgpu-status", ok: false, reason }, location.origin);
   const base = new Promise<string>((done) => {
     addEventListener("message", (e) => {
@@ -26,7 +37,10 @@ if (window === window.top && !w.__EVIO_CLIENT__ && on()) {
     const adapter = gpu && await Promise.race([gpu.requestAdapter().catch(() => null), new Promise((r) => setTimeout(r, 8000, null))]);
     if (!adapter) throw new Error("this browser or graphics card has no WebGPU");
   };
-  const ready = game.then(webgpu).then(() => base).then((b) => ({ codeBase: b + "webgpu/", physicsBase: b + "sim/" }));
+  // page-socket-hook.js asks before it runs ev.io's game code: a helper beside our client only if ours can draw
+  const able = game.then(webgpu);
+  w.__EVIO_HELPER__ = able.then(() => true, () => false);
+  const ready = able.then(() => base).then((b) => ({ codeBase: b + "webgpu/", physicsBase: b + "sim/" }));
   w.__EVIO_CLIENT__ = { mode: "off", player: true, ready, failed: status };
   void import("../overlay/main.ts");
 }

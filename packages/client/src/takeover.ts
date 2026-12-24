@@ -253,7 +253,7 @@ export class Takeover {
     const me = players && this.localId ? players[this.localId] : undefined;
     this.stats.ready = !this.phys ? "no movement code" : !this.worldUrl ? "no map" : !this.world ? "building the map's collision world"
       : !Object.keys(this.weapons.dataById).length ? "no weapon list yet"
-      : this.evioTick < 0 ? "ev.io has sent no input yet" : players && me?.joinState !== 1 ? "not in the match yet (click to play)" : "ready";
+      : this.evioTick < 0 ? "ev.io has sent no input yet" : players && !(me?.joinState === 1 || this.settings.whole && (me?.joinState === 2 || me?.joinState === 3)) ? "not in the match yet (click to play)" : "ready";
   }
 
   /**
@@ -823,7 +823,8 @@ export class Takeover {
   private readonly bombSounds = new Set<string>();
   private windAt = -Infinity;
   /** the takeover's settings from the page (ev.io's PlayerSettings) */
-  settings = { disableFairy: false };
+  /** whole: ev.io's client is only a helper: spectating is ours from the start too, not only what follows a match played */
+  settings = { disableFairy: false, whole: false };
 
   /** a loop by tag: kept going while on, faded out (then dropped) when not */
   private runLoop(tag: string, on: boolean, make: () => SoundLoop, at: { x: number; y: number; z: number } | null, now: number) {

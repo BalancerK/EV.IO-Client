@@ -13,6 +13,8 @@ export interface FirstPersonData {
   /** the player setting holding the zoomed field of view (zoomAr, zoomSniper...) */
   customZoomSetting?: string;
   fpModelScale?: number; singleHand: boolean; zoomImg: boolean; recoil?: number; spawnShells: boolean; playReloadAnimation: boolean; noDefaultCrosshair: boolean;
+  /** the crosshair's gap (client/src/spread.ts), for a spectated player */
+  spread?: { spreadMax?: unknown; spreadMin?: unknown; zoomSpreadMod?: unknown; spreadMinZoom?: unknown; primaryWeapon?: unknown };
   /** firing: the muzzle flash's size, or none */
   muzzleFlashScale?: number; disableMuzzleFlash: boolean;
   positionX?: number; positionY?: number; positionZ?: number;
@@ -25,6 +27,7 @@ const FP_NUMBERS = ["zoom", "fpModelScale", "recoil", "muzzleFlashScale", "posit
 export function firstPersonData(data: Record<string, unknown>): FirstPersonData {
   const flag = (v: unknown) => v === true || v === "true" || v === 1 || v === "1";
   const fp: FirstPersonData = { singleHand: flag(data.singleHand), zoomImg: flag(data.zoomImg), spawnShells: flag(data.spawnShells), playReloadAnimation: flag(data.playReloadAnimation), noDefaultCrosshair: flag(data.noDefaultCrosshair), disableMuzzleFlash: flag(data.disableMuzzleFlash) };
+  if (typeof data.spreadMax === "number") fp.spread = { spreadMax: data.spreadMax, spreadMin: data.spreadMin, zoomSpreadMod: data.zoomSpreadMod, spreadMinZoom: data.spreadMinZoom, primaryWeapon: data.primaryWeapon };
   for (const k of FP_NUMBERS) {
     const v = data[k];
     if (v === undefined || v === null || v === "") continue;

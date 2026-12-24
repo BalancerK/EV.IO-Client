@@ -12,13 +12,19 @@ export interface FrameThrottle {
    * slow beat's frame runs five. Woken, it played the seconds it missed, faster than real time.
    */
   skip(ms: number): void;
+  /**
+   * Asleep in small steps (for an ev.io that draws nothing, whose frames cost little): a beat for every tick, and
+   * only when the main thread has nothing else to do (at the latest 100 ms on), so our input and packets never wait
+   * behind the five ticks of a slow beat.
+   */
+  gentle: boolean;
   /** after each slow beat's frame, once all its ticks have run */
   onBeat: (() => void) | null;
   /** the browser's requestAnimationFrame (not slowed) */
   readonly native: (cb: FrameRequestCallback) => number;
 }
 
-const SLOW_MS = 250;
+const SLOW_MS = 250, GENTLE_MS = 40, GENTLE_WAIT = 100;
 
 export function installFrameThrottle(): FrameThrottle {
   const w = window as any;
@@ -38,6 +44,7 @@ export function installFrameThrottle(): FrameThrottle {
     set asleep(v) { asleep = v; if (!v && slow.size) flush(); },
     native: raf,
     skip(ms) { ahead += ms; },
+    gentle: false,
     onBeat: null,
   };
   const flush = () => {
@@ -45,14 +52,17 @@ export function installFrameThrottle(): FrameThrottle {
     beat = 0;
     const due = [...slow.values()];
     slow.clear();
-    if (due.length) raf((time) => { for (const cb of due) { try { cb(time); } catch (e) { setTimeout(() => { throw e; }); } } if (asleep) t.onBeat?.(); });
+    const run = (time: number) => { for (const cb of due) { try { cb(time); } catch (e) { setTimeout(() => { throw e; }); } } if (asleep) t.onBeat?.(); };
+    if (!due.length) return;
+    // (not in the browser's frame, where our input sample runs: between frames)
+    if (asleep && t.gentle && w.requestIdleCallback) w.requestIdleCallback(() => run(now()), { timeout: GENTLE_WAIT }); else raf(run);
   };
   w.requestAnimationFrame = (given: FrameRequestCallback) => {
     const cb = framed(given);
     if (!asleep) return raf(cb);
     const id = nextId--;
     slow.set(id, cb);
-    if (!beat) beat = setTimeout(flush, SLOW_MS) as unknown as number;
+    if (!beat) beat = setTimeout(flush, t.gentle ? GENTLE_MS : SLOW_MS) as unknown as number;
     return id;
   };
   w.cancelAnimationFrame = (id: number) => { if (id < 0) slow.delete(id); else caf(id); };

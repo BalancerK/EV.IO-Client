@@ -46,6 +46,12 @@ let dead = false; // could not start: nothing is kept for workers that will neve
 const gate = installSocketTap((e) => { if (dead) return; if (e.kind === "open" || e.kind === "close") queueMicrotask(() => onSocket()); return net ? forward(e) : early.push(e); });
 let onSocket = () => {};
 const frames = installFrameThrottle();
+/**
+ * ev.io's own client is only a helper here (the UI Enhancer's "helper" patches, applied once WebGPU is known to
+ * work): login, menus, matchmaking, the socket and its HUD elements. It draws nothing and has no map, so our picture
+ * is there from the start, behind its menu too, and the way back to it is a refresh (leave).
+ */
+const helper = () => !!g.__EVIO_LITE__;
 const raf = frames.native;
 
 const bodies: unknown[] = (g.__evioClientBodies = []);
@@ -189,7 +195,7 @@ async function start() {
     label.style.display = shown ? "block" : "none";
     if (!shown) return;
     // (not playing, our worker draws nothing and sends no numbers)
-    if (!gate.on && !viewKept) label.textContent = "EV.IO Client · ev.io's own client is playing" + (takeoverNote ? "\n" + takeoverNote : "") + (auto ? "\nstarting" : "\nF8: play with ours   [F3]");
+    if (!gate.on && !viewKept) label.textContent = (helper() ? "EV.IO Client · not in the match" : "EV.IO Client · ev.io's own client is playing") + (takeoverNote ? "\n" + takeoverNote : "") + (auto ? "\nstarting" : "\nF8: play with ours   [F3]");
     const lines = [fpsLine, document.getElementById("fps_div"), document.getElementById("ping_div")]
       .filter((d): d is HTMLDivElement => !!d && getComputedStyle(d).display !== "none").map((d) => d.getBoundingClientRect()).filter((r) => r.height > 0);
     const bottom = Math.max(64, ...lines.map((r) => r.bottom + 6)), left = Math.min(...lines.map((r) => r.left));
@@ -213,6 +219,7 @@ async function start() {
   layout();
   addEventListener("keydown", (e) => {
     if (config.player && e.code === "F3") { e.preventDefault(); if (!e.repeat) { debugOn = !debugOn; placeLabel(); } return; }
+    if (helper() && e.code === "F8") { e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) leave(""); return; }
     if (config.player && e.code === "F8" && !e.repeat) { auto = !auto; if (auto) say("WebGPU accelerator: on"); else say("WebGPU accelerator: off until F8 or a refresh"); }
     if (config.player && e.code === "F9") return;
     if (config.player && e.code === "F8" && auto) { e.preventDefault(); if (!e.repeat) watchMenu(); return; }
@@ -232,6 +239,27 @@ async function start() {
   document.documentElement.append(toast);
   let toastUntil = 0;
   const say = (text: string, ms = 3000) => { toast.textContent = text; toast.style.display = "block"; toastUntil = performance.now() + ms; };
+  // Our picture behind ev.io's page: its menu, its loading screen and its lobby are over it; its own canvas, on top
+  // and see-through, still takes the clicks (CLICK TO PLAY)
+  const back = document.createElement("style");
+  back.id = "evio-client-back-style";
+  back.textContent = "html.evio-client-back #canvas{opacity:0!important}html.evio-client-back :is(#evio-client-canvas,#evio-client-hud,#evio-client-label){z-index:-1!important}";
+  const behind = (on: boolean) => {
+    if (on === document.documentElement.classList.contains("evio-client-back")) return;
+    document.documentElement.classList.toggle("evio-client-back", on);
+    if (!on) return;
+    document.head?.append(back); mode = "full"; layout(); passiveCamera();
+  };
+  /** The whole original client instead: the page again without ours, in the same match if ev.io still has it. */
+  let leaving = false;
+  const leave = (why: string) => {
+    if (leaving) return;
+    leaving = true;
+    try { sessionStorage.setItem("evioWebGPUFull", why || "F8"); } catch { /* storage blocked: ours starts again */ }
+    say("Refreshing the page into ev.io's own client" + (why ? ": " + why : "") + " ...", 10000);
+    const id = g.__EVIO_HELPER_LOBBY__, custom = new URLSearchParams(location.search).has("evioCustom");
+    setTimeout(() => { if (gate.network && id && !custom) location.href = location.origin + "/?game=" + encodeURIComponent(id); else location.reload(); }, why ? 1500 : 100);
+  };
   // ev.io's menu during a takeover (a new map in battle royale, CLICK TO PLAY): ev.io plays its menu and
   // restarts its tick count, so we give the game back and take over again once it is back in the match,
   // which starts our ticks from its new count (step 3.7b)
@@ -239,13 +267,17 @@ async function start() {
   // Dead: ev.io opens that menu too, and its click asks for the respawn. The game is ev.io's meanwhile, but
   // our picture and HUD stay under the menu (viewKept), so a respawn is not a jump to ev.io's drawing and back
   let viewKept = false, menuClosedAt = 0;
+  // (a spectator who clicks to play still spectates for a moment: ev.io must send its "play" before we take the spectating over)
+  let lastMenuAt = 0;
   const watchMenu = () => {
     const menu = document.documentElement.classList.contains("in_menu");
+    if (menu) lastMenuAt = performance.now();
     if (toastUntil && performance.now() > toastUntil) { toastUntil = 0; toast.style.display = "none"; }
     // F8 before the game was ready (the map or movement code loading, still in the menu): asked again until it is
-    if (wantTakeover && !gate.on && !(auto && menu) && performance.now() > askedAt + (viewKept ? 200 : 1000)) askTakeover();
+    if (wantTakeover && !gate.on && !(auto && menu) && performance.now() > askedAt + (viewKept || helper() ? 200 : 1000)) askTakeover();
     if (gate.on && menu) { giveBack("ev.io's menu", liveStats?.joinState === 4 && liveStats?.matchState === 0); resumeAfterMenu = true; }
     else if ((resumeAfterMenu || auto && !wantTakeover) && !gate.on && !menu && liveStats?.localId) askTakeover();
+    if (helper() && !gate.on && !viewKept) behind(true);
     if (config.player) placeLabel();
     // the picture kept: not into another round or map, nor long after the menu if we do not get the game back
     if (menu || !viewKept) menuClosedAt = performance.now();
@@ -338,6 +370,7 @@ async function start() {
     askedAt = performance.now();
     if (!physics) return;
     const problem = buildProblem(build()) ?? (broken ? broken + "; refresh the page" : null) ?? (config.player && renderStats?.backend === "WebGL 2" ? "no WebGPU" : null);
+    if (problem && helper()) { leave(problem); return; }
     if (problem) { if (auto) { auto = false; say("WebGPU accelerator: ev.io's own client plays (" + problem + ")", 8000); } takeoverNote = "no takeover: " + problem; wantTakeover = false; resumeAfterMenu = false; return; }
     wantTakeover = true;
     let stored: string | null = null;
@@ -349,14 +382,14 @@ async function start() {
     reader.oneClickTP = viewSettings.oneClickTP;
     sendHud({ type: "cinematic", on: viewSettings.enableCinematicMode });
     crosshairView.copyFromPage(); watchResults(); askPhrases();
-    net!.postMessage({ type: "takeover", on: true, settings: { disableFairy: viewSettings.disableFairy } });
+    net!.postMessage({ type: "takeover", on: true, settings: { disableFairy: viewSettings.disableFairy, whole: helper() && performance.now() - lastMenuAt > 700 } });
   }
   function onTakeover(m: { started: boolean; stats: any }) {
     takeoverStats = m.stats;
     // wantTakeover: a "started" of the takeover just given back can still be on its way
     if (m.started && !gate.on && wantTakeover) {
       // asleep from here: ev.io's input is not sent, and it draws a few frames a second
-      gate.on = true; frames.asleep = true; wantTakeover = false; takeoverNote = ""; resumeAfterMenu = false; record.takeovers++;
+      gate.on = true; frames.gentle = helper(); frames.asleep = true; behind(false); wantTakeover = false; takeoverNote = ""; resumeAfterMenu = false; record.takeovers++;
       toastUntil = 0; toast.style.display = "none"; minimapHelp(minimapShown, minimapFull); showFps(viewSettings.showFPS && !viewSettings.enableCinematicMode);
       if (!viewKept) modeBefore = mode;
       viewKept = false; document.documentElement.classList.remove("evio-client-kept"); mode = "full"; layout();
@@ -378,6 +411,7 @@ async function start() {
     mode = modeBefore; layout();
     hudCanvas.style.display = "none"; sendHud({ type: "show", on: false });
     raise.remove(); hideEvio.remove(); passiveCamera();
+    if (helper()) behind(true);
   }
   // our drawing cannot go on after a reset of the graphics card; ev.io's own client makes itself a new picture
   const CARD_LOST = "the graphics card was reset";
@@ -386,6 +420,7 @@ async function start() {
   function fail(why: string) {
     if (broken) return;
     broken = why; g.__evioClientError ??= why;
+    if (helper()) { leave(why); return; }
     if (viewKept) dropView();
     if (gate.on) { giveBack(why); return; }
     takeoverNote = "no takeover: " + why; wantTakeover = resumeAfterMenu = false;
@@ -401,8 +436,14 @@ async function start() {
     if (faults.length >= 3 || (name !== "HUD" && !heard.has(name))) fail(g.__evioClientError);
   };
   for (const [name, message] of failures.splice(0)) workerFailed(name, message);
+  const stops: number[] = [];
   function giveBack(why: string, keepView = false) {
     if (!gate.on) return;
+    // (a helper cannot play on: ours takes over again at once, and a fault that comes back ends in the original client)
+    if (helper() && !keepView && !/^ev\.io's menu$|^the game socket/.test(why)) {
+      const now = performance.now(); stops.push(now); while (stops[0] < now - 10000) stops.shift();
+      if (stops.length >= 3) leave(why); else resumeAfterMenu = true;
+    } else
     // an error: ev.io's client for the rest of this visit, rather than failing again and again
     if (auto && !keepView && !/^F8$|^ev\.io's menu$|^the game socket/.test(why)) { auto = false; say("WebGPU accelerator stopped, ev.io's own client plays on: " + why + (broken ? ". Refresh the page to use it again" : ". F8 tries again"), 8000); }
     gate.on = false; frames.asleep = false; reader.usable = null;
@@ -424,7 +465,7 @@ async function start() {
   }
   // M4 4.3: watching while ev.io plays, our view is ev.io's own (first person) in an online game: the
   // third-person camera, behind and above the player, sees over cover. Custom lobbies keep it
-  function passiveCamera() { if (!gate.on) send({ type: "camera", mode: gate.network ? "first" : "follow" }); }
+  function passiveCamera() { if (!gate.on) send({ type: "camera", mode: gate.network || helper() ? "first" : "follow" }); }
   // the pointer lock as ev.io's InputReader asks for it (1-7-1): on Windows in Chrome (Opera too: its
   // user agent says Chrome) raw movement, unadjustedMovement, without Windows' pointer acceleration;
   // elsewhere a plain lock. A plain lock in Windows Chrome let "Enhance pointer precision" bend every

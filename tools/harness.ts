@@ -134,7 +134,7 @@ export async function openOfficialPrivate(ctx: BrowserContext, o: { mode?: strin
   await page.locator("#start_game_button").waitFor({ timeout: 60000 }).catch(async (e) => { await snap("2-no-form"); throw e; });
   await page.waitForTimeout(2000);
   if (o.mode) { await page.selectOption("#select_game_mode_select", o.mode); await page.waitForTimeout(1500); }
-  await page.locator("#new_game_module img.official").first().waitFor({ timeout: 60000 }).catch(() => {});
+  await page.locator("#new_game_module .official img").first().waitFor({ timeout: 60000 });
   // the map: by its name as the menu shows it (e.g. "WINTER-EVASION"), else the first official one
   await page.evaluate((want) => {
     const imgs = [...document.querySelectorAll<HTMLElement>("#new_game_module img")].filter((i) => i.offsetParent && !i.classList.contains("onlyLocal"));
@@ -145,7 +145,18 @@ export async function openOfficialPrivate(ctx: BrowserContext, o: { mode?: strin
   if (o.botStrength !== undefined) await page.fill("#bot_strength_input", String(o.botStrength)).catch(() => {});
   await snap("2-form");
   await page.evaluate(() => (document.querySelector("#start_game_button") as HTMLElement).click()); // (it can be below the menu's fold)
-  await page.getByText(PLAY, { exact: true }).waitFor({ timeout: 90000 }).catch(async (e) => { await snap("3-failed"); throw e; });
+  // Behind ev.io's menu runs a PUBLIC game, and its CLICK TO PLAY looks the same: if no room was made ("You must
+  // select a map"), a click would put the check among other players (it did, 2026-12-24). So the page is given out only
+  // with proof: a connection whose first state is one of a room's first ticks. Anything else closes the page.
+  const stop = async (why: string): Promise<never> => { await snap("3-failed"); await page.close(); throw new Error("no private room of our own, nothing joined: " + why); };
+  const proof = await page.waitForFunction(() => {
+    const alert = [...document.querySelectorAll<HTMLElement>(".ui-alert, .alert")].find((a) => a.offsetParent && /select a map/i.test(a.textContent ?? ""));
+    if (alert) return "ev.io says: " + alert.textContent!.trim();
+    const live = (globalThis as any).__evioClient?.stats?.live, first = Number(/tick (\d+)$/.exec(live?.openLog?.[0] ?? "")?.[1] ?? NaN);
+    return first <= 100 && live.packets > 0 ? "new" : null;
+  }, null, { timeout: 60000 }).then((h) => h.jsonValue(), () => "no new room within 60 s");
+  if (proof !== "new") return stop(String(proof));
+  await page.getByText(PLAY, { exact: true }).waitFor({ timeout: 60000 }).catch(() => stop("no CLICK TO PLAY"));
   await snap("3-joined");
   return page;
 }

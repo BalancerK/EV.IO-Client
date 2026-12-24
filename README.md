@@ -19,7 +19,7 @@ A client that owns its state, scene and threads, as another project does, remove
 1. **No ev.io content is shipped.** Maps, models, textures, sounds, fonts and branding are loaded at runtime from ev.io, as the game itself loads them. Nothing of theirs goes into this repository, a build, the extension package or the desktop app.
 2. **No advantage.** The client shows what ev.io's own client shows, and nothing else from the packets: no positions of players the original would not draw, no hidden data, no aim or input assistance. It sends the same inputs the original sends.
 3. **ev.io's services are used as intended.** ev.io accounts, ev.io matchmaking, ev.io servers. Login tokens are passed through, never read or stored. Everything else follows the reverse-engineering repo's scope rules (research-notes/README.md).
-4. **The original client stays one switch away.** Every milestone keeps ev.io's own client as the fallback, including when the protocol version is unknown.
+4. **The original client stays one switch away.** (In the UI Enhancer since 2026-12-24: F8, or a fault of ours, refreshes the page into ev.io's whole client, in the same match.) Every milestone keeps ev.io's own client as the fallback, including when the protocol version is unknown.
 
 ## Development
 

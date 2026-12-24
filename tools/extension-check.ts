@@ -3,6 +3,8 @@
 //   EVIO_BROWSER=<chromium> EVIO_HEADLESS=1 node tools/extension-check.ts      pictures in work/shots/extension
 //   EVIO_PART=lines     (the setting already on) F3 with ev.io's frame rate and ping lines shown
 //   EVIO_PART=nogpu     a browser without WebGPU: ev.io's own client plays, and the page says why
+//   EVIO_PART=spectate  [ SPECTATE ] in the menu, without having played
+//   EVIO_PART=cardlost  the graphics card reset in play: the page again, with ev.io's whole client
 //   EVIO_PART=official  a private room of our own on ev.io's official servers, alone in it
 import fs from "node:fs";
 import path from "node:path";
@@ -44,6 +46,18 @@ async function parts() {
     for (const id of ["show_fps", "show_ping"]) { await page.locator("#" + id).waitFor({ state: "attached" }); await page.evaluate((x) => (document.getElementById(x) as HTMLElement).click(), id); }
     await page.locator("#settings_module .close_button").first().click(); await page.waitForTimeout(500);
   }
+  if (part === "spectate") {
+    await page.bringToFront(); await page.waitForTimeout(3000);
+    await page.locator("#spectate_div").click();
+    await page.waitForFunction(() => (globalThis as any).__evioClient?.takeoverState.on, null, { timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(3000); await snap("1-spectating");
+    const at = await page.evaluate(() => { const k = (globalThis as any).__evioClient; return { ...k.takeoverState, stats: undefined, join: k.stats.takeover?.joinState, menu: document.documentElement.classList.contains("in_menu") }; });
+    check("spectating is ours", at.on && (at.join === 2 || at.join === 3) && !at.menu, JSON.stringify(at));
+    await page.keyboard.press("KeyM"); await page.waitForTimeout(1500);
+    await page.locator("#join_div").click({ force: true }); // (it pulses: never "stable") // (a click elsewhere goes on spectating, in ev.io too)
+    await page.waitForFunction(() => (globalThis as any).__evioClient.takeoverState.on && (globalThis as any).__evioClient.stats.takeover?.joinState === 1, null, { timeout: 20000 }).then(() => check("and into the match from there", true), () => check("and into the match from there", false));
+    await snap("2-playing"); return;
+  }
   await page.bringToFront(); await page.locator("#canvas").click({ position: { x: 640, y: 400 } });
   await page.waitForFunction(() => (globalThis as any).__evioClient?.takeoverState.on, null, { timeout: 40000 }).catch(() => {});
   await page.waitForTimeout(2500);
@@ -55,9 +69,24 @@ async function parts() {
   const s = await c();
   if (part === "lines") {
     await page.keyboard.press("F8"); await page.waitForTimeout(1500);
-    const text = await page.locator("#evio-client-label").innerText();
-    check("after F8 the log says ev.io plays", /own client is playing/.test(text) && !/tick/.test(text), text);
-    await snap("2-f8");
+    await page.waitForFunction(() => !(globalThis as any).__evioClient && /own client is playing/.test(document.getElementById("evio-client-toast")?.textContent ?? ""), null, { timeout: 30000 }).then(() => check("F8: the page again, with ev.io's whole client", true), () => check("F8: the page again, with ev.io's whole client", false));
+    await snap("2-f8"); check("plays by itself", s?.on && s.checked > 20, JSON.stringify(s)); return;
+  }
+  if (part === "cardlost") {
+    const b = await ctx.browser()?.newBrowserCDPSession() ?? await ctx.newCDPSession(page);
+    await b.send("Browser.crashGpuProcess" as any).catch(() => {});
+    await page.waitForFunction(() => !(globalThis as any).__evioClient && /own client is playing \(/.test(document.getElementById("evio-client-toast")?.textContent ?? ""), null, { timeout: 40000 }).catch(() => {});
+    const text = await page.evaluate(() => document.getElementById("evio-client-toast")?.textContent ?? "");
+    check("a reset card: ev.io's whole client, and why", /graphics card was reset/.test(text), text); await snap("2-after"); return;
+  }
+  if (part === "official") {
+    // F8 comes back to the same match (looked at only: nothing is clicked after it)
+    const id = await page.evaluate(() => (globalThis as any).__EVIO_HELPER_LOBBY__);
+    await Promise.all([page.waitForEvent("domcontentloaded"), page.keyboard.press("F8")]);
+    await page.getByText(PLAY, { exact: true }).waitFor({ timeout: 60000 }).catch(() => {});
+    await page.waitForTimeout(3000); await snap("2-f8");
+    check("F8: the same match's address, ev.io's whole client", id && page.url().includes("game=" + encodeURIComponent(id)) && await page.evaluate(() => !(globalThis as any).__evioClient), page.url().replace(/game=.*/, "game=(id)"));
+    check("and ev.io finds the match", !/Error seeking/.test(await page.evaluate(() => document.body.innerText)));
   }
   check("plays by itself", s?.on && s.checked > 20 && (part !== "official" || s.socket === "network"), JSON.stringify(s));
 }
@@ -89,6 +118,16 @@ try {
   await toggle();
   await Promise.all([page.waitForEvent("domcontentloaded"), page.locator("#ev-webgpu-notice .ev-webgpu-refresh").click()]);
 
+  await page.getByText(PLAY, { exact: true }).waitFor({ timeout: 90000 });
+  await page.waitForFunction(() => (globalThis as any).__evioClient?.stats.render?.status === "map ready", null, { timeout: 40000 }).catch(() => {});
+  await page.waitForTimeout(1500);
+  check("our picture behind the menu, ev.io's client only a helper", await page.evaluate(() => (globalThis as any).__EVIO_LITE__ === true && document.documentElement.classList.contains("evio-client-back") && (globalThis as any).__evioClient.stats.render?.fps > 0), JSON.stringify(await state()));
+  // (where the camera is may not be asked online: the picture itself must move with it)
+  const small = () => page.evaluate(() => { const o = document.createElement("canvas"); o.width = 160; o.height = 90; const g = o.getContext("2d")!; g.drawImage(document.getElementById("evio-client-canvas") as HTMLCanvasElement, 0, 0, 160, 90); return [...g.getImageData(0, 0, 160, 90).data]; });
+  const m0 = await small(); await page.waitForTimeout(2000); const m1 = await small();
+  let moved = 0; for (let i = 0; i < m0.length; i += 4) if (Math.abs(m0[i] - m1[i]) + Math.abs(m0[i + 1] - m1[i + 1]) + Math.abs(m0[i + 2] - m1[i + 2]) > 12) moved++;
+  check("the menu camera moves along the map's path", moved > 1440, `${moved} of 14400 pixels changed in 2 s`);
+  await snap("1b-menu");
   await play();
   const t = Date.now();
   check("plays by itself after the refresh", await playing(), `${Date.now() - t} ms after the click`);
@@ -114,10 +153,14 @@ try {
   await snap("4-menu");
   await play();
   check("and back in the match", await playing());
-  await page.keyboard.press("F8"); await page.waitForTimeout(2500);
-  check("F8: ev.io's own client, and it stays", !(await state())?.on);
+  // the way back: a refresh into ev.io's whole client, and one more F8 (a refresh too) into ours
+  await Promise.all([page.waitForEvent("domcontentloaded"), page.keyboard.press("F8")]);
+  await page.getByText(PLAY, { exact: true }).waitFor({ timeout: 90000 });
+  check("F8: ev.io's own client, whole", await page.evaluate(() => !(globalThis as any).__evioClient && !(globalThis as any).__EVIO_LITE__ && !document.getElementById("evio-client-canvas")));
+  await play(); await page.waitForTimeout(3000);
   await snap("5-f8");
-  await page.keyboard.press("F8");
+  await Promise.all([page.waitForEvent("domcontentloaded"), page.keyboard.press("F8")]);
+  await play();
   check("F8 again: ours", await playing());
 
   // a new visit (the tab closed, ev.io opened again)
