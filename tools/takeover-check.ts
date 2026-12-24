@@ -140,6 +140,8 @@ try {
   }
   if (!(await page.evaluate(() => !!document.pointerLockElement))) throw new Error("ev.io did not enter the game (no pointer lock)");
   if (process.env.EVIO_BUFFER) await worker?.evaluate(`sim.gameServer.settings.set("inputBufferDepth", ${Number(process.env.EVIO_BUFFER)}, "evio-client-takeover")`);
+  // EVIO_ROTATION="url url": the maps the matches go through
+  if (process.env.EVIO_ROTATION) await worker?.evaluate(`sim.gameServer.settings.set("mapRotation", ${JSON.stringify(process.env.EVIO_ROTATION.split(" ").join(","))}, "evio-client-takeover")`);
   for (const s of (process.env.EVIO_SIM ?? "").split(",").filter(Boolean)) { const [k, v] = s.split("="); await worker?.evaluate(`sim.gameServer.settings.set(${JSON.stringify(k)}, ${Number(v)}, "evio-client-takeover")`); }
   // EVIO_RAY_DEBUG=1: the sim's per-shot log (client ray taken or not, its id) and hits, printed at the end
   if (process.env.EVIO_RAY_DEBUG === "1") await worker?.evaluate(`globalThis.__rayLog = []; { const o = console.log; console.log = (...a) => { const s = a.map(String).join(" "); if (s.includes("[evio-ray]") || s.includes("[evio-local] hit")) __rayLog.push(s); o(...a); }; } sim.gameServer.settings.set("rayDebug", true, "evio-client-takeover");`);
@@ -430,6 +432,103 @@ try {
         const other = rows.filter((r) => r.length > 5 && r[5] === id).map((r) => [r[0], r[6], r[7], r[8]]);
         if (other.length > 50) console.log(`smooth ${baseline ? "ev.io" : "ours"}: another player (${id}): ${judge(other)}`);
       }
+    }],
+    // how often the picture really changes: our page frames (the mouse's way in), drawn frames, frames with a new view while the mouse turns and we walk
+    // (EVIO_PRETEND=1: in the custom lobby, our client is told what official servers send: 3 s without players, then not joined)
+    // the results, then the next map (EVIO_ROTATION, EVIO_ROUND_TICKS=200): everything shown in between, filmed (work/shots/NAME/film)
+    ["mapchange", async () => {
+      const dir = path.join(outDir, "film"); fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
+      const cdp = await ctx.newCDPSession(page); let n = 0; const film: string[] = [];
+      cdp.on("Page.screencastFrame", (e: any) => { const f = `${String(n++).padStart(4, "0")}.jpg`; fs.writeFileSync(path.join(dir, f), Buffer.from(e.data, "base64")); film.push(`${f} ${Math.round(e.metadata.timestamp * 1000)}`); cdp.send("Page.screencastFrameAck", { sessionId: e.sessionId }).catch(() => {}); });
+      await page.evaluate(() => {
+        const g = globalThis as any, c = g.__evioClient; g.__log = []; let was = "", cam: any = {};
+        const on = (id: string) => { const e = document.getElementById(id); if (!e) return "-"; const s = getComputedStyle(e); return e.getClientRects().length === 0 || s.visibility === "hidden" || s.opacity === "0" ? "0" : "1"; };
+        const ask = () => { if (g.__logStop) return; c.probe().then((p: any) => { cam = p; }).catch(() => {}).finally(() => setTimeout(ask, 15)); }; ask();
+        const step = () => { const l = c.stats.live, r = c.stats.render;
+          const s = `match ${l?.matchState} join ${l?.joinState} | ours ${c.takeoverState?.on ? "plays" : "no"} view ${cam.camBranch} ${r?.status} ${r?.map} | menu ${+document.documentElement.classList.contains("in_menu")} loading ${on("load_div_cont")} results ${on("statsTableDivCont")} evioHud ${on("game_hud")} evioPicture ${on("canvas")} ourPicture ${on("evio-client-canvas")} ourHud ${on("evio-client-hud")} cover ${on("evio-client-cover")}`;
+          if (s !== was) g.__log.push([performance.timeOrigin + performance.now(), was = s]); if (!g.__logStop) setTimeout(step, 4); }; step(); });
+      const ms = () => page.evaluate(() => (globalThis as any).__evioClient.stats.live?.matchState);
+      for (let i = 0; i < 400 && (await ms()) !== 1; i++) await page.waitForTimeout(50);
+      if (process.env.EVIO_PRETEND === "1" && !official) await page.evaluate(() => (globalThis as any).__evioClient.pretend());
+      await cdp.send("Page.startScreencast", { format: "jpeg", quality: 60, maxWidth: 640, maxHeight: 360 });
+      if (process.env.EVIO_SWITCH) { await page.waitForTimeout(1500); await hook(`({ switchMap, sessions }) => { switchMap(sessions, ${JSON.stringify(process.env.EVIO_SWITCH)}).catch((e) => console.log("switch failed " + e)); }`); } // the server's world too (a rotation leaves it)
+      else
+      for (let i = 0; i < 400 && (await ms()) === 1; i++) await page.waitForTimeout(50);
+      // the menu of the new map: a click a second later, then we play
+      for (let i = 0; i < 160 && !(await page.evaluate(() => document.documentElement.classList.contains("in_menu") && !document.getElementById("evio-client-cover") && getComputedStyle(document.getElementById("load_div_cont")!).display === "none")); i++) await page.waitForTimeout(50);
+      await page.waitForTimeout(1200); await page.mouse.click(640, 445); if (process.env.EVIO_PRETEND === "1" && !official) { await page.waitForTimeout(150); await page.evaluate(() => (globalThis as any).__evioClient.pretend()); }
+      await page.waitForTimeout(3500); await cdp.send("Page.stopScreencast");
+      console.log("mapchange css:", await page.evaluate(() => [...document.styleSheets].flatMap((s) => { try { return [...s.cssRules]; } catch { return []; } }).map((r) => r.cssText).filter((t) => /map_image|map_name|load_div_cont|vert_banner|map_load_spin/.test(t)).join(" ").slice(0, 2500)));
+      const log = await page.evaluate(() => { const g = globalThis as any; g.__logStop = true; return g.__log; }) as [number, string][], t0 = log.find((l) => /^match 1/.test(l[1]))?.[0] ?? log[0][0];
+      for (const [t, s] of log) if (t >= t0 - 200) console.log(`mapchange ${((t - t0) / 1000).toFixed(3)} ${s}`);
+      fs.writeFileSync(path.join(dir, "times.txt"), film.map((f) => { const [a, b] = f.split(" "); return `${a} ${((+b - t0) / 1000).toFixed(3)}`; }).join("\n"));
+      console.log("mapchange: film", film.length);
+    }],
+    ["clicks", async () => {
+      // sword clicks: every press after the cooldown (16 ticks) swings at once, and nothing swings after the release
+      await running(); await page.keyboard.press("KeyZ", { delay: 80 }); await page.waitForTimeout(1500);
+      await page.evaluate(() => { const g = globalThis as any; g.__clicks = []; g.__evLate = []; for (const k of ["pointerdown", "pointerup"]) addEventListener(k, (e: any) => (g.__evLate.push(performance.now() - e.timeStamp), g.__clicks.push([performance.timeOrigin + performance.now(), k === "pointerdown" ? 1 : 0, e.button, e.buttons])), true); });
+      const click = async (ms: number, rest: number) => { await page.mouse.down(); await page.waitForTimeout(ms); await page.mouse.up(); await page.waitForTimeout(rest); };
+      for (let i = 0; i < 14; i++) await click([1, 15, 40, 80, 120][i % 5], 850 + (i * 37) % 200);
+      for (let i = 0; i < 16; i++) await click(60, 140 + (i * 53) % 150);
+      await page.waitForTimeout(1000);
+      for (let i = 0; i < 5; i++) await click(1300 + i * 170, 1200);
+      await page.waitForTimeout(600);
+      // a release that never comes (as a browser's mouse gestures take it): the next mouse move says no button is down
+      const shots = () => page.evaluate(() => { const f = (globalThis as any).__evioClient.stats.takeover.fires; return [f.length, f.at(-1)[0], performance.timeOrigin + performance.now()]; }) as Promise<number[]>;
+      { const cdp = await ctx.newCDPSession(page), m = (type: string, buttons: number, x: number) => cdp.send("Input.dispatchMouseEvent", { type, x, y: 360, button: type === "mousePressed" ? "left" : "none", buttons, clickCount: type === "mousePressed" ? 1 : 0 } as any);
+        await page.evaluate(() => { (globalThis as any).__keep = (globalThis as any).__clicks.slice(); });
+        await m("mousePressed", 1, 640); await page.waitForTimeout(300); await m("mouseMoved", 0, 642); const at = (await shots())[2]; await page.waitForTimeout(2600); const s = await shots();
+        console.log(`clicks: a release that never came: last swing ${(s[1] - at).toFixed(0)} ms after the mouse moved on (above 0: it swings on)`); await page.mouse.up(); await page.waitForTimeout(300); }
+      const ev = await page.evaluate(() => (globalThis as any).__keep) as number[][], fires = await page.evaluate(() => (globalThis as any).__evioClient.stats.takeover.fires) as number[][];
+      const presses = ev.map((e, i) => e[1] ? { down: e[0], up: ev[i + 1]?.[0] ?? Infinity } : null).filter(Boolean) as { down: number; up: number }[], t0 = presses[0].down;
+      const info = await page.evaluate(() => { const g = globalThis as any, c = g.__evioClient, l = g.__evLate.slice().sort((a: number, b: number) => a - b); return { feed: c.feedOn, page: `events reach the page after ${l[l.length >> 1]?.toFixed(1)} ms, longest ${l.at(-1)?.toFixed(0)}`, worker: `samples reach the worker after at most ${c.stats.takeover.inputLate} ms`, fps: c.stats.render?.fps }; });
+      console.log("clicks:", JSON.stringify(info));
+      const end = ev.at(-1)![0] + 1100; // (the lost release below has its own press)
+      let late = 0, dead = 0, ready = 0; const lines: string[] = [];
+      for (let i = 0; i < presses.length; i++) {
+        const p = presses[i], next = presses[i + 1]?.down ?? Infinity, mine = fires.filter((f) => f[0] >= p.down - 2 && f[0] < Math.min(next, end) - 2), before = fires.filter((f) => f[1] === 0 && f[0] < p.down - 2).at(-1)?.[0] ?? -1e9;
+        const after = mine.filter((f) => f[0] > p.up + 12); late += after.length;
+        if (p.down - before > 800) { ready++; if (!mine.some((f) => f[1] === 0 && f[0] < p.down + 30)) dead++; }
+        if (after.length) lines.push("  AFTER: " + JSON.stringify(ev.filter((e) => e[0] >= p.down - 400 && e[0] < p.down + 2000).map((e) => [Math.round(e[0] - p.down), ...e.slice(1)])));
+        lines.push(`${(p.down - t0).toFixed(0)}+${(p.up - p.down).toFixed(0)} (last swing ${(p.down - before).toFixed(0)} ago): ${mine.map((f) => `${(f[0] - p.down).toFixed(0)}${f[1] ? "!" + f[1] : ""}`).join(",") || "-"}`);
+      }
+      console.log(`clicks: ${presses.length}, ready ${ready}, of them without a swing ${dead}; pulses after the release ${late}\n  ` + lines.join("\n  "));
+    }],
+    ["cadence", async () => {
+      if (!baseline) await running();
+      await page.keyboard.down("KeyW");
+      await page.evaluate(() => { const target = document.pointerLockElement ?? document; const g = globalThis as any; let sum = 0, off = false; g.__sentX = 0;
+        // as a real mouse: raw moves at once, one mousemove a page frame with their sum
+        const id = setInterval(() => { sum += 2; g.__sentX += 2; target.dispatchEvent(new PointerEvent("pointerrawupdate", { bubbles: true, movementX: 2, movementY: 0 })); }, 2);
+        const f = () => { if (sum) { target.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, movementX: sum, movementY: 0 })); sum = 0; } if (!off) g.__evioClient.raf(f); }; g.__evioClient.raf(f); g.__turn = () => { off = true; clearInterval(id); f(); }; });
+      const read = () => page.evaluate(() => [performance.now(), (globalThis as any).__evioClient.stats.pageFrames]);
+      // EVIO_PRESENT=1: the browser's own trace: how often it put a new picture on the (hidden) screen
+      const cdp = process.env.EVIO_PRESENT === "1" ? await ctx.newCDPSession(page) : null, seen = new Map<string, number[]>();
+      if (cdp) { cdp.on("Tracing.dataCollected", (e: any) => { for (const v of e.value) if (/DrawAndSwap|Swap|Present|BeginFrame$|SubmitCompositorFrame|SwapBuffers/.test(v.name) && /^[BXbIn]$/.test(v.ph)) { const k = v.name + " " + v.pid; (seen.get(k) ?? seen.set(k, []).get(k)!).push(v.ts / 1000); } }); await cdp.send("Tracing.start", { transferMode: "ReportEvents", categories: "viz,gpu,cc,benchmark" } as any); }
+      const a = await read(), rows = await page.evaluate(() => (globalThis as any).__evioClient.trace(1200)) as number[][], b = await read();
+      if (cdp) { const done = new Promise((r) => cdp.once("Tracing.tracingComplete", r)); await cdp.send("Tracing.end"); await done; for (const [k, v] of [...seen].sort((x, y) => y[1].length - x[1].length).slice(0, 24)) { v.sort((x, y) => x - y); const g = v.slice(1).map((t, i) => t - v[i]).sort((x, y) => x - y); console.log(`  browser: ${k}: ${(v.length / ((v.at(-1)! - v[0]) / 1000)).toFixed(0)}/s, ms between half ${g[g.length >> 1]?.toFixed(1)} 95% ${g[Math.floor(g.length * 0.95)]?.toFixed(1)}`); } }
+      await page.evaluate(() => (globalThis as any).__turn()); await page.keyboard.up("KeyW");
+      const s = (rows.at(-1)![0] - rows[0][0]) / 1000, gaps: number[] = [], moves: number[] = []; let turned = rows[0][0], moved = rows[0][0], turns = 0, steps = 0;
+      for (let i = 1; i < rows.length; i++) { const r = rows[i], q = rows[i - 1]; if (Math.abs(r[4] - q[4]) > 1e-6) { gaps.push(r[0] - turned); turned = r[0]; turns++; } if (Math.hypot(r[1] - q[1], r[3] - q[3]) > 1e-4) { moves.push(r[0] - moved); moved = r[0]; steps++; } }
+      const q = (g: number[], f: number) => [...g].sort((x, y) => x - y)[Math.floor(g.length * f)]?.toFixed(1);
+      { const at = async () => (await page.evaluate(async () => (await (globalThis as any).__evioClient.probe()).camera.rotation[1])) as number; await page.waitForTimeout(150); let y = 0; for (let i = 1; i < rows.length; i++) y += Math.abs(Math.atan2(Math.sin(rows[i][4] - rows[i - 1][4]), Math.cos(rows[i][4] - rows[i - 1][4]))); console.log(`cadence: turned ${y.toFixed(3)} rad during the trace (${(y / s).toFixed(3)} rad/s), at the end yaw ${(await at()).toFixed(3)}`); }
+      console.log(`cadence: drawn ${(rows.length / s).toFixed(0)}/s, page ${((b[1] - a[1]) / (b[0] - a[0]) * 1000).toFixed(0)}/s, new view ${(turns / s).toFixed(0)}/s (ms between: half ${q(gaps, 0.5)}, 95% ${q(gaps, 0.95)}, longest ${q(gaps, 0.9999)}), new place ${(steps / s).toFixed(0)}/s (half ${q(moves, 0.5)}, 95% ${q(moves, 0.95)}, longest ${q(moves, 0.9999)})`);
+    }],
+    // a bot circling us fast at EVIO_NEAR metres while we strafe: every tag on every drawn frame, and pictures
+    ["neartags", async () => {
+      const near = Number(process.env.EVIO_NEAR ?? 2.5), others = Number(process.env.EVIO_NEAR_REST ?? 5);
+      for (let i = 0; i < 30 && String(await hook("({ bots }) => String(bots.length)")) === "0"; i++) await page.waitForTimeout(300);
+      console.log("neartags:", await hook(`(function f(c) { const { me, bots, move, tick } = c, m = me.playerState.position; globalThis.__hook = f;
+        bots.forEach((b, i) => { const a = i === 0 ? tick * 0.05 * 8 / ${near} : 0, d = i === 0 ? ${near} : ${others}; const yaw = i === 0 ? Math.PI + Math.sin(a) * 0.6 : Math.PI + (i - bots.length / 2) * 0.16; move(b, m.x - Math.sin(yaw) * d, m.y, m.z - Math.cos(yaw) * d); }); return "bots " + bots.length; })`));
+      await page.waitForTimeout(800);
+      if (process.env.EVIO_NEAR_TRACE !== "0" && !baseline) {
+        const tracing = page.evaluate(() => (globalThis as any).__evioClient.trace(500, true));
+        for (const k of ["KeyA", "KeyD", "KeyA", "KeyD"]) { await page.keyboard.down(k); await page.waitForTimeout(800); await page.keyboard.up(k); }
+        fs.writeFileSync(path.join(outDir, "neartags.json"), JSON.stringify(await tracing));
+      }
+      for (let i = 0; i < 8; i++) await shot("neartags-" + i);
+      await worker?.evaluate("globalThis.__hook = null; undefined");
     }],
     ["turn", async () => {
       // M4 4.4 "delayed": a steady stream of mouse moves (about every 4 ms, 3 px each, as a real mouse)
@@ -1063,6 +1162,14 @@ try {
       }
     }],
     // in the menu: a setting changed; spectate and play again; the match ends and the next one starts under it (EVIO_ROUND_TICKS)
+    ["menuchat", async () => {
+      // the chat box under ev.io's menu and its windows: what a click at its middle would reach, and pictures
+      if (!baseline) await running();
+      await page.evaluate(() => { const w = document.getElementById("chat-messages"); if (w) for (let i = 0; i < 6; i++) { const d = document.createElement("div"); d.className = "chat-message"; d.textContent = "tester: a chat line " + i; w.append(d); } });
+      const top = async (what: string) => { console.log(`menuchat ${what}:`, JSON.stringify(await page.evaluate(() => { const c = document.getElementById("chat-window")!, r = c.getBoundingClientRect(), s = getComputedStyle(c), e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2), i = document.getElementById("chat_input"); return { in: c.parentElement?.id, z: s.zIndex, box: [r.x, r.y, r.width, r.height].map(Math.round), top: e ? c.contains(e) ? "the chat" : e.id || e.className || e.tagName : null, input: i && getComputedStyle(i).display + " z" + getComputedStyle(i).zIndex }; }))); await shot("menuchat-" + what.replaceAll(" ", "-")); };
+      await top("playing"); await page.keyboard.press("KeyM"); await page.waitForTimeout(700); await top("menu");
+      for (const [name, sel] of [["settings", "#settings_button"], ["lobbies", "#lobbies_button, #show_lobbies_button, #find_game_button"]]) { console.log("menuchat", name, "button:", await page.evaluate((q) => { const e = document.querySelector(q) as HTMLElement | null; e?.click(); return e?.id ?? null; }, sel)); await page.waitForTimeout(1200); await top(name); }
+    }],
     ["menuedge", async () => {
       await running();
       const at = async (what: string) => console.log(`menuedge ${what}:`, JSON.stringify(await page.evaluate(async () => { const c = (globalThis as any).__evioClient, p = await c.probe(); return { on: c.takeoverState.on, menu: document.documentElement.classList.contains("in_menu"), join: c.stats.live?.joinState, match: c.stats.live?.matchState, fov: +p.fov.toFixed(1), cam: p.camBranch, gun: p.gunShown, takeovers: c.record.takeovers, lock: document.pointerLockElement?.id ?? null, hud: document.getElementById("evio-client-hud")!.style.display, blur: document.getElementById("evio-client-canvas")!.style.filter }; })));

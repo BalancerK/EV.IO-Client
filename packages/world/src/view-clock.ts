@@ -12,8 +12,9 @@
 //   clock runs every frame, so its queue never grows; ours stops while our canvas is hidden (ev.io's menu,
 //   ev.io playing before a takeover), and the rule above then took ~15 s to work through the backlog: the
 //   world was drawn 2-3 s late (the user saw an impulse grenade's blast 3 s after throwing it).
-// - Between ticks, states are interpolated by subtick = (time into the tick) / TICK, not clamped (a
-//   tick longer than TICK extrapolates a little, as in ev.io).
+// - Between ticks, states are interpolated by subtick = (time into the tick) / (the tick's own length). Ours only:
+//   ev.io divides by TICK whatever the tick's length, so with sync other than 0 every player overshoots and
+//   steps back (or stops short and jumps) at each tick, which shows most in players and names close by.
 
 export const TICK_MS = 50;
 const SYNC_STEP = 2, SKIP_AFTER = 5, SKIP_QUEUE = 2, CATCH_UP = 10;
@@ -64,7 +65,7 @@ export class ViewClock<T> {
     let changed = false;
     if (this.acc > 1000) this.acc = period; // asleep (hidden tab): do not replay a backlog of ticks
     while (this.acc > period) { this.acc -= period; this.tick(this.acc > period); changed = true; }
-    this.subtick = this.acc / this.tickMs;
+    this.subtick = this.acc / (this.tickMs + this.sync * SYNC_STEP);
     return changed;
   }
 

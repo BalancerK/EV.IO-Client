@@ -140,10 +140,12 @@ function onTap(e: TapEvent) {
   stats.packets++;
   state = r.state;
   if (postBodies) post({ type: "body", body });
-  const g = state.fullGameState;
+  const seen = pretend ? asOfficial(state) : state, g = seen.fullGameState;
   const url = g.roomParams?.mapUrl;
+  // (as ev.io's MatchAssetsLoader: each round's map is loaded anew)
+  if (url && (url !== mapUrl || g.roundCounter !== roundCounter)) { if (mapUrl) post({ type: "nextMap", url }); roundCounter = g.roundCounter; }
   if (url && url !== mapUrl) { mapUrl = url; send({ type: "map", url, name: g.roomParams?.mapName ?? "" }); collisionWorld(url); }
-  takeover.onState(state, typeof packet[1] === "number" ? packet[1] : -1, typeof packet[0] === "number" ? packet[0] : 0, localId);
+  takeover.onState(seen, typeof packet[1] === "number" ? packet[1] : -1, typeof packet[0] === "number" ? packet[0] : 0, localId);
   const { buffer, roster } = packer.pack(g);
   if (roster) send({ type: "roster", roster });
   const spawns = packer.spawns(g);
@@ -171,6 +173,18 @@ function collisionWorld(url: string, tries = 0) {
   });
 }
 
+/** checks: a map change as the official servers send it (their recordings): 3 s without players, then we are not joined */
+let pretend: { url: string; until: number; joined: boolean } | null = null;
+function asOfficial(s: typeof state): any {
+  const f = (s as any).fullGameState, p = pretend!, now = performance.now(), url = f.roomParams?.mapUrl ?? "";
+  if (p.url && url !== p.url) { p.until = now + 3000; p.joined = false; }
+  p.url = url;
+  if (now < p.until) return { ...(s as any), fullGameState: { ...f, matchState: 3, players: {} } };
+  const me = localId ? f.players[localId] : null;
+  return p.joined || !me ? s : { ...(s as any), fullGameState: { ...f, players: { ...f.players, [localId!]: { ...me, joinState: 0 } } } };
+}
+let roundCounter: unknown;
+
 let speedLinesSent = 0, weaponSent = -1;
 self.onmessage = (ev: MessageEvent) => {
   const m = ev.data;
@@ -182,6 +196,7 @@ self.onmessage = (ev: MessageEvent) => {
     behind = null;
   }
   else if (m.type === "debug") postBodies = !!m.bodies;
+  else if (m.type === "pretend") pretend = { url: pretend?.url ?? "", until: pretend?.until ?? 0, joined: true };
   else if (m.type === "hud") { hudPort = m.port; hudKey = ""; hudSend({ type: "weapons", list: hudWeapons }); updateHud(); }
   else if (m.type === "physics") takeover.setPhysics(m.sources).then(() => post({ type: "takeover", started: takeover.active, stats: takeover.stats }), (err) => post({ type: "error", fatal: true, message: "movement code: " + err }));
   else if (m.type === "takeover") {
@@ -189,6 +204,7 @@ self.onmessage = (ev: MessageEvent) => {
     if (m.on) { takeover.start(state, localId); speedLinesSent = 0; weaponSent = -1; loadSkinSounds(); } else takeover.stop();
     post({ type: "takeover", started: takeover.active, stats: takeover.stats });
   } else if (m.type === "input") {
+    if (m.at) { const late = performance.timeOrigin + performance.now() - m.at; if (late > (takeover.stats.inputLate ?? 0)) takeover.stats.inputLate = Math.round(late); }
     const r = takeover.frame(m.sample, m.armed);
     if (r) {
       // a shot's rays go first (ev.io's patched client sends them as it fires); the overlay sends

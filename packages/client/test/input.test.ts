@@ -80,3 +80,19 @@ test("a weapon's own sensitivity, while that weapon is in hand and the player tu
   const turn = (weapon: number, aim = false) => { r.weaponId = weapon; if (aim) r.down(-3); r.move(-60, 0); const x = r.sample().look[0]; if (aim) r.up(-3); return +x.toFixed(6); };
   assert.deepEqual([turn(4), turn(6), turn(6, true), turn(7), turn(8), turn(4, true)], [0.1, 0.4, 0.02, 0.1, 0.1, 0.05]);
 });
+
+test("input: a mouse button whose release never came is let go by the next mouse event", () => {
+  const r = new InputReader(readInputConfig(null));
+  r.down(-1); r.down(-3); r.down(87);
+  assert.equal(r.buttons(1 | 2), false);
+  assert.equal(r.buttons(2), true);
+  const s = r.sample();
+  assert.ok(!s.held.includes(5) && s.held.includes(6) && s.held.length === 2, "the right button and the key stay");
+  assert.ok(r.down(-1) && r.sample().held.includes(5), "the next click works");
+});
+
+test("input: a click between two frames, sampled at its press and release, is seen", () => {
+  const r = new InputReader(readInputConfig(null));
+  r.down(-1); const a = r.sample(); r.up(-1); const b = r.sample();
+  assert.ok(a.held.includes(5) && !b.held.includes(5));
+});

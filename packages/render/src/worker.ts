@@ -3,7 +3,7 @@
 import * as THREE from "three/webgpu";
 import { readAnimationFile, readMapFile, readObjectModel, readSkinnedModel, type MapFile } from "../../assets/src/evformat.ts";
 import { F, HEADER, P, PLAYER_STRIDE, RF, type LookMessage, type PoseMessage, type RosterEntry, type WorldMessage } from "../../world/src/snapshot.ts";
-import { BAR_MIN_DISTANCE, tagHeight, tagLook, tagScale, wantsTag, type TagRoom } from "../../world/src/name-tags.ts";
+import { barHeight, tagHeight, tagLook, tagScale, wantsTag, type TagRoom } from "../../world/src/name-tags.ts";
 import { NameTags } from "./name-tags.ts";
 import { RawCache } from "../../assets/src/raw-cache.ts";
 import { Billboards } from "./billboards.ts";
@@ -88,7 +88,9 @@ export interface FullMapMessage { type: "fullMap"; down: boolean }
 export interface TraceMessage { type: "trace"; frames: number }
 /** The team's avatars on ev.io's page (search and destroy's minimap): who has one now, and the new ones. */
 export interface AvatarsMessage { type: "avatars"; present: string[]; added: { id: string; picture: ImageBitmap }[] }
-export type RenderIn = AvatarsMessage | InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage | TraceMessage | FullMapMessage;
+/** Whether to ask the page for new input after every drawn frame (it draws fewer than we do: see input-feed.ts) */
+export interface FeedMessage { type: "feed"; on: boolean }
+export type RenderIn = FeedMessage | AvatarsMessage | InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage | TraceMessage | FullMapMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
 export interface RenderStats {
   /** anti-aliasing now */ antialias?: boolean; type: "stats"; /** pixel ratio, width, height drawn */ resolution?: number[]; gpuFrameMs?: number; stalls?: Stall[]; mapSteps?: [string, number][]; built?: [number, string][];
@@ -407,11 +409,13 @@ let bossTick = -1;
 function drawTags() {
   if (!tags) return;
   tags.begin(); bossMarks?.begin();
+  // (a trace: every tag as it is drawn: name, height and place, size, bar)
+  if (trace) { camera.updateMatrixWorld(); trace.tags.push(tagQueue.map((q) => { const d = camera.position.distanceTo(tmpTag.set(q.x, q.y, q.z)), v = tmpTag.setY(q.y + tagHeight(q.scale, GAME.PLAYER_HEIGHT)).project(camera); return [q.name, v.x, v.y, tagScale(camera.fov, d), +barHeight(d).toFixed(3), d, q.health, clock.ticks, clock.subtick, livePose ? livePose.tick : -1, livePose ? poseLerp(livePose, performance.timeOrigin + performance.now()) : -1]; })); }
   const bossNew = bossTick !== clock.ticks; bossTick = clock.ticks;
   if (tagsOn) for (const q of tagQueue) {
     const d = camera.position.distanceTo(tmpTag.set(q.x, q.y, q.z));
     if (q.boss !== null) bossMarks?.boss(q.boss, q.x, q.y + tagHeight(q.scale, GAME.PLAYER_HEIGHT), q.z, tagScale(camera.fov, d), bossNew, () => occludedInView(bossHead.set(q.x, q.y + GAME.PLAYER_HEIGHT * q.scale, q.z)));
-    tags.add(q.name, q.x, q.y + tagHeight(q.scale, GAME.PLAYER_HEIGHT), q.z, tagScale(camera.fov, d), q.health, q.armor, d >= BAR_MIN_DISTANCE, q.friend, q.throughWalls);
+    tags.add(q.name, q.x, q.y + tagHeight(q.scale, GAME.PLAYER_HEIGHT), q.z, tagScale(camera.fov, d), q.health, q.armor, barHeight(d), q.friend, q.throughWalls);
   }
   tags.end();
   if (bossMarks) {
@@ -482,7 +486,7 @@ function updateViewWeapon(weaponId: number) {
 let viewWeaponPath = "";
 let gunShown = false, fpFov = false, gunOn = true;
 function setFov(fov: number) { if (fov !== camera.fov) { camera.fov = fov; camera.updateProjectionMatrix(); } fpFov = true; }
-let trace: { frames: number; rows: number[][] } | null = null;
+let trace: { frames: number; rows: number[][]; tags: unknown[] } | null = null;
 let crosshair: CrosshairMessage | null = null, nextCrosshair: CrosshairMessage | null = null;
 let drawPlayers = true;
 let drawWeapons = true;
@@ -578,13 +582,15 @@ let mapTries = 0;
 function mapFailed(m: { url: string; name: string }, e: unknown) {
   const url = mapOverride || m.url;
   if (loadedMap !== url) return; // another map since
-  status = "map failed: " + e;
+  status = "map failed: " + e; holding = false;
   if (++mapTries > 5) { post({ type: "error", message: "the map could not be loaded: " + e }); return; }
   setTimeout(() => { if (loadedMap !== url) return; loadedMap = ""; loadMap(url, mapOverride ? pathOf(mapOverride) : m.name).catch((x) => mapFailed(m, x)); }, 500 * 2 ** mapTries);
 }
+/** the next map is loading: the last picture stays (the players are gone or already in the next map, and the camera with them) */
+let holding = false;
 async function loadMap(url: string, name: string) {
   if (loadedMap === url) return;
-  loadedMap = url; mapName = name;
+  loadedMap = url; mapName = name; holding = !!mapScene;
   mark("mapAsked");
   status = "loading map " + name;
   mapStep("asked " + name);
@@ -607,6 +613,7 @@ async function loadMap(url: string, name: string) {
   const t3 = performance.now();
   mapStep("built");
   // the previous map, if any (map change in a running game)
+  holding = false;
   for (const o of mapObjects) o.removeFromParent();
   const last = mapScene;
   mapObjects = [built.model, ...built.lights];
@@ -637,7 +644,7 @@ async function loadMap(url: string, name: string) {
   dropUnusedSkins();
   warmed = new WeakSet();
   await warmCharacters();
-  status = "map ready"; mapTries = 0;
+  status = "map ready"; mapTries = 0; post({ type: "mapReady", url });
   mapStep("ready");
   mark("mapReady");
 }
@@ -1015,6 +1022,7 @@ function ownCamera(lp: PoseMessage, k: number, dt: number, social: boolean, time
 let last = performance.now(), frames = 0, frameMsSum = 0, renderMsSum = 0, gpuFrames = 0, statsAt = performance.now();
 // stutter (M4 4.4): per second, the longest time between two frames' starts, the longest frame's own
 // work, frames whose work took over 25 ms, and files fetched (new skins, weapons: their first draw compiles)
+let feed = false;
 let gapMax = 0, workMax = 0, slowFrames = 0, fetchedFiles = 0, frameStartAt = 0;
 let updateMsSum = 0;
 // perf: how often each character is posed. Players are not in the shadow map, so one off screen (or
@@ -1141,7 +1149,7 @@ function render() {
   last = now;
   clock.frame(now);
   prev = clock.view0; cur = clock.view1;
-  if (standStill()) { frameStartAt = now; frames++; everySecond(now); return; }
+  if (holding || standStill()) { frameStartAt = now; frames++; everySecond(now); return; }
   redraw = false;
   const t = clock.subtick; // not clamped, as ev.io's subtickTime
   const localNow = clock.ticks + t;
@@ -1436,7 +1444,7 @@ function render() {
     for (const r of roster) { const c = characters.get(r.slot); if (c && c.object.visible && r.id !== localId) { other = [r.id as unknown as number, c.object.position.x, c.object.position.y, c.object.position.z]; break; } }
     // [time since the epoch (ms), camera x, y, z, yaw, then the other player: id, x, y, z]
     trace.rows.push([performance.timeOrigin + now, camera.position.x, camera.position.y, camera.position.z, camera.rotation.y, ...(other ?? [])]);
-    if (trace.rows.length >= trace.frames) { post({ type: "trace", rows: trace.rows } as any); trace = null; }
+    if (trace.rows.length >= trace.frames) { post({ type: "trace", rows: trace.rows, tags: trace.tags } as any); trace = null; }
   }
   // a body the turned camera has just reached: it rested by last frame's view, and would be drawn a frame late
   viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -1460,6 +1468,7 @@ function render() {
   stalls?.frame(now, frameStartAt ? now - frameStartAt : 0, lastWork); lastWork = r1 - now; stalls?.submitted(); gpuTimer?.submitted();
   frameStartAt = now; workMax = Math.max(workMax, r1 - now); if (r1 - now > 25) slowFrames++;
   frames++; gpuFrames++;
+  if (feed) post({ type: "want" } as any);
   if (gpuTiming && !resolving && gpuFrames >= 10) {
     // r184 gives the GPU time of the last frame resolved (all its passes); sampled every 10 frames
     gpuFrames = 0; resolving = true;
@@ -1610,7 +1619,8 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
     if (m.ragdolls !== undefined) ragdollsOn = m.ragdolls;
     if (m.map !== undefined) for (const o of mapObjects) if (!(o as THREE.Light).isLight) o.visible = m.map;
   }
-  else if (m.type === "trace") trace = { frames: m.frames, rows: [] };
+  else if (m.type === "feed") feed = m.on;
+  else if (m.type === "trace") trace = { frames: m.frames, rows: [], tags: [] };
   else if (m.type === "probe") {
     const players: Record<string, { pos: number[]; visible: boolean }> = {};
     for (const r of roster) {

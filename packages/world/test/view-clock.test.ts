@@ -19,6 +19,22 @@ test("view clock: one packet per 50 ms tick, taken at the tick, interpolated by 
   assert.equal(c.starved, 1);
 });
 
+test("view clock: players move evenly whatever the tick's length (no step back at a tick)", () => {
+  for (const sync of [-3, 0, 5]) {
+    const c = new ViewClock<number>();
+    c.push(0, sync); c.frame(0); c.push(1, sync); c.frame(51); // (state n: a player at n metres)
+    const period = 50 + 2 * sync; let last = -1, step = 0, back = 0, n = 2;
+    for (let t = 52; t < 2000; t += 5) {
+      if (c.backlog < 2) c.push(n++, sync);
+      c.frame(t);
+      const at = c.view0! + (c.view1! - c.view0!) * c.subtick;
+      if (last >= 0 && t > 300) { step = Math.max(step, at - last); back = Math.min(back, at - last); }
+      last = at;
+    }
+    assert.ok(back >= 0 && step < 5 / period + 1e-6, `sync ${sync}: largest step ${step.toFixed(3)} m, back ${back.toFixed(3)} m`);
+  }
+});
+
 test("view clock: positive sync lengthens the tick; a long queue is cut", () => {
   const c = new ViewClock<number>();
   c.push(0, 0);

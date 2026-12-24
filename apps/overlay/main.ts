@@ -19,6 +19,7 @@
 //                 numbers, F8 is only a way back to ev.io; F7, F9 and the developer calls are off
 //   ready:        promise of { codeBase, physicsBase }, waited for before anything starts
 //   failed:       told why the client could not start }
+import { InputFeed } from "../../packages/client/src/input-feed.ts";
 import { installSocketTap, type TapEvent } from "../../packages/client/src/socket-tap.ts";
 import { InputReader, readInputConfig, readViewSettings } from "../../packages/client/src/input.ts";
 import { CrosshairView } from "../../packages/client/src/crosshair.ts";
@@ -55,6 +56,7 @@ const helper = () => !!g.__EVIO_LITE__;
 const raf = frames.native;
 
 const bodies: unknown[] = (g.__evioClientBodies = []);
+let onWant: (() => void) | null = null, onDrawn: ((fps: number) => void) | null = null;
 let renderStats: RenderStats | null = null, liveStats: any = null;
 // our sounds while we play (step 3.6), at ev.io's master volume (its default 0.5 if Howler is hidden)
 let viewSettings = readViewSettings(null);
@@ -148,6 +150,7 @@ async function start() {
       // asleep, ev.io keeps up with the server (1-3 ticks behind is its usual), so the give-back does not replay
       if (gate.on && evioBehind > 3 && config.catchUp !== false) frames.skip((evioBehind - 2) * ev.data.tickMs);
     }
+    else if (ev.data.type === "nextMap") nextMap(ev.data.url);
     else if (ev.data.type === "speedLines") speedLines = ev.data.t;
     else if (ev.data.type === "weapon") reader.weaponId = ev.data.id;
     else if (ev.data.type === "usable") reader.usable = new Set(ev.data.list);
@@ -177,7 +180,8 @@ async function start() {
   // "Killed by", and the teams' portraits (modes that show who is alive). ev.io keeps them up to date as it sleeps; none has a stacking parent, so z-index lifts them.
   const raise = document.createElement("style");
   raise.id = "evio-client-raise";
-  raise.textContent = "#chat-window,#chat_input,.chat-input-sending-to,#statsTableDivCont,#killMessagesDiv,#my_kill_div,#killed_by_div,#speedLinesDiv,#vignetteDiv,#ping_div,#teamAlivePlayersDiv,.team_tags,#achievement-completed-popup,#clan_notify,#error_message,#emoji-popup,#hamburger,#menu_hotkey_top,.evio-client-help,html.in_menu #game_menu_overlay{z-index:2147483647!important}.mini_map_view_full:not(.evio-client-help),#fps_div{display:none!important}";
+  // (not in ev.io's menu: ours is behind the page there, and the chat belongs under the menu's windows)
+  raise.textContent = "html:not(.in_menu) :is(#chat-window,#chat_input,.chat-input-sending-to,#statsTableDivCont,#killMessagesDiv,#my_kill_div,#killed_by_div,#speedLinesDiv,#vignetteDiv,#ping_div,#teamAlivePlayersDiv,.team_tags,#achievement-completed-popup,#clan_notify,#error_message,#emoji-popup,#hamburger,#menu_hotkey_top,.evio-client-help),html.in_menu #game_menu_overlay{z-index:2147483647!important}.mini_map_view_full:not(.evio-client-help),#fps_div{display:none!important}";
   // while we play, ev.io's own canvas under ours is hidden: the page then has one layer less to
   // combine into every frame (on a busy CPU that frame hand-off is what misses the display's deadline)
   const hideEvio = document.createElement("style");
@@ -227,6 +231,30 @@ async function start() {
     if (e.code === "F8" && !e.repeat) { resumeAfterMenu = false; if (viewKept) { wantTakeover = false; dropView(); } else if (gate.on) giveBack("F8"); else if (config.player && !wantTakeover) { /* ev.io plays already */ } else if (wantTakeover) { wantTakeover = false; takeoverNote = ""; say("EV.IO Client: takeover cancelled"); } else { askTakeover(); if (!wantTakeover) say("EV.IO Client: " + takeoverNote); } }
   }, true);
 
+  // The next map: ev.io's loading picture over everything until BOTH clients have the map. ev.io's own goes when its small helper
+  // is done, and showed our old map again; the give-back, the cameras without players and the changing HUDs are behind it too.
+  let cover: { url: string; at: number; el: HTMLElement | null } | null = null, mapDrawn = "";
+  const evioLoading = () => { const e = document.getElementById("load_div_cont"); return e && e.style.display !== "none" && document.getElementById("map_image_cont") ? e : null; };
+  const coverStep = () => {
+    if (!cover) return;
+    const waited = performance.now() - cover.at, from = evioLoading();
+    if (!cover.el && (from || waited > 400)) {
+      const el = cover.el = document.createElement("div");
+      el.id = "evio-client-cover";
+      el.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:#000;overflow:hidden";
+      const copy = from ? document.getElementById("map_image_cont")!.cloneNode(true) as HTMLElement : null;
+      if (copy) el.append(copy);
+      document.documentElement.append(el);
+    }
+    // (20 s: whatever went wrong, the player sees the game again)
+    if (cover.el && (mapDrawn === cover.url && !from || waited > 20000)) { cover.el.remove(); cover = null; return; }
+    raf(coverStep);
+  };
+  const nextMap = (url: string) => {
+    if (cover) { cover.url = url; cover.at = performance.now(); return; }
+    if (!(gate.on || helper()) || inMenu() || mode === "off") return;
+    cover = { url, at: performance.now(), el: null }; raf(coverStep);
+  };
   const scoreboard = (on: boolean) => document.getElementById("statsTableDivCont")?.classList.toggle("isVisibleByTab", on);
   // ---- takeover (M3) ----
   let takeoverStats: any = null, takeoverNote = "", wantTakeover = false, modeBefore: Mode = mode;
@@ -508,9 +536,13 @@ async function start() {
   }
   // one input sample per drawn frame, as ev.io samples
   let pageFrames = 0;
+  // a page slower than our drawing (a browser without a frame cap: 60 against 300): each drawn frame asks for input instead
+  const feed = new InputFeed();
+  const sendInput = () => net!.postMessage({ type: "input", sample: reader.sample(), armed: [...reader.armed], at: performance.timeOrigin + performance.now() });
+  onWant = () => { if (gate.on && feed.wanted(performance.now())) sendInput(); };
   const sample = () => {
     if (!gate.on) return;
-    net!.postMessage({ type: "input", sample: reader.sample(), armed: [...reader.armed] });
+    if (feed.pageFrame(performance.now())) sendInput();
     drawSpeedLines();
     screenFx.frame();
     pageFrames++;
@@ -520,6 +552,9 @@ async function start() {
   // ev.io's menu (html.in_menu: a new map, CLICK TO PLAY): shown over our canvas, and its clicks and keys
   // are ev.io's, so it can take the pointer lock and tell the server we play (step 3.7b)
   const inMenu = () => document.documentElement.classList.contains("in_menu");
+  // a press or release is sent at once, a sample of its own: between two samples a short click began and ended
+  // unseen (15 ms clicks at 60 a second; any click while the page is busy), and the others waited for the next
+  const now = () => { if (gate.on) sendInput(); };
   const own = (e: Event) => { if (!gate.on) return false; if (inMenu()) { reader.releaseAll(); return false; } if (e.isTrusted) e.stopImmediatePropagation(); return true; };
   // the pointer lock: ours, or ev.io's canvas's after its menu took it
   const locked = () => !!document.pointerLockElement;
@@ -546,24 +581,27 @@ async function start() {
     if (!own(e)) return;
     if (e.keyCode === 9) { scoreboard(true); e.preventDefault(); return; }
     if (e.keyCode === 88 && !e.repeat) render.postMessage({ type: "fullMap", down: true } satisfies RenderIn); // ev.io's full map
-    if (e.keyCode !== 27 && reader.down(e.keyCode)) e.preventDefault();
+    if (e.keyCode !== 27 && reader.down(e.keyCode)) { e.preventDefault(); if (!e.repeat) now(); }
   }, true);
   addEventListener("keyup", (e) => {
     if (!gate.on || typing() || e.keyCode === 13) return;
     if (!own(e)) return;
     if (e.keyCode === 9) { scoreboard(false); return; }
     if (e.keyCode === 88) render.postMessage({ type: "fullMap", down: false } satisfies RenderIn);
-    reader.up(e.keyCode);
+    if (reader.up(e.keyCode)) now();
   }, true);
   addEventListener("mousedown", (e) => {
     if (!own(e)) return;
     if (!locked()) { lockPointer(); return; }
-    reader.down(-1 - e.button);
+    if (reader.down(-1 - e.button)) now();
   }, true);
-  addEventListener("mouseup", (e) => { if (own(e)) reader.up(-1 - e.button); }, true);
+  addEventListener("mouseup", (e) => { if (own(e) && reader.up(-1 - e.button)) now(); }, true);
   // as ev.io's InputReader: with "High Precision Mouse Input" on, moves come from pointerrawupdate (every
   // raw mouse report), else from mousemove; never both
-  const look = (e: MouseEvent, raw: boolean) => { if (own(e) && locked() && raw === reader.config.highPrecision) reader.move(e.movementX, e.movementY); };
+  // (mousemove comes once a page frame: while the page is the slower one, the raw moves too, which add up to the same)
+  let rawSeen = false;
+  onDrawn = (fps) => { if (feed.drawn(fps, gate.on ? pageFrames : null, performance.now())) send({ type: "feed", on: feed.on }); };
+  const look = (e: MouseEvent, raw: boolean) => { if (raw && e.isTrusted) rawSeen = true; const ours = own(e); if (ours && e.isTrusted && reader.buttons(e.buttons)) now(); if (ours && locked() && raw === (reader.config.highPrecision || feed.on && rawSeen)) reader.move(e.movementX, e.movementY); };
   addEventListener("mousemove", (e) => look(e, false), true);
   addEventListener("pointerrawupdate" as "mousemove", (e) => look(e, true), true);
   addEventListener("wheel", (e) => { if (own(e)) reader.wheel(e.deltaY); }, { capture: true, passive: true });
@@ -587,6 +625,7 @@ async function start() {
   }
   // over our canvas (same layer, added later), under the label: ev.io's scope image, from its own
   // files (GAME.PUBLIC_DIR, written out here: look.ts would bring three into the page script)
+  let traceAll = false;
   const crosshairView = new CrosshairView("/dist/1-7-1/public/img/sniper-zoom.png", "2147483646");
   const size = () => ({ width: Math.max(1, canvas.clientWidth), height: Math.max(1, canvas.clientHeight), dpr: Math.min(devicePixelRatio, 2) });
   const offscreen = canvas.transferControlToOffscreen();
@@ -597,13 +636,15 @@ async function start() {
   send({ type: "view", settings: startSettings });
   new ResizeObserver(() => send({ type: "resize", ...size() })).observe(canvas);
   render.onmessage = (ev) => {
-    if (ev.data.type === "stats") { renderStats = ev.data; if (fpsLine) fpsLine.textContent = `FPS: ${Math.round(ev.data.fps)}`; }
+    if (ev.data.type === "want") { onWant?.(); return; }
+    if (ev.data.type === "stats") { renderStats = ev.data; onDrawn?.(ev.data.fps); if (fpsLine) fpsLine.textContent = `FPS: ${Math.round(ev.data.fps)}`; }
     heard.add("drawing");
     if (ev.data.type === "ready") return;
+    if (ev.data.type === "mapReady") { mapDrawn = ev.data.url; return; }
     if (ev.data.type === "error") { g.__evioClientError = ev.data.message; fail(ev.data.message); return; }
     if (ev.data.type === "cardLost") { fail(CARD_LOST); return; }
     if (ev.data.type === "probe") { probeReply?.(ev.data); probeReply = null; return; }
-    if (ev.data.type === "trace") { traceReply?.(ev.data.rows); traceReply = null; return; }
+    if (ev.data.type === "trace") { traceReply?.(traceAll ? ev.data : ev.data.rows); traceReply = null; return; }
     if (ev.data.type === "crosshair") { crosshairNow = ev.data.hide ? null : ev.data; if (!menuOver) crosshairView.update(crosshairNow); return; }
     if (ev.data.type === "minimap") { minimapShown = ev.data.shown; minimapFull = ev.data.full; screenFx.setMinimap(minimapShown, minimapFull); if (gate.on) minimapHelp(minimapShown, minimapFull); return; }
     const s = renderStats, l = liveStats;
@@ -636,13 +677,16 @@ async function start() {
   // in the user's own private official rooms, where no other human plays)
   function devOnly<T>(f: () => T): T { if ((gate.network || config.player) && !config.harness) throw new Error("not in an online game"); return f(); }
   g.__evioClient = {
+    /** the browser's own frames (checks) */ raf,
+    get feedOn() { return feed.on; },
+    /** checks: map changes as official servers send them; again: joined */ pretend: () => net!.postMessage({ type: "pretend" }),
     get record() { return { ...record, build: build() }; },
     get stats() { return { evioBehind, render: renderStats, live: liveStats, takeover: takeoverStats, pageFrames, sounds: audio.stats, soundError: audio.lastError, audioState: (audio as any).ctx?.state ?? "none", howler: !!g.Howler, howl: !!g.Howl }; },
     setMode(m: Mode) { mode = m; layout(); },
     players: () => devOnly(() => new Promise((r) => { playersReply = r; net!.postMessage({ type: "players" }); })),
     camera(m: Omit<Extract<RenderIn, { type: "camera" }>, "type">) { devOnly(() => send({ type: "camera", ...m })); },
     probe: () => devOnly(() => new Promise((r) => { probeReply = r; send({ type: "probe" }); })),
-    trace: (frames: number) => devOnly(() => new Promise((r) => { traceReply = r; send({ type: "trace", frames }); })),
+    trace: (frames: number, all = false) => devOnly(() => new Promise((r) => { traceReply = r; traceAll = all; send({ type: "trace", frames }); })),
     // online only shadows (ev.io's own settings turn those off): hiding the map, effects (smoke), pickups,
     // name tags or skins' colours could show more than ev.io does
     perf(m: Omit<Extract<RenderIn, { type: "perf" }>, "type">) { if ((gate.network || config.player) && Object.keys(m).some((k) => k !== "shadows")) throw new Error("online only shadows can be set"); send({ type: "perf", ...m }); },

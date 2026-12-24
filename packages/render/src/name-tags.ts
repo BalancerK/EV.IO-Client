@@ -7,7 +7,7 @@
 // - all tags are two instanced sprites: one depth-tested (enemies), one drawn over walls.
 // Rules (who, colours, size, depth test) are in packages/world/src/name-tags.ts.
 import * as THREE from "three/webgpu";
-import { float, Fn, floor, instancedDynamicBufferAttribute, mod, texture, uv, varying, vec2, vec3, vec4 } from "three/tsl";
+import { clamp, float, Fn, floor, fwidth, max, mix, instancedDynamicBufferAttribute, mod, texture, uv, varying, vec2, vec3, vec4 } from "three/tsl";
 import { LAYER } from "./look.ts";
 
 const CELL_W = 256, CELL_H = 128, COLS = 8, ROWS = 8, CELLS = COLS * ROWS;
@@ -21,7 +21,7 @@ class TagBatch {
   private pos!: THREE.InstancedBufferAttribute;
   /** size x, size y, atlas cell */
   private size!: THREE.InstancedBufferAttribute;
-  /** health, armour, bar shown (0/1), friend (0/1) */
+  /** health, armour, bar height (0-1), friend (0/1) */
   private bar!: THREE.InstancedBufferAttribute;
   private n = 0;
   private capacity = 16;
@@ -55,26 +55,30 @@ class TagBatch {
     m.colorNode = Fn(() => {
       // canvas pixels of this cell, y down as in ev.io's canvas
       const px = uv().x.mul(CELL_W), py = float(1).sub(uv().y).mul(CELL_H);
-      const col = mod(cell, COLS), row = floor(cell.div(COLS));
+      // (rounded: interpolated over the sprite, cell 8 can come as 7.9999, another name)
+      const at = floor(cell.add(0.5)), col = mod(at, COLS), row = floor(at.div(COLS));
       const text = this.atlas.sample(vec2(col.mul(CELL_W).add(px).div(ATLAS_W), row.mul(CELL_H).add(py).div(ATLAS_H)));
-      const inBar = px.greaterThanEqual(46).and(px.lessThan(206)).and(py.greaterThanEqual(84)).and(py.lessThan(94)).and(bar.z.greaterThan(0.5));
+      // the bar's edges over one screen pixel: cut hard, they jump by whole pixels as the player moves
+      const wx = max(fwidth(px), 1e-4), wy = max(fwidth(py), 1e-4), upTo = (edge: any, v: any, w: any) => clamp(edge.sub(v).div(w).add(0.5), 0, 1);
+      const inBar = upTo(px, float(46), wx).mul(upTo(float(206), px, wx)).mul(upTo(py, float(89).sub(bar.z.mul(5)), wy)).mul(upTo(float(89).add(bar.z.mul(5)), py, wy)).mul(bar.z.greaterThan(0.01).select(1, 0));
       const team = bar.w.greaterThan(0.5).select(GREEN, RED);
       const healthEnd = float(46).add(bar.x.mul(160)), armourEnd = float(46).add(bar.y.mul(160));
-      const health = px.lessThan(healthEnd).select(team, WHITE);
-      const fill = px.lessThan(armourEnd).select(BLUE, health);
-      return inBar.select(vec4(fill, 1), text);
+      const health = mix(WHITE, team, upTo(healthEnd, px, wx));
+      const fill = mix(health, BLUE, upTo(armourEnd, px, wx).mul(bar.y.greaterThan(0).select(1, 0)));
+      const alpha = max(inBar, text.a);
+      return vec4(mix(text.rgb, fill, inBar.div(max(alpha, 1e-4))), alpha);
     })();
     return m;
   }
 
   begin() { this.n = 0; }
 
-  add(x: number, y: number, z: number, a: number, cell: number, health: number, armor: number, showBar: boolean, friend: boolean) {
+  add(x: number, y: number, z: number, a: number, cell: number, health: number, armor: number, barHeight: number, friend: boolean) {
     if (this.n === this.capacity) this.grow();
     const i = this.n++;
     this.pos.setXYZ(i, x, y, z);
     this.size.setXYZ(i, 2 * a, a, cell);
-    this.bar.setXYZW(i, health, armor, showBar ? 1 : 0, friend ? 1 : 0);
+    this.bar.setXYZW(i, health, armor, barHeight, friend ? 1 : 0);
   }
 
   end() {
@@ -126,10 +130,10 @@ export class NameTags {
   begin() { this.frame++; this.shown = 0; this.walled.begin(); this.overWalls.begin(); }
 
   /** a: ev.io's tag size (tagScale); x, y, z: the tag's centre. */
-  add(name: string, x: number, y: number, z: number, a: number, health: number, armor: number, showBar: boolean, friend: boolean, throughWalls: boolean) {
+  add(name: string, x: number, y: number, z: number, a: number, health: number, armor: number, barHeight: number, friend: boolean, throughWalls: boolean) {
     const cell = this.cellOf(name);
     if (cell < 0) return;
-    (throughWalls ? this.overWalls : this.walled).add(x, y, z, a, cell, health, armor, showBar, friend);
+    (throughWalls ? this.overWalls : this.walled).add(x, y, z, a, cell, health, armor, barHeight, friend);
     this.shown++;
   }
 

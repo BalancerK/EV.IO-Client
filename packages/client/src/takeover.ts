@@ -64,6 +64,9 @@ export interface TakeoverStats {
   diffs: string[];
   /** maps changed while we played */
   maps?: number;
+  /** the longest an input sample waited for this worker, ms, since the start */ inputLate?: number;
+  /** the last fire pulses: wall clock ms, ev.io's canPlayerFire code (0: fired) */ fires?: [number, number][];
+  /** states by their sync value: how often the server lengthened or shortened our ticks */ syncs?: Record<number, number>;
 }
 
 /** Loads the movement code from source text: three.core -> three.module -> physics_extracted. */
@@ -338,7 +341,7 @@ export class Takeover {
     const players = view.fullGameState.players ?? {};
     this.stats.joinState = localId ? players[localId]?.joinState ?? "absent" : "no id";
     if (!this.active) return;
-    this.latestSync = sync;
+    this.latestSync = sync; { const n = (this.stats.syncs ??= {}); n[sync] = (n[sync] ?? 0) + 1; }
     if (!this.predictor && this.queue.length > 2) this.queue.shift(); // the next map is loading
     this.queue.push({ tick: view.tick ?? 0, tickVer: view.tickVer ?? 0, sync, echo, players, damage: view.fullGameState.events?.damageEvents ?? {}, bomb: bombOf(view.fullGameState), ticksLeft: Number(view.fullGameState.ticksLeftInRound ?? 1), matchState: Number(view.fullGameState.matchState ?? 0) });
   }
@@ -371,6 +374,7 @@ export class Takeover {
     // ev.io's LocalWeaponHandler.onFrame: the pulse fires if the predicted player can
     if (this.alive && pressed.includes(18)) {
       const p = this.predictor!, code = p.canFire(!!this.mode.noShooting);
+      { const f = (this.stats.fires ??= []); f.push([wallClock(), code]); if (f.length > 160) f.shift(); }
       if (code === 0) { this.firedThisTick = true; this.stats.shots++; this.shoot(rays, bullets, numbers, hits); }
       else if (code === 2) this.sounds.push({ name: "emptyClip", volume: 0.5 });
       else if (code === 4) this.fireWait = Number(p.get("switchWeaponCountdown")) / this.ticksPerSec;

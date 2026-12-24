@@ -151,6 +151,16 @@ export class InputReader {
   }
 
   /**
+   * The mouse buttons really down (a mouse event's `buttons`): lets go of those we still hold though their release
+   * never came (a browser's mouse gestures, another window), else the weapon fires on. True when one was let go.
+   */
+  buttons(mask: number): boolean {
+    let any = false;
+    for (let b = 0; b < 5; b++) if (this.keysDown.has(-1 - b) && !(mask & [1, 4, 2, 8, 16][b])) { this.up(-1 - b); any = true; }
+    return any;
+  }
+
+  /**
    * the wheel: its action is held for the next sample only (ev.io releases -10/-11 after sampling).
    * As ev.io's wheel handler, at most one a direction every 500 ms: a mouse can send several wheel
    * events for one notch (and smooth scrolling many), each of which switched the weapon again.

@@ -67,5 +67,7 @@ export function tagScale(fov: number, distance: number): number {
 /** Height of the tag over the player's feet (ev.io: 0.62 m over the head). */
 export const tagHeight = (scale: number, playerHeight: number) => 0.62 + scale * playerHeight;
 
-/** The bar is cleared within this distance (m) of the camera. */
+/** ev.io clears the bar within this distance (m) of the camera. */
 export const BAR_MIN_DISTANCE = 3;
+/** The bar's height (0-1). ev.io's bar is on or off at 3 m, and blinks in a close fight; ours shrinks away down to 2.2 m. */
+export const barHeight = (distance: number) => Math.min(1, Math.max(0, (distance - 2.2) / (BAR_MIN_DISTANCE - 2.2)));

@@ -81,6 +81,7 @@ async function parts() {
   }
   if (part === "official") {
     // F8 comes back to the same match (looked at only: nothing is clicked after it)
+    console.log("  server's sync values:", JSON.stringify(await page.evaluate(() => (globalThis as any).__evioClient.stats.takeover?.syncs)));
     const id = await page.evaluate(() => (globalThis as any).__EVIO_HELPER_LOBBY__);
     await Promise.all([page.waitForEvent("domcontentloaded"), page.keyboard.press("F8")]);
     await page.getByText(PLAY, { exact: true }).waitFor({ timeout: 60000 }).catch(() => {});
@@ -88,6 +89,7 @@ async function parts() {
     check("F8: the same match's address, ev.io's whole client", id && page.url().includes("game=" + encodeURIComponent(id)) && await page.evaluate(() => !(globalThis as any).__evioClient), page.url().replace(/game=.*/, "game=(id)"));
     check("and ev.io finds the match", !/Error seeking/.test(await page.evaluate(() => document.body.innerText)));
   }
+  
   check("plays by itself", s?.on && s.checked > 20 && (part !== "official" || s.socket === "network"), JSON.stringify(s));
 }
 async function finish() {
