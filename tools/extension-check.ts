@@ -147,12 +147,13 @@ try {
   const s = await state();
   check("moves, drawn with WebGPU", s?.backend === "WebGPU" && s.checked > 20, JSON.stringify(s));
   check("developer calls are off", await page.evaluate(async () => { try { await (globalThis as any).__evioClient.players(); return false; } catch { return true; } }));
+  const starts = () => page.evaluate(() => (globalThis as any).__evioClient.record.takeovers as number), startsBefore = await starts();
   await page.keyboard.press("KeyM");
   await page.waitForTimeout(1200);
-  check("M: ev.io's menu", !(await state())?.on && await page.evaluate(() => document.documentElement.classList.contains("in_menu")));
+  check("M: ev.io's menu, our game goes on under it", !!(await state())?.on && await page.evaluate(() => document.documentElement.classList.contains("in_menu")));
   await snap("4-menu");
   await play();
-  check("and back in the match", await playing());
+  check("and back in the match, nothing started again", await playing() && await starts() === startsBefore, `${startsBefore} -> ${await starts()}`);
   // the way back: a refresh into ev.io's whole client, and one more F8 (a refresh too) into ours
   await Promise.all([page.waitForEvent("domcontentloaded"), page.keyboard.press("F8")]);
   await page.getByText(PLAY, { exact: true }).waitFor({ timeout: 90000 });

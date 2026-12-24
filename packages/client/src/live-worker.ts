@@ -30,7 +30,7 @@ const takeover = new Takeover(names.names);
 const decoder = new StateDecoder(schema as unknown as Schema);
 let port: MessagePort | null = null;
 let state: StateView = emptyStateView();
-let lastMatchState: unknown;
+let lastMatchState: unknown, lastJoinState: unknown;
 let packer = new SnapshotPacker();
 let mapUrl = "";
 let sinceOpen = 0;
@@ -158,7 +158,7 @@ function onTap(e: TapEvent) {
   send({ type: "tick", tick: buffer[0], buffer, sync: typeof packet[0] === "number" ? packet[0] : 0, ...(bullets.length ? { bullets } : {}), ...(numbers.length ? { numbers } : {}), ...(projectiles.length ? { projectiles } : {}), ...(packer.localHit ? { myHit: true } : {}), ...(pads.length ? { pads } : {}), ...(flags ? { flags } : {}), ...(bomb ? { bomb } : {}), ...(bombFx ? { bombFx } : {}) }, [buffer.buffer]);
   updateHud();
   // the match state when it changes (step 3.7b: the end of a match), else every 40 packets
-  const matchChanged = g.matchState !== lastMatchState; lastMatchState = g.matchState;
+  const matchChanged = g.matchState !== lastMatchState || takeover.stats.joinState !== lastJoinState; lastMatchState = g.matchState; lastJoinState = takeover.stats.joinState;
   if (matchChanged || stats.packets % 40 === 0) { post({ type: "live", ...stats, arrivalGapMax: arrival.gapMax, arrivalGaps100: arrival.gaps100, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState, matchState: g.matchState ?? 0, ticksLeft: g.ticksLeftInRound, takeoverTick: takeover.stats.localTick, takeoverSent: takeover.stats.packetsSent, takeoverActive: takeover.active, serverTick: g.tick ?? state.tick }); arrival.gapMax = 0; arrival.gaps100 = 0; }
 }
 

@@ -269,13 +269,38 @@ async function start() {
   let viewKept = false, menuClosedAt = 0;
   // (a spectator who clicks to play still spectates for a moment: ev.io must send its "play" before we take the spectating over)
   let lastMenuAt = 0;
+  let menuOver = false, crosshairNow: any = null;
+  const overMenu = (open: boolean) => {
+    if (open === menuOver) return;
+    menuOver = open;
+    document.documentElement.classList.toggle("evio-client-kept", open);
+    canvas.style.pointerEvents = open ? "none" : "auto";
+    reader.releaseAll();
+    // (the menu's own animations at full speed; ev.io's packets are held back all the same)
+    frames.asleep = !open;
+    // ev.io hides its HUD under the menu; dead, ours stays up through the respawn
+    const hud = !open || liveStats?.joinState === 4;
+    hudCanvas.style.display = hud ? "block" : "none"; sendHud({ type: "show", on: hud });
+    // (blurred as ev.io blurs its own; not dead, when the picture goes straight on)
+    canvas.style.filter = open && !hud ? "blur(3px)" : ""; crosshairView.update(open ? null : crosshairNow);
+    render.postMessage({ type: "fullMap", down: false } satisfies RenderIn);
+    if (open) { scoreboard(false); minimapHelp(false, false); showFps(false); return; }
+    // what the player changed in the menu
+    readSettings();
+    minimapHelp(minimapShown, minimapFull); showFps(viewSettings.showFPS && !viewSettings.enableCinematicMode);
+    if (document.pointerLockElement) document.exitPointerLock();
+    lockPointer();
+  };
   const watchMenu = () => {
     const menu = document.documentElement.classList.contains("in_menu");
     if (menu) lastMenuAt = performance.now();
     if (toastUntil && performance.now() > toastUntil) { toastUntil = 0; toast.style.display = "none"; }
     // F8 before the game was ready (the map or movement code loading, still in the menu): asked again until it is
     if (wantTakeover && !gate.on && !(auto && menu) && performance.now() > askedAt + (viewKept || helper() ? 200 : 1000)) askTakeover();
-    if (gate.on && menu) { giveBack("ev.io's menu", liveStats?.joinState === 4 && liveStats?.matchState === 0); resumeAfterMenu = true; }
+    // The menu over our game (helper): we play on without input, as ev.io does, so nothing starts over. Its clicks (play, respawn,
+    // spectate) reach the server in our packets. Not joined (a new map): ev.io starts its count again, so it has the game.
+    if (gate.on && helper() && (liveStats?.joinState > 0 || menuOver && !menu)) overMenu(menu);
+    else if (gate.on && menu) { giveBack("ev.io's menu", liveStats?.joinState === 4 && liveStats?.matchState === 0); resumeAfterMenu = true; }
     else if ((resumeAfterMenu || auto && !wantTakeover) && !gate.on && !menu && liveStats?.localId) askTakeover();
     if (helper() && !gate.on && !viewKept) behind(true);
     if (config.player) placeLabel();
@@ -373,6 +398,10 @@ async function start() {
     if (problem && helper()) { leave(problem); return; }
     if (problem) { if (auto) { auto = false; say("WebGPU accelerator: ev.io's own client plays (" + problem + ")", 8000); } takeoverNote = "no takeover: " + problem; wantTakeover = false; resumeAfterMenu = false; return; }
     wantTakeover = true;
+    readSettings(); watchResults(); askPhrases();
+    net!.postMessage({ type: "takeover", on: true, settings: { disableFairy: viewSettings.disableFairy, whole: helper() && performance.now() - lastMenuAt > 700 } });
+  }
+  function readSettings() {
     let stored: string | null = null;
     try { stored = localStorage.getItem("ev_settings_k"); } catch { /* storage blocked: defaults */ }
     reader.config = readInputConfig(stored);
@@ -381,8 +410,7 @@ async function start() {
     send({ type: "view", settings: viewSettings });
     reader.oneClickTP = viewSettings.oneClickTP;
     sendHud({ type: "cinematic", on: viewSettings.enableCinematicMode });
-    crosshairView.copyFromPage(); watchResults(); askPhrases();
-    net!.postMessage({ type: "takeover", on: true, settings: { disableFairy: viewSettings.disableFairy, whole: helper() && performance.now() - lastMenuAt > 700 } });
+    crosshairView.copyFromPage();
   }
   function onTakeover(m: { started: boolean; stats: any }) {
     takeoverStats = m.stats;
@@ -446,7 +474,7 @@ async function start() {
     } else
     // an error: ev.io's client for the rest of this visit, rather than failing again and again
     if (auto && !keepView && !/^F8$|^ev\.io's menu$|^the game socket/.test(why)) { auto = false; say("WebGPU accelerator stopped, ev.io's own client plays on: " + why + (broken ? ". Refresh the page to use it again" : ". F8 tries again"), 8000); }
-    gate.on = false; frames.asleep = false; reader.usable = null;
+    gate.on = false; menuOver = false; canvas.style.filter = ""; frames.asleep = false; reader.usable = null;
     net!.postMessage({ type: "takeover", on: false });
     reader.releaseAll();
     takeoverNote = "given back to ev.io (" + why + ")";
@@ -576,7 +604,7 @@ async function start() {
     if (ev.data.type === "cardLost") { fail(CARD_LOST); return; }
     if (ev.data.type === "probe") { probeReply?.(ev.data); probeReply = null; return; }
     if (ev.data.type === "trace") { traceReply?.(ev.data.rows); traceReply = null; return; }
-    if (ev.data.type === "crosshair") { crosshairView.update(ev.data.hide ? null : ev.data); return; }
+    if (ev.data.type === "crosshair") { crosshairNow = ev.data.hide ? null : ev.data; if (!menuOver) crosshairView.update(crosshairNow); return; }
     if (ev.data.type === "minimap") { minimapShown = ev.data.shown; minimapFull = ev.data.full; screenFx.setMinimap(minimapShown, minimapFull); if (gate.on) minimapHelp(minimapShown, minimapFull); return; }
     const s = renderStats, l = liveStats;
     if (config.player) placeLabel();

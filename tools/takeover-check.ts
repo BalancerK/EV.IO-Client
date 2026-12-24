@@ -1062,6 +1062,43 @@ try {
         await page.waitForTimeout(700); await now(how + ": closed");
       }
     }],
+    // in the menu: a setting changed; spectate and play again; the match ends and the next one starts under it (EVIO_ROUND_TICKS)
+    ["menuedge", async () => {
+      await running();
+      const at = async (what: string) => console.log(`menuedge ${what}:`, JSON.stringify(await page.evaluate(async () => { const c = (globalThis as any).__evioClient, p = await c.probe(); return { on: c.takeoverState.on, menu: document.documentElement.classList.contains("in_menu"), join: c.stats.live?.joinState, match: c.stats.live?.matchState, fov: +p.fov.toFixed(1), cam: p.camBranch, gun: p.gunShown, takeovers: c.record.takeovers, lock: document.pointerLockElement?.id ?? null, hud: document.getElementById("evio-client-hud")!.style.display, blur: document.getElementById("evio-client-canvas")!.style.filter }; })));
+      const click = async (sel: string) => { await page.evaluate((q) => { const e = document.querySelector(q) as HTMLElement; e?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); e?.click(); }, sel); };
+      if (!process.env.EVIO_ROUND_TICKS) {
+        await at("start"); await page.keyboard.press("KeyM"); await page.waitForTimeout(500);
+        console.log("menuedge setting:", await page.evaluate(() => { const k = "ev_settings_k", s = JSON.parse(localStorage.getItem(k) ?? "{}"); s.fov = 70; localStorage.setItem(k, JSON.stringify(s)); return Object.keys(s).filter((x) => /fov/i.test(x)).join(); }));
+        await page.mouse.click(640, 360); await page.waitForTimeout(700); await at("setting changed");
+        await page.keyboard.press("KeyM"); await page.waitForTimeout(500); await click("#spectate_div"); await page.waitForTimeout(2500); await at("spectating"); await shot("menuedge-spectate");
+        await page.keyboard.press("KeyM"); await page.waitForTimeout(700); await at("menu while spectating"); await shot("menuedge-spectate-menu"); await page.mouse.click(640, 360); await page.waitForTimeout(1500); await at("clicked (ev.io: still spectating)");
+        await page.keyboard.press("KeyM"); await page.waitForTimeout(700); console.log("menuedge button:", await page.evaluate(() => document.getElementById("join_div")?.textContent ?? null)); await click("#join_div"); await page.waitForTimeout(3000); await at("playing again"); await shot("menuedge-again");
+        return;
+      }
+      await page.keyboard.press("KeyM"); let was = "";
+      for (const t0 = Date.now(); Date.now() - t0 < 32000;) { const s = await page.evaluate(() => { const c = (globalThis as any).__evioClient, l = c.stats.live; return `${l?.matchState}/${l?.joinState} ${c.takeoverState.on} ${document.documentElement.classList.contains("in_menu")}`; }); if (s !== was) { was = s; await at("under the menu"); } await page.waitForTimeout(200); }
+      if (await page.evaluate(() => document.documentElement.classList.contains("in_menu"))) await page.mouse.click(640, 360);
+      await page.waitForTimeout(2500); await at("after the match, clicked"); await shot("menuedge-next");
+    }],
+    // running, then the menu opened and closed: does the picture jump back, is the gun there, did the takeover start again?
+    ["menurun", async () => {
+      await running();
+      for (const how of ["M", "click"]) {
+        await page.evaluate(() => { const w = globalThis as any, c = w.__evioClient, out: any[] = w.__run = []; let on = true; w.__runStop = () => { on = false; };
+          (async () => { while (on) { const p = await c.probe(); out.push([Math.round(performance.now()), ...p.camera.position, p.gunShown ? 1 : 0, c.takeoverState.on ? 1 : 0, document.documentElement.classList.contains("in_menu") ? 1 : 0]); await new Promise((r) => setTimeout(r, 15)); } })(); });
+        const packets = () => page.evaluate(() => (globalThis as any).__evioClient.record.takeovers);
+        const before = await packets();
+        const key = how === "M" ? "KeyD" : "KeyA";
+        await page.keyboard.down(key); await page.waitForTimeout(700); await page.keyboard.press("KeyM"); await page.waitForTimeout(900); await shot("menurun-" + how); await page.keyboard.up(key);
+        if (how === "M") await page.keyboard.press("KeyM"); else await page.mouse.click(640, 360);
+        await page.waitForTimeout(250); await page.keyboard.down(key); await page.waitForTimeout(700); await page.keyboard.up(key); await page.waitForTimeout(300); await shot("menurun-" + how + "-after");
+        const r = await page.evaluate(() => { const w = globalThis as any; w.__runStop(); return w.__run as number[][]; });
+        // a step back: against the way of the last 100 ms
+        let back = 0, jump = 0; for (let i = 1; i < r.length; i++) { const d = [1, 2, 3].map((k) => r[i][k] - r[i - 1][k]), m = Math.hypot(...d); jump = Math.max(jump, m); const j = Math.max(0, i - 6), v = [1, 2, 3].map((k) => r[i - 1][k] - r[j][k]); if (d[0] * v[0] + d[2] * v[2] < 0) back = Math.max(back, m); }
+        console.log(`menurun ${how}: ${r.length} samples, moved ${Math.hypot(r.at(-1)![1] - r[0][1], r.at(-1)![3] - r[0][3]).toFixed(1)} m, largest step ${jump.toFixed(3)} m, largest step back ${back.toFixed(3)} m, without gun ${r.filter((x) => !x[4]).length}, not ours ${r.filter((x) => !x[5]).length}, in the menu ${r.filter((x) => x[6]).length}, takeovers ${before} -> ${await packets()}, lock ${await page.evaluate(() => document.pointerLockElement?.id ?? null)}`);
+      }
+    }],
     // F8 off, on and off again, each with ev.io's page as the player sees it (pictures and its HUD's elements)
     ["toggle", async () => {
       // EVIO_LATER=1: battle royale's 40 s countdown cut short (its timer counts down from 999999: never near 0, that reads as the round over)
