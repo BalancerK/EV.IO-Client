@@ -21,6 +21,8 @@
 //   failed:       told why the client could not start }
 import { InputFeed } from "../../packages/client/src/input-feed.ts";
 import { installSocketTap, type TapEvent } from "../../packages/client/src/socket-tap.ts";
+import { pageSockets } from "../../packages/client/src/page-socket.ts";
+import type { SocketAsk } from "../../packages/client/src/worker-socket.ts";
 import { InputReader, readInputConfig, readViewSettings } from "../../packages/client/src/input.ts";
 import { CrosshairView } from "../../packages/client/src/crosshair.ts";
 import { installFrameThrottle } from "../../packages/client/src/frame-throttle.ts";
@@ -44,7 +46,13 @@ const rawCacheOn = () => { try { return localStorage.getItem("evioAssetCache") !
 const early: TapEvent[] = [];
 const forward = (e: TapEvent) => net!.postMessage({ type: "tap", event: e }, e.kind === "binary" || e.kind === "sent" ? [e.data] : []);
 let dead = false; // could not start: nothing is kept for workers that will never come
-const gate = installSocketTap((e) => { if (dead) return; if (e.kind === "open" || e.kind === "close") queueMicrotask(() => onSocket()); return net ? forward(e) : early.push(e); });
+const gate = installSocketTap((e) => { if (dead) return; if (e.kind === "open" || e.kind === "close") queueMicrotask(() => onSocket()); return net ? forward(e) : early.push(e); },
+  // a network server's connection runs in our game worker, where a busy page does not delay it (only beside the
+  // helper: ev.io's whole client may get the game back, and needs its own)
+  () => helper() && !dead && config.workerSocket !== false ? remote : null, () => queueMicrotask(() => onSocket()));
+const askSocket = (m: SocketAsk) => net!.postMessage({ type: "socket", ask: m }, m.op === "send" && typeof m.data !== "string" ? [m.data] : []);
+const earlySockets: SocketAsk[] = [];
+const remote = pageSockets((m) => { if (net) askSocket(m); else earlySockets.push(m); }, WebSocket);
 let onSocket = () => {};
 const frames = installFrameThrottle();
 /**
@@ -101,6 +109,7 @@ async function start() {
   net.postMessage({ type: "start", port: channel.port2 }, [channel.port2]);
   if (config.debugBodies) net.postMessage({ type: "debug", bodies: true });
   for (const e of early.splice(0)) forward(e);
+  for (const m of earlySockets.splice(0)) askSocket(m);
   let playersReply: ((list: unknown[]) => void) | null = null;
   // ev.io's speed lines (its page's #speedLinesDiv: a 4-wide sheet of 22 frames) while we play: shown when
   // our predicted player is faster than its sprint speed (a slide) or glides, as ev.io's
@@ -135,7 +144,8 @@ async function start() {
   let probeReply: ((v: unknown) => void) | null = null, traceReply: ((v: unknown) => void) | null = null;
   net.onmessage = (ev) => {
     heard.add("game");
-    if (ev.data.type === "body") bodies.push(ev.data.body);
+    if (ev.data.type === "socket") remote.hear(ev.data.tell);
+    else if (ev.data.type === "body") bodies.push(ev.data.body);
     else if (ev.data.type === "players") { playersReply?.(ev.data.list); playersReply = null; }
       else if (ev.data.type === "live") liveStats = ev.data;
     // a shot's ray: only a custom lobby's server reads it: sent only on the in-page sim's socket, never to a network server (M4 4.3)
@@ -458,7 +468,8 @@ async function start() {
       if (document.pointerLockElement) document.exitPointerLock();
       lockPointer();
       raf(sample);
-    } else if (!m.started && gate.on) giveBack("the game socket closed");
+    } else if (m.started && !gate.on) net!.postMessage({ type: "takeover", on: false }); // called off meanwhile: ev.io's packets are not held for nobody
+    else if (!m.started && gate.on) giveBack("the game socket closed");
     else if (!m.started && wantTakeover && m.stats?.ready !== "ready") { takeoverNote = "takeover waits: " + m.stats?.ready; if (!viewKept && !config.player) say(`EV.IO Client: waiting (${m.stats?.ready}); F8 cancels`); }
   }
   /** ev.io's drawing and HUD again, ours as before the takeover. */
@@ -605,7 +616,7 @@ async function start() {
   addEventListener("mousemove", (e) => look(e, false), true);
   addEventListener("pointerrawupdate" as "mousemove", (e) => look(e, true), true);
   addEventListener("wheel", (e) => { if (own(e)) reader.wheel(e.deltaY); }, { capture: true, passive: true });
-  addEventListener("blur", () => { reader.releaseAll(); render.postMessage({ type: "fullMap", down: false } satisfies RenderIn); });
+  addEventListener("blur", () => { reader.releaseAll(); now(); render.postMessage({ type: "fullMap", down: false } satisfies RenderIn); });
   if (config.takeover) {
     const auto = setInterval(() => { if (gate.on) clearInterval(auto); else if (liveStats?.localId) askTakeover(); }, 1000);
   }
@@ -715,4 +726,4 @@ async function hudImages(): Promise<Extract<HudIn, { type: "images" }>> {
   return { type: "images", abilities, bullets };
 }
 
-start().catch((e) => { dead = true; early.length = 0; config.failed?.(String(e?.message ?? e)); g.__evioClientError = String(e?.stack ?? e); console.error("[evio-client]", e); });
+start().catch((e) => { dead = true; early.length = earlySockets.length = 0; remote.lost(); config.failed?.(String(e?.message ?? e)); g.__evioClientError = String(e?.stack ?? e); console.error("[evio-client]", e); });

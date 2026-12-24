@@ -2,14 +2,19 @@
 // page) with our own msgpack decoding and state decoder, and sends snapshots to the render worker.
 // During a takeover (M3) it also plays: see takeover.ts.
 //
-// Messages in:  { type: "start", port }            port to the render worker
+// A network server's connection runs in this worker itself (worker-socket.ts), so the page being busy delays
+// neither its packets nor ours; custom lobbies in the browser come through the page ("tap", "out").
+//
+// Messages in:  { type: "socket", ask }              ev.io's helper wants its socket opened, closed, or something sent
+//               { type: "start", port }            port to the render worker
 //               { type: "tap", event }              a TapEvent (binary data transferred)
 //               { type: "debug", bodies: boolean }  also post every decoded body to the page
 //               { type: "physics", sources }        the movement code's source files (takeover)
 //               { type: "takeover", on }            start / stop playing instead of ev.io
 //               { type: "input", sample }           one drawn frame's input (InputSample)
 //               { type: "hud", port }               port to the HUD worker (HudPortIn)
-// Messages out: { type: "out", packet }            an input packet to send on the game socket
+// Messages out: { type: "socket", tell }           what its socket heard
+//               { type: "out", packet }            an input packet to send on the page's game socket
 //               { type: "takeover", started, stats }
 //               { type: "sounds", list }            sounds to play now (SoundPlay[], step 3.6)
 import { readStatePacket } from "./guards.ts";
@@ -22,6 +27,8 @@ import { hudState } from "../../hud/src/state.ts";
 import { setPhrases } from "../../hud/src/texts.ts";
 import type { HudPortIn } from "../../hud/src/worker.ts";
 import type { TapEvent } from "./socket-tap.ts";
+import { WorkerSockets, type SocketAsk } from "./worker-socket.ts";
+import type { InputSample } from "./input.ts";
 import names from "../../physics/names/1-7-1.json" with { type: "json" };
 import { Takeover } from "./takeover.ts";
 
@@ -161,7 +168,49 @@ function onTap(e: TapEvent) {
   updateHud();
   // the match state when it changes (step 3.7b: the end of a match), else every 40 packets
   const matchChanged = g.matchState !== lastMatchState || takeover.stats.joinState !== lastJoinState; lastMatchState = g.matchState; lastJoinState = takeover.stats.joinState;
-  if (matchChanged || stats.packets % 40 === 0) { post({ type: "live", ...stats, arrivalGapMax: arrival.gapMax, arrivalGaps100: arrival.gaps100, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState, matchState: g.matchState ?? 0, ticksLeft: g.ticksLeftInRound, takeoverTick: takeover.stats.localTick, takeoverSent: takeover.stats.packetsSent, takeoverActive: takeover.active, serverTick: g.tick ?? state.tick }); arrival.gapMax = 0; arrival.gaps100 = 0; }
+  if (matchChanged || stats.packets % 40 === 0) { post({ type: "live", ...stats, socket: sockets.here ? "worker" : "page", ...sending, arrivalGapMax: arrival.gapMax, arrivalGaps100: arrival.gaps100, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState, matchState: g.matchState ?? 0, ticksLeft: g.ticksLeftInRound, takeoverTick: takeover.stats.localTick, takeoverSent: takeover.stats.packetsSent, takeoverActive: takeover.active, serverTick: g.tick ?? state.tick }); arrival.gapMax = 0; arrival.gaps100 = 0; }
+}
+
+const sockets = new WorkerSockets((e) => { onTap(e); sockets.setPlaying(takeover.active); }, (tell) => post({ type: "socket", tell }));
+
+// While the page is busy (its longest work takes over 100 ms) no input comes from it. The ticks went on only with
+// the next sample: the server heard nothing meanwhile, then several ticks at once, and the player stood still. After
+// 60 ms without one the last is taken to hold on, for a second at most (a page that sleeps, a hidden tab, stops).
+const FILL_AFTER = 60, FILL_FOR = 1000;
+let lastInput: { sample: InputSample; armed: number[]; at: number } | null = null;
+let packetAt = 0;
+const sending = { fillers: 0, packetGapMax: 0 };
+setInterval(() => {
+  if (!takeover.active || !lastInput) { lastInput = null; packetAt = 0; return; }
+  const idle = performance.now() - lastInput.at;
+  if (idle < FILL_AFTER || idle > FILL_FOR) return;
+  sending.fillers++;
+  play({ ...lastInput.sample, look: [0, 0] }, lastInput.armed, true);
+}, 20);
+
+function play(sample: InputSample, armed: number[] | undefined, filler: boolean) {
+  const r = takeover.frame(sample, armed, filler);
+  if (!r) return;
+  // a shot's rays go first (ev.io's patched client sends them as it fires); the overlay sends
+  // them only in custom lobbies (official servers do not read them)
+  for (const ray of r.rays) post({ type: "ray", ray });
+  if (r.bullets.length || r.numbers.length) send({ type: "shots", rays: r.bullets, ...(r.numbers.length ? { numbers: r.numbers } : {}), ...(r.hits.length ? { hits: r.hits } : {}) });
+  for (const packet of r.packets) { if (sockets.here) sockets.sendOwn(packet); else post({ type: "out", packet }); }
+  if (r.packets.length) {
+    const at = performance.now();
+    if (packetAt) sending.packetGapMax = Math.max(sending.packetGapMax, Math.round(at - packetAt));
+    packetAt = at;
+  }
+  if (r.sounds.length) post({ type: "sounds", list: r.sounds });
+  if (r.usable) post({ type: "usable", list: r.usable });
+  if (r.screen) post({ type: "screen", ...r.screen });
+  const lines = Math.round(r.speedLines * 100) / 100;
+  if (lines !== speedLinesSent) { speedLinesSent = lines; post({ type: "speedLines", t: lines }); }
+  // (ev.io's own sensitivity per weapon follows the weapon in hand)
+  if (r.pose?.type === "pose" && r.pose.cur.equippedWeaponId !== weaponSent) post({ type: "weapon", id: (weaponSent = r.pose.cur.equippedWeaponId) });
+  if (r.pose) send(r.pose);
+  if (r.packets.length) updateHud(); // a new predicted tick
+  if (r.packets.length && takeover.stats.packetsSent % 10 === 0) post({ type: "takeover", started: true, stats: takeover.stats });
 }
 
 /** The map's collision world; a failed download is tried again (without it there is no takeover, or no movement in it). */
@@ -189,6 +238,7 @@ let speedLinesSent = 0, weaponSent = -1;
 self.onmessage = (ev: MessageEvent) => {
   const m = ev.data;
   if (m.type === "start") { port = m.port; for (const p of pending.splice(0)) port!.postMessage(p); }
+  else if (m.type === "socket") sockets.ask(m.ask as SocketAsk);
   else if (m.type === "tap") onTap(m.event as TapEvent);
   else if (m.type === "beat") {
     // ev.io's slow frame is over: only its last tick counts (a frame's first ticks are behind by the ones to come)
@@ -202,27 +252,12 @@ self.onmessage = (ev: MessageEvent) => {
   else if (m.type === "takeover") {
     if (m.settings) takeover.settings = { ...takeover.settings, ...m.settings };
     if (m.on) { takeover.start(state, localId); speedLinesSent = 0; weaponSent = -1; loadSkinSounds(); } else takeover.stop();
+    lastInput = null; sockets.setPlaying(takeover.active);
     post({ type: "takeover", started: takeover.active, stats: takeover.stats });
   } else if (m.type === "input") {
     if (m.at) { const late = performance.timeOrigin + performance.now() - m.at; if (late > (takeover.stats.inputLate ?? 0)) takeover.stats.inputLate = Math.round(late); }
-    const r = takeover.frame(m.sample, m.armed);
-    if (r) {
-      // a shot's rays go first (ev.io's patched client sends them as it fires); the overlay sends
-      // them only in custom lobbies (official servers do not read them)
-      for (const ray of r.rays) post({ type: "ray", ray });
-      if (r.bullets.length || r.numbers.length) send({ type: "shots", rays: r.bullets, ...(r.numbers.length ? { numbers: r.numbers } : {}), ...(r.hits.length ? { hits: r.hits } : {}) });
-      for (const packet of r.packets) post({ type: "out", packet });
-      if (r.sounds.length) post({ type: "sounds", list: r.sounds });
-      if (r.usable) post({ type: "usable", list: r.usable });
-      if (r.screen) post({ type: "screen", ...r.screen });
-      const lines = Math.round(r.speedLines * 100) / 100;
-      if (lines !== speedLinesSent) { speedLinesSent = lines; post({ type: "speedLines", t: lines }); }
-      // (ev.io's own sensitivity per weapon follows the weapon in hand)
-      if (r.pose?.type === "pose" && r.pose.cur.equippedWeaponId !== weaponSent) post({ type: "weapon", id: (weaponSent = r.pose.cur.equippedWeaponId) });
-      if (r.pose) send(r.pose);
-      if (r.packets.length) updateHud(); // a new predicted tick
-      if (r.packets.length && takeover.stats.packetsSent % 10 === 0) post({ type: "takeover", started: true, stats: takeover.stats });
-    }
+    lastInput = { sample: m.sample, armed: m.armed, at: performance.now() };
+    play(m.sample, m.armed, false);
   }
   else if (m.type === "tally") post({ type: "tally", tally: { ...takeover.tally } });
   else if (m.type === "phrases") { setPhrases(m.phrases); hudKey = ""; updateHud(); }

@@ -5,7 +5,8 @@
 //   EVIO_PART=nogpu     a browser without WebGPU: ev.io's own client plays, and the page says why
 //   EVIO_PART=spectate  [ SPECTATE ] in the menu, without having played
 //   EVIO_PART=cardlost  the graphics card reset in play: the page again, with ev.io's whole client
-//   EVIO_PART=official  a private room of our own on ev.io's official servers, alone in it
+//   EVIO_PART=official  a private room of our own on ev.io's official servers, alone in it (EVIO_PAGE_SOCKET=1: its
+//                       connection on the page, as before the game worker had it)
 import fs from "node:fs";
 import path from "node:path";
 import { root, makeHarnessExtension, launchWithExtension, openCustomLobby, openOfficialPrivate, PLAY } from "./harness.ts";
@@ -23,7 +24,8 @@ if (part) {
 async function parts() {
   const preset = `if (location.hostname === "ev.io") { try {
     localStorage.setItem("evioWebGPU", "1");
-  } catch {} }` + (part === "nogpu" ? `Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });` : "");
+  } catch {} }` + (part === "nogpu" ? `Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });` : "")
+    + (process.env.EVIO_PAGE_SOCKET === "1" ? `Object.defineProperty(window, "__EVIO_CLIENT__", { configurable: true, get: () => undefined, set(v) { v.workerSocket = false; Object.defineProperty(window, "__EVIO_CLIENT__", { value: v, writable: true, configurable: true }); } });` : "");
   // (the setting has to be there before the extension's own scripts: a first visit writes it)
   const first = await ctx.newPage();
   await first.addInitScript({ content: preset });
@@ -80,6 +82,15 @@ async function parts() {
     check("a reset card: ev.io's whole client, and why", /graphics card was reset/.test(text), text); await snap("2-after"); return;
   }
   if (part === "official") {
+    // the page busy for 400 ms, three times, walking: how long the server's packets and ours were held up
+    const live = () => page.evaluate(() => { const k = (globalThis as any).__evioClient, l = k.stats.live, t = k.stats.takeover; return { socket: l.socket, arrivalGapMax: l.arrivalGapMax, packetGapMax: l.packetGapMax, fillers: l.fillers, checked: t.checked, corrections: t.corrections, maxError: t.maxError, starved: t.starved }; });
+    const before = await live();
+    await page.keyboard.down("KeyW");
+    await page.evaluate(async () => { for (let i = 0; i < 3; i++) { const end = performance.now() + 400; while (performance.now() < end); await new Promise((r) => setTimeout(r, 700)); } });
+    await page.keyboard.up("KeyW"); await page.waitForTimeout(2200);
+    const after = await live();
+    console.log("  page busy 3 x 400 ms:", JSON.stringify(before), "->", JSON.stringify(after));
+    if (process.env.EVIO_PAGE_SOCKET !== "1") check("the connection is the game worker's, and a busy page holds nothing up", after.socket === "worker" && after.packetGapMax < 250 && after.arrivalGapMax < 300, "");
     // F8 comes back to the same match (looked at only: nothing is clicked after it)
     console.log("  server's sync values:", JSON.stringify(await page.evaluate(() => (globalThis as any).__evioClient.stats.takeover?.syncs)));
     const id = await page.evaluate(() => (globalThis as any).__EVIO_HELPER_LOBBY__);

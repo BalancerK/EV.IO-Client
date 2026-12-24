@@ -348,7 +348,8 @@ export class Takeover {
 
   /** One drawn frame's input: the packets to send (one per tick that ended), and the camera pose. */
   /** armed: ev.io's lookingTo from the page (the teleport 0, a held throwable's ability id) */
-  frame(sample: InputSample, armed: number[] = []): TakeoverFrame | null {
+  /** filler: made up while the page is busy (live-worker): what was held still is, but nothing new is fired blindly */
+  frame(sample: InputSample, armed: number[] = [], filler = false): TakeoverFrame | null {
     this.armed = armed;
     if (!this.active || !this.predictor) return null;
     const t = this.now();
@@ -367,7 +368,7 @@ export class Takeover {
     // actions against the previous frame's
     if (this.fireWait > 0 && (this.fireWait -= dt / 1000) <= 0) this.fireWait = 0;
     const held = sample.held.slice();
-    if ((held.includes(5) || this.forceFire) && this.fireWait === 0) { this.fireWait = this.autoFire; held.push(18); }
+    if ((held.includes(5) || this.forceFire) && this.fireWait === 0 && !filler) { this.fireWait = this.autoFire; held.push(18); }
     const pressed = held.filter((a) => !this.lastHeld.has(a)), released = [...this.lastHeld].filter((a) => !held.includes(a));
     this.lastHeld = new Set(held);
     this.frames.push({ subtick: this.acc / this.tickMs, held, pressed, released, look: sample.look });

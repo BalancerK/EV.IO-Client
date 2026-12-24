@@ -45,6 +45,11 @@ function withNumber(d: ArrayBuffer, spot: { at: number; size: number }, value: n
   return out.buffer;
 }
 
+/** The tick of an input packet; null: not one. */
+export function inputTick(d: Uint8Array): number | null {
+  return numberAt((d.byteOffset === 0 && d.byteLength === d.buffer.byteLength ? d.buffer : d.slice().buffer) as ArrayBuffer, 6, 4)?.value ?? null;
+}
+
 export class TickShift {
   /** added to ev.io's ticks on their way out, taken off the echoes on their way in */
   offset = 0;
@@ -56,6 +61,8 @@ export class TickShift {
 
   /** our packet, sent while we play */
   sentOurs(d: ArrayBuffer): void { const n = numberAt(d, 6, 4); if (n) this.ours = n.value; }
+  /** the same, when our packets left somewhere else (the worker's own socket) */
+  ourLast(tick: number): void { if (tick >= 0) this.ours = tick; }
   /** the game goes back to ev.io: its next packet goes on from our last tick */
   giveBack(): void { this.rejoin = this.ours >= 0; }
   /** a new connection */

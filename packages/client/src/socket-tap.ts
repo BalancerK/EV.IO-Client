@@ -13,7 +13,9 @@
 // game could not be given back. Text messages ev.io sends (events, chat) still go out, except the
 // shot rays the UI Enhancer's patched client sends to custom lobbies ("#SHOT#"): ours replace them.
 
+import type { PageSockets } from "./page-socket.ts";
 import { TickShift } from "./tick-shift.ts";
+import { isPrivateHost } from "./worker-socket.ts";
 
 export type TapEvent =
   | { kind: "open"; url: string; /** a real connection to another machine: ev.io's own server, not the UI Enhancer's */ official: boolean }
@@ -40,20 +42,26 @@ export interface SocketGate {
   readonly network: boolean;
 }
 
-const copy = (d: unknown): ArrayBuffer | null =>
+export const copyOf = (d: unknown): ArrayBuffer | null =>
   d instanceof ArrayBuffer ? d.slice(0) : ArrayBuffer.isView(d) ? (d.buffer as ArrayBuffer).slice(d.byteOffset, d.byteOffset + d.byteLength) : null;
 
-export function installSocketTap(emit: (e: TapEvent) => void): SocketGate {
+/**
+ * remote: the connection of a network server runs in our worker instead (page-socket.ts); null: on the page. Asked for
+ * each new game socket. What passes through it is the worker's to see: only its "open" and "close" are told, to changed.
+ */
+export function installSocketTap(emit: (e: TapEvent) => void, remote: () => PageSockets | null = () => null, changed: () => void = () => {}): SocketGate {
   const w = window as any;
   const wrapped = new WeakSet<Function>();
   // A router that captured our wrapper as its "native" WebSocket calls it again inside our wrapper
   // of the router: tap each socket once.
   const tapped = new WeakSet<object>();
+  const inWorker = new WeakSet<object>();
   let current: any = null, ownSend: ((d: unknown) => void) | null = null;
   // A network socket: the browser's native WebSocket "url" getter (found up the socket's own prototype
   // chain, as wrappers may replace WebSocket.prototype) reads it. The UI Enhancer's in-page sim socket is
   // a plain object: no such getter, or it throws
   const network = (sock: object) => {
+    if (inWorker.has(sock)) return true;
     for (let o = Object.getPrototypeOf(sock); o; o = Object.getPrototypeOf(o)) {
       const get = Object.getOwnPropertyDescriptor(o, "url")?.get;
       if (!get || !/\[native code\]/.test(Function.prototype.toString.call(get))) continue;
@@ -69,7 +77,7 @@ export function installSocketTap(emit: (e: TapEvent) => void): SocketGate {
     sendOwn(data) {
       if (!current || !ownSend || current.readyState !== 1) return false;
       ownSend(data);
-      const b = typeof data === "string" ? null : copy(data);
+      const b = typeof data === "string" ? null : copyOf(data);
       if (b) shift.sentOurs(b);
       return true;
     },
@@ -79,6 +87,16 @@ export function installSocketTap(emit: (e: TapEvent) => void): SocketGate {
   const wrap = (Ctor: any): any => {
     if (typeof Ctor !== "function" || wrapped.has(Ctor)) return Ctor;
     const Tapped = function (this: unknown, url: string, protocols?: string | string[]) {
+      // (only in place of the browser's own socket: a router or a test's stand-in decides for itself)
+      const away = isGameSocketUrl(String(url)) && /\[native code\]/.test(Function.prototype.toString.call(Ctor)) ? remote() : null;
+      if (away) {
+        const sock = away.create(String(url), protocols);
+        tapped.add(sock); inWorker.add(sock);
+        current = sock; ownSend = null;
+        sock.addEventListener("open", () => { if (current === sock) changed(); });
+        sock.addEventListener("close", () => { if (current === sock) { current = null; changed(); } });
+        return sock;
+      }
       const sock = protocols !== undefined ? new Ctor(url, protocols) : new Ctor(url);
       if (isGameSocketUrl(String(url))) attach(sock, String(url));
       return sock;
@@ -113,20 +131,20 @@ export function installSocketTap(emit: (e: TapEvent) => void): SocketGate {
     // Only the newest game socket is passed on (M4 4.4): ev.io opens a room's socket before the last one
     // (its home page's game behind the menu) has closed, and a late packet of the old one decoded into the
     // new room's fresh state left its tick NaN for good; a late close ended a takeover
-    sock.addEventListener("open", () => { if (current === sock) emit({ kind: "open", url, official: network(sock) && !/^wss?:\/\/(localhost|127\.|\[::1\]|10\.|192\.168\.)/i.test(url) }); });
+    sock.addEventListener("open", () => { if (current === sock) emit({ kind: "open", url, official: network(sock) && !isPrivateHost(url) }); });
     sock.addEventListener("close", () => { if (current === sock) { emit({ kind: "close" }); current = null; ownSend = null; } });
     sock.addEventListener("message", (ev: { data: unknown }) => {
       if (current !== sock) return;
       const d = ev.data;
       if (typeof d === "string") emit({ kind: "text", data: d });
       else if (d instanceof Blob) d.arrayBuffer().then((b) => emit({ kind: "binary", data: b })); // ev.io sets arraybuffer; kept for safety
-      else { const b = copy(d); if (b) emit({ kind: "binary", data: b }); }
+      else { const b = copyOf(d); if (b) emit({ kind: "binary", data: b }); }
     });
     // ev.io's sends: the binary ones are its input packets
     sock.send = (d: unknown) => {
       if (current === sock && (d === "!3" || d === "!4")) shift.evioRestarted(gate.on);
       if (current === sock && d === "!3") emit({ kind: "restart" });
-      const own = typeof d === "string" ? null : copy(d), b = own && current === sock ? shift.outgoing(own, gate.on) : own;
+      const own = typeof d === "string" ? null : copyOf(d), b = own && current === sock ? shift.outgoing(own, gate.on) : own;
       if (b) emit({ kind: "sent", data: b.slice(0), held: gate.on });
       if (b && gate.on) return;
       if (gate.on && typeof d === "string" && d.startsWith("#SHOT#")) return;
@@ -134,6 +152,8 @@ export function installSocketTap(emit: (e: TapEvent) => void): SocketGate {
     };
   };
   let ctor = wrap(w.WebSocket);
+  // the UI Enhancer's router took the browser's own socket before us: it asks for this one where it means that
+  w.__EVIO_NETWORK_SOCKET__ = wrap(w.WebSocket?.prototype?.constructor);
   Object.defineProperty(w, "WebSocket", {
     configurable: true,
     get: () => ctor,

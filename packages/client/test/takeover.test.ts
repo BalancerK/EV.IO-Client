@@ -163,3 +163,14 @@ test("a laser's bullet sizzles where it meets the map, when it gets there", asyn
   assert.equal(heard[0].delayMs, 50); // 27 m at 27 m a tick
   assert.ok(heard[0].volume > 0.1 && heard[0].volume < 0.2);
 });
+
+test("while the page is busy the ticks go on with what was held, without a new fire pulse", async () => {
+  const { tk, at } = await started(), fire = { ...walk, held: [0, 5] };
+  at(0); tk.frame(walk);
+  at(70); tk.frame({ ...fire, look: [0, 0] }, [], true);
+  at(140);
+  const filled = tk.frame({ ...fire, look: [0, 0] }, [], true)!.packets.flatMap((p) => (decode(p) as any[])[5].map((f: any[]) => f[1][0]));
+  assert.ok(filled.length > 0 && filled.every((held: number[]) => held.includes(0) && !held.includes(18)));
+  at(200); tk.frame(fire); at(260); // the page is back: its fire counts
+  assert.ok(tk.frame(fire)!.packets.some((p) => (decode(p) as any[])[5].some((f: any[]) => f[1][0].includes(18) || f[1][1].includes(18))));
+});
