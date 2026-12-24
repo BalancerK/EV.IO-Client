@@ -16,6 +16,9 @@ const AA_COST = 2.2, AA_SHARE = 0.4;
  * most it may come to with anti-aliasing back (Radeon 780M, 1080p: 7 ms without; 11.8 foreseen with it, 11.1-11.9 measured) */
 const TIMER = 3, AA_ROOM = 13;
 /** seconds in a row before lowering, before raising (doubled each time a raise did not last) */
+/** and what a good second takes back from the count of slow ones: a PC that swings between 60 and 30 fps has no three slow
+ * seconds in a row, and nothing was ever lowered for it */
+const GOOD = 0.5;
 const LOWER_AFTER = 3, RAISE_AFTER = 10, RAISE_MOST = 160;
 
 export class AutoResolution {
@@ -31,8 +34,8 @@ export class AutoResolution {
   /** Once a second while drawing. gpuMs: the card's time for a frame, null if not known. True: the ratio or the anti-aliasing changed. */
   second(fps: number, gpuMs: number | null): boolean {
     this.sinceRaise++;
-    const slow = fps < LOW_FPS && (gpuMs === null || gpuMs > SLOW || this.antialias && gpuMs * fps > AA_SHARE * 1000);
-    this.slow = slow ? this.slow + 1 : 0;
+    const slow = fps < LOW_FPS && (gpuMs === null || gpuMs > SLOW || gpuMs * fps > AA_SHARE * 1000);
+    this.slow = slow ? this.slow + 1 : Math.max(0, this.slow - GOOD);
     if (this.slow >= LOWER_AFTER && this.antialias) {
       if (this.sinceRaise < 30) this.wait = Math.min(RAISE_MOST, this.wait * 2);
       this.antialias = false; this.set(this.ratio);

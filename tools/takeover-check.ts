@@ -24,6 +24,7 @@ import { readInputConfig, readViewSettings } from "../packages/client/src/input.
 import fs from "node:fs";
 import path from "node:path";
 import { pullRecorder, RECORDER_PATCH, recorderScript } from "./recorder.ts";
+import { HOOK as TRAFFIC, printTraffic } from "./gpu-hook.ts";
 import { CAMERA_PATCH, HARMLESS_BOTS, JITTER, openOfficialPrivate, type FilePatch, joinCustomLobby, launchWithExtension, makeHarnessExtension, openCustomLobby, root } from "./harness.ts";
 
 const map = process.env.EVIO_MAP || "Winter-Evasion";
@@ -81,7 +82,8 @@ await ctx.route(codeBase + "**", (route) => {
   // EVIO_LOSE="regex:n": each file whose address matches fails n times in our workers (a bad connection)
   if (process.env.EVIO_LOSE && name !== "hud-worker.js") { const [re, n] = process.env.EVIO_LOSE.split(/:(?=\d+$)/); body = `{ const f = self.fetch, left = {}; self.__lost = []; self.fetch = (u, o) => { const k = String(u?.url ?? u); if (new RegExp(${JSON.stringify(re)}).test(k) && (left[k] ??= ${Number(n)}) > 0) { left[k]--; self.__lost.push(k.split("/").pop()); return Promise.reject(new TypeError("lost by the check")); } return f.call(self, u, o); }; }\n` + body; }
   // EVIO_PATCH="from=>to": one text of the render worker replaced, to try a variant
-  if (name === "render-worker.js" && process.env.EVIO_PATCH) { const [from, to] = process.env.EVIO_PATCH.split("=>"); if (!body.includes(from)) throw new Error("EVIO_PATCH: not found: " + from); body = body.replaceAll(from, to); }
+  if (name === "render-worker.js" && process.env.EVIO_TRAFFIC === "1") body = TRAFFIC + body;
+  if (name === "render-worker.js" && process.env.EVIO_PATCH) for (const x of process.env.EVIO_PATCH.split(";;")) { const [from, to] = x.split("=>"); if (!body.includes(from)) throw new Error("EVIO_PATCH: not found: " + from); body = body.replaceAll(from, to); }
   return route.fulfill({ status: 200, contentType: "text/javascript", body });
 });
 
@@ -287,6 +289,58 @@ try {
   };
   const phases: [string, () => Promise<void>][] = [
     ["stand", () => page.waitForTimeout(2000)],
+    ["traffic", async () => {
+      // EVIO_TRAFFIC=1: passes, uploads and memory of a real match (gpu-hook.ts), standing, turning and walking
+      await page.evaluate(() => new BroadcastChannel("traffic").postMessage("start"));
+      await page.keyboard.down("KeyW"); for (let i = 0; i < 8; i++) { await turn(i % 2 ? -150 : 150); await page.waitForTimeout(600); } await page.keyboard.up("KeyW");
+      const r = await page.evaluate(() => new Promise((ok) => { new BroadcastChannel("traffic-out").onmessage = (e) => ok(e.data); new BroadcastChannel("traffic").postMessage("stop"); }));
+      printTraffic("in play " + JSON.stringify(page.viewportSize()), r);
+    }],
+    ["gpuload", async () => {
+      // the graphics card's 3D load from this browser by Windows' own count (ours, ev.io's and the browser's putting the page together), 8 readings a second apart
+      await page.waitForTimeout(Number(process.env.EVIO_SETTLE ?? 10) * 1000);
+      const pids = (await import("node:child_process")).execFileSync("powershell.exe", ["-NoProfile", "-Command", `(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${path.basename(profile)}*' -and $_.CommandLine -like '*--type=gpu-process*' }).ProcessId -join ','`], { encoding: "utf8" }).trim().split(",");
+      const run = (await import("node:child_process")).execFile;
+      const read = new Promise<string>((ok) => run("powershell.exe", ["-NoProfile", "-Command", `Get-Counter '\\GPU Engine(pid_${pids[0]}_*)\\Utilization Percentage' -SampleInterval 1 -MaxSamples 8 | ForEach-Object { ($_.CounterSamples | Where-Object { $_.InstanceName -like '*engtype_3d*' } | Measure-Object CookedValue -Sum).Sum }`], { encoding: "utf8" }, (_e, o) => ok(o)));
+      let going = true; void read.then(() => { going = false; });
+      await page.keyboard.down("KeyW"); for (let i = 0; going && i < 60; i++) { await turn(i % 2 ? -150 : 150); await page.waitForTimeout(500); } await page.keyboard.up("KeyW");
+      const v = (await read).trim().split(/\s+/).map((x) => Number(x.replace(",", "."))).filter(Number.isFinite), c = await counts();
+      console.log(`graphics load (${baseline ? "ev.io" : "ours"}): ${(v.reduce((a, b) => a + b, 0) / v.length).toFixed(1)} % (${v.map((x) => x.toFixed(0)).join(" ")}), ${JSON.stringify(c.fps)} fps`);
+    }],
+    ["threads", async () => {
+      // processor time of every thread over 5 s of walking and turning (Chrome's trace: the tasks' own thread time), and its largest tasks
+      await page.waitForTimeout(Number(process.env.EVIO_SETTLE ?? 20) * 1000); // (after the takeover: sounds decoded, files kept, code compiled)
+      const c = await ctx.newCDPSession(page), ev: any[] = [], done = new Promise<void>((ok) => { c.on("Tracing.tracingComplete", () => ok()); });
+      c.on("Tracing.dataCollected", (e: any) => { for (const x of e.value) ev.push(x); });
+      await c.send("Tracing.start", { traceConfig: { includedCategories: ["toplevel", "devtools.timeline", "v8", "gpu", "blink", "cc", "viz"], excludedCategories: ["*"] }, transferMode: "ReportEvents" } as any);
+      await page.keyboard.down("KeyW"); for (let i = 0; i < 7; i++) { await turn(i % 2 ? -150 : 150); await page.waitForTimeout(600); } await page.keyboard.up("KeyW");
+      await c.send("Tracing.end"); await done;
+      const names = new Map<string, string>(), procs = new Map<number, string>(), by = new Map<string, { ms: number; n: number; parts: Map<string, number> }>();
+      for (const e of ev) if (e.ph === "M") { if (e.name === "thread_name") names.set(e.pid + ":" + e.tid, e.args.name); if (e.name === "process_name") procs.set(e.pid, e.args.name); }
+      const xs = ev.filter((e) => e.ph === "X" && e.tdur > 0), from = xs.reduce((a, e) => Math.min(a, e.ts), Infinity), to = xs.reduce((a, e) => Math.max(a, e.ts), 0), secs = (to - from) / 1e6;
+      const threads = new Map<string, any[]>(); for (const e of xs) { const k = e.pid + ":" + e.tid; (threads.get(k) ?? threads.set(k, []).get(k)!).push(e); }
+      for (const [k, list] of threads) {
+        list.sort((a, b) => a.ts - b.ts || b.dur - a.dur); const stack: any[] = [], t = { ms: 0, n: 0, parts: new Map<string, number>() };
+        for (const e of list) { while (stack.length && stack.at(-1).ts + stack.at(-1).dur <= e.ts) stack.pop(); e.self = e.tdur; if (stack.length) stack.at(-1).self -= e.tdur; else { t.ms += e.tdur / 1000; t.n++; } stack.push(e); }
+        for (const e of list) { const d = e.args?.data, what = e.name + (d?.functionName ? ":" + d.functionName : "") + (e.args?.src_func ? ":" + e.args.src_func : ""); t.parts.set(what, (t.parts.get(what) ?? 0) + e.self / 1000); }
+        by.set(`${procs.get(Number(k.split(":")[0])) ?? "?"} / ${names.get(k) ?? k}`+ (by.has(`${procs.get(Number(k.split(":")[0])) ?? "?"} / ${names.get(k) ?? k}`) ? " #" + k : ""), t);
+      }
+      let all = 0; for (const t of by.values()) all += t.ms;
+      console.log(`threads (${baseline ? "ev.io" : "ours"}): ${(all / secs).toFixed(0)} ms of processor time a second over ${secs.toFixed(1)} s, render ${JSON.stringify((await counts()).fps)} fps`);
+      for (const [k, t] of [...by].sort((a, b) => b[1].ms - a[1].ms).slice(0, 14)) console.log(`  ${(t.ms / secs).toFixed(1).padStart(6)} ms/s  ${k} (${(t.n / secs).toFixed(0)} tasks/s): ${[...t.parts].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([n, v]) => `${n} ${(v / secs).toFixed(1)}`).join(", ")}`);
+    }],
+    ["layers", async () => {
+      // what the browser puts together each frame while we play: its layers, their size, and how often each was painted
+      const c = await ctx.newCDPSession(page); let last: any[] = [];
+      c.on("LayerTree.layerTreeDidChange", (e: any) => { if (e.layers) last = e.layers; });
+      await c.send("DOM.enable"); await c.send("LayerTree.enable"); await page.waitForTimeout(2500);
+      for (const l of last.filter((l) => l.width * l.height > 40000)) {
+        const why = await c.send("LayerTree.compositingReasons", { layerId: l.layerId } as any).catch(() => ({ compositingReasonIds: [] })) as any;
+        const n = l.backendNodeId ? (await c.send("DOM.describeNode", { backendNodeId: l.backendNodeId }).catch(() => null) as any)?.node : null;
+        console.log(`layer ${l.width}x${l.height} at ${l.offsetX},${l.offsetY} drawn ${l.drawsContent} painted ${l.paintCount} ${n ? n.nodeName + " " + JSON.stringify(n.attributes ?? []).slice(0, 140) : "?"} [${(why.compositingReasonIds ?? []).join(",")}]`);
+      }
+      console.log("canvases:", JSON.stringify(await page.evaluate(() => [...document.querySelectorAll("canvas")].map((x) => { const s = getComputedStyle(x), r = x.getBoundingClientRect(); return `${x.id || x.className} ${x.width}x${x.height} shown ${Math.round(r.width)}x${Math.round(r.height)} ${s.display} ${s.visibility} o${s.opacity} z${s.zIndex}`; }))));
+    }],
     ["fps", async () => {
       // the same walk and turns for both clients; readings once a second
       // page frames: ev.io's (its requestAnimationFrame, counted alongside; while we play it sleeps)

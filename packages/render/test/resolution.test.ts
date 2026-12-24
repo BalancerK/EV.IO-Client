@@ -65,3 +65,18 @@ test("ev.io's slider and frame cap", () => {
   assert.equal(tooSoon(6.9, 144), false); // a 144 Hz display at the default cap: every frame
   assert.equal(tooSoon(6.9, 60), true);
 });
+test("a PC that swings between 60 and 30 fps is slow too, one slow second now and then is not", () => {
+  const a = new AutoResolution();
+  for (let i = 0; i < 12; i++) a.second(i % 2 ? 38 : 58, 14);
+  assert.equal(a.antialias, false);
+  for (let i = 0; i < 12; i++) a.second(i % 2 ? 38 : 58, 12);
+  assert.ok(a.ratio < 1);
+  const b = new AutoResolution();
+  for (let i = 0; i < 300; i++) b.second(i % 5 ? 60 : 38, 14);
+  assert.deepEqual([b.antialias, b.ratio], [true, 1]);
+});
+test("processor and graphics both busy with anti-aliasing gone already: the resolution goes", () => {
+  const a = new AutoResolution(); a.wanted = a.antialias = false;
+  for (let i = 0; i < 4; i++) a.second(42, 10);
+  assert.ok(a.ratio < 1);
+});

@@ -4,12 +4,14 @@ import * as THREE from "three/webgpu";
 import { cameraProjectionMatrix, clamp, color, densityFogFactor, float, fog, max, mix, modelViewMatrix, normalize, positionLocal, positionView, shadow, uniform, vec4 } from "three/tsl";
 import type { MapFile } from "../../assets/src/evformat.ts";
 import { MaterialSet, type Shading } from "./materials.ts";
-import { buildStaticModel, type StaticModelStats } from "./static-model.ts";
+import { buildStaticModel, depthModel, PieceCuller, type StaticModelStats } from "./static-model.ts";
 import { decodeCubeTexture, decodeTextures } from "./textures.ts";
 import { GAME, LEGACY_LIGHT_SCALE, LAYER } from "./look.ts";
 
 export interface MapScene {
   model: THREE.Group;
+  /** The map depth-only, to be drawn first (static-model.ts depthModel). */
+  depth: THREE.Mesh | null;
   lights: THREE.Light[];
   fogNode: any | null;
   /** ev.io's battle royale view: its own fog density and far plane for the whole match (it never goes back: ENABLE_FOG_BR is off). */
@@ -21,6 +23,8 @@ export interface MapScene {
   stats: StaticModelStats & { textures: number; lights: number; texturesMs: number; modelMs: number };
   /** Shadow context for other models in this map (characters). */
   shading: Shading;
+  /** Before each frame: which of the map's pieces are in view (nothing in a map moves, so their places are worked out once). */
+  cull(planes: THREE.Plane[], eye: THREE.Vector3): void;
   /** After each frame: once the shadow map is drawn, frees what only drawing it needed (three images of four). */
   trimShadow(): void;
   /** Shadows switched on again: three ends a light's shadow object when they go off. */
@@ -32,7 +36,7 @@ export interface MapScene {
 /** GameConstants.PRE_GAME_BR_FAR_PLANE and PRE_GAME_BR_FOG_DENSITY */
 const BR_FAR = 3000, BR_FOG_DENSITY = 8e-4;
 
-export interface MapSceneOptions { shadows: boolean; maxShadowMapSize: number }
+export interface MapSceneOptions { shadows: boolean; /** the map drawn depth-only first (on if not given) */ depthFirst?: boolean; maxShadowMapSize: number }
 
 /** A map's images, decoded (most of a map's build time). Needs no renderer: can run while it starts. */
 export interface MapImages { textures: (THREE.Texture | null)[]; background: THREE.CubeTexture | null; ms: number }
@@ -96,7 +100,7 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions, imag
   if (main && !options.shadows) main.castShadow = false;
   const materials = new MaterialSet(map.materials, map.materialsEx, textures, shading);
   const t2 = performance.now();
-  const { object, stats } = buildStaticModel(map.rootObject, map.meshes, materials, options.shadows);
+  const { object, stats } = buildStaticModel(map.rootObject, map.meshes, materials, options.shadows, true);
   const t3 = performance.now();
   if (map.features & 2 && map.lightProbes?.length) {
     // Every probe has coefficients (1,1,1) and three sums probes, so they add up to one probe.
@@ -126,8 +130,13 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions, imag
     trimmed = true;
     shadowNode.shadowMap.dispose(); shadowNode.vsmShadowMapVertical.dispose();
   };
+  let depth: THREE.Mesh | null = null;
+  if (options.depthFirst !== false) { object.updateMatrixWorld(true); depth = depthModel(object); }
+  let culler: PieceCuller | null = null;
+  const cull = (planes: THREE.Plane[], eye: THREE.Vector3) => (culler ??= new PieceCuller(depth ? [object, depth] : [object])).frame(planes, eye, !!main?.castShadow && main.shadow.needsUpdate);
   const dispose = () => {
     const mats = new Set<THREE.Material>(materials.all);
+    if (depth) meshes.add(depth);
     for (const m of meshes) {
       for (const x of Array.isArray(m.material) ? m.material : [m.material]) mats.add(x);
       m.geometry.dispose();
@@ -156,8 +165,8 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions, imag
       fogFar.value = on ? BR_FAR : far; fogDensity.value = on ? BR_FOG_DENSITY : map.fogDensity;
       return { far: fogFar.value, near: fogFar.value / 1e4 };
     },
-    shading, dispose, trimShadow, redrawShadow() { if (main && shadowNode) newShadowNode(main); },
-    model: object, lights, fogNode, sky, background, far, near: far / 1e4,
+    shading, dispose, cull, trimShadow, redrawShadow() { if (main && shadowNode) newShadowNode(main); },
+    model: object, depth, lights, fogNode, sky, background, far, near: far / 1e4,
     stats: { ...stats, textures: textures.filter(Boolean).length, lights: lights.length, texturesMs, modelMs: Math.round(t3 - t2) },
   };
 }

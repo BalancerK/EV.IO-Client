@@ -485,10 +485,10 @@ export class ViewModel {
     c.position.copy(eye.position);
     c.quaternion.copy(eye.quaternion);
     if (c.aspect !== eye.aspect || c.far !== eye.far) { c.aspect = eye.aspect; c.far = eye.far; c.updateProjectionMatrix(); }
-    const auto = renderer.autoClear;
-    renderer.autoClear = false;
-    renderer.clearDepth();
+    // (cleared by the gun's own pass: renderer.clearDepth() is a pass of its own)
+    const auto = renderer.autoClear, color = renderer.autoClearColor;
+    renderer.autoClear = true; renderer.autoClearColor = false;
     renderer.render(this.scene, c);
-    renderer.autoClear = auto;
+    renderer.autoClear = auto; renderer.autoClearColor = color;
   }
 }

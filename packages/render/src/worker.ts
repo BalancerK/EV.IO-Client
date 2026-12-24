@@ -12,6 +12,7 @@ import { MuzzleFlashes } from "./muzzle-flash.ts";
 import { IMPULSE, Ragdoll, type RagdollImpulse } from "./ragdoll.ts";
 import { CollisionWorld, collisionTriangles } from "../../world/src/collision.ts";
 import { buildCharacterTemplate, CharacterInstance, SLIDE_SPEED_THRESHOLD, type CharacterTemplate, type PlayerFrame, updatesUnless } from "./character.ts";
+import { drawPieces } from "./static-model.ts";
 import { applyLegacyColour, GAME, LAYER, setLayer } from "./look.ts";
 import { buildMapScene, decodeMapImages, type MapImages, type MapScene } from "./map-scene.ts";
 import type { Shading } from "./materials.ts";
@@ -546,6 +547,7 @@ async function compileAhead(built: MapScene) {
   next.add(built.model, ...built.lights);
   for (const l of built.lights) { const t = (l as THREE.DirectionalLight).target; if (t) next.add(t); }
   if (built.sky) next.add(built.sky);
+  if (built.depth) next.add(built.depth);
   next.fogNode = built.fogNode; next.background = built.background;
   const ready = await Promise.all([...templates.values()].map((t) => Promise.race([t, new Promise<null>((r) => setTimeout(() => r(null), 100))])));
   for (const t of ready) if (t) { const c = new CharacterInstance(t, false); setLayer(c.object, LAYER.PLAYERS); next.add(c.object); made.push(c); }
@@ -606,6 +608,7 @@ async function loadMap(url: string, name: string) {
   built.model.traverse((o) => { if (o.name === "BIND_HexCarrier") ship = o; if (o.name.startsWith("BIND_HexCarLasers")) shipDoors.push(o); });
   scene.background = built.background;
   if (built.sky) { sky = built.sky; scene.add(sky); mapObjects.push(sky); }
+  if (built.depth) { scene.add(built.depth); mapObjects.push(built.depth); }
   camera.far = built.far; camera.near = built.near; camera.updateProjectionMatrix();
   const s = map.playerSpawns[0]?.position;
   if (s) freePos.set(-s.x, s.y + 10, s.z);
@@ -1397,6 +1400,7 @@ function render() {
   viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   viewFrustum.setFromProjectionMatrix(viewMatrix, renderer.coordinateSystem);
   for (const c of characters.values()) if (c.resting && inView(c, c.object.scale.y)) c.resting = false;
+  mapScene?.cull(viewFrustum.planes, camera.position);
   renderer.render(scene, camera);
   if (gunShown) viewModel.render(renderer, camera); else viewModel.hide();
   minimap.render(renderer, cssW, cssH);
@@ -1478,6 +1482,7 @@ async function init(m: InitMessage) {
   gpuTimer = new GpuTimer((renderer.backend as any).device);
   if (m.diagnose) stalls = new StallLog((renderer.backend as any).device);
   backend = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? "WebGPU" : "WebGL 2";
+  if (backend === "WebGPU") drawPieces(renderer.backend as never);
   shadows = m.shadows;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.VSMShadowMap;
