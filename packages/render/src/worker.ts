@@ -1460,6 +1460,9 @@ async function init(m: InitMessage) {
   autoResolution.wanted = autoResolution.antialias = m.antialias !== false;
   gpuTiming = !!m.gpuTiming;
   await renderer.init();
+  // the graphics card or its driver was reset: three draws nothing more, and the picture stays black
+  const known = renderer.onDeviceLost;
+  renderer.onDeviceLost = (info) => { known.call(renderer, info); post({ type: "cardLost" }); };
   mark("renderer");
   gpuTimer = new GpuTimer((renderer.backend as any).device);
   if (m.diagnose) stalls = new StallLog((renderer.backend as any).device);

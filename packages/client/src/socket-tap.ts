@@ -20,6 +20,8 @@ export type TapEvent =
   | { kind: "close" }
   | { kind: "text"; data: string }
   | { kind: "binary"; data: ArrayBuffer }
+  /** ev.io answered the server's "start over" (!0) with !3: both go on from the empty state */
+  | { kind: "restart" }
   /** ev.io's own outgoing input packet (a copy), sent or held back by the gate */
   | { kind: "sent"; data: ArrayBuffer; held: boolean };
 
@@ -98,7 +100,7 @@ export function installSocketTap(emit: (e: TapEvent) => void): SocketGate {
     let handler: ((ev: unknown) => void) | null = null;
     const relay = (ev: { data: unknown }) => {
       const d = ev.data;
-      const own = current === sock && shift.offset && d instanceof ArrayBuffer ? shift.incoming(d) : d;
+      const own = current === sock && shift.active && d instanceof ArrayBuffer ? shift.incoming(d) : d;
       return handler?.call(sock, own === d ? ev : new MessageEvent("message", { data: own }));
     };
     let native: ((this: unknown, h: unknown) => void) | undefined;
@@ -123,6 +125,7 @@ export function installSocketTap(emit: (e: TapEvent) => void): SocketGate {
     // ev.io's sends: the binary ones are its input packets
     sock.send = (d: unknown) => {
       if (current === sock && (d === "!3" || d === "!4")) shift.evioRestarted(gate.on);
+      if (current === sock && d === "!3") emit({ kind: "restart" });
       const own = typeof d === "string" ? null : copy(d), b = own && current === sock ? shift.outgoing(own, gate.on) : own;
       if (b) emit({ kind: "sent", data: b.slice(0), held: gate.on });
       if (b && gate.on) return;

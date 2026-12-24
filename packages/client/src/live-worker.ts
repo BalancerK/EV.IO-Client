@@ -97,8 +97,12 @@ function reset() {
 }
 
 let behind: number | null = null;
+// the server's "start over" (ev.io's SERVER_SOFT_DISCONNECT, when a client runs too slowly): ev.io drops what
+// came before its answer (!3) and decodes on from the empty state. Without this we kept the old one's values
+let startingOver = false;
 function onTap(e: TapEvent) {
-  if (e.kind === "open") { stats.connections++; reset(); takeover.official = e.official; sinceOpen = 0; openLog.length = 0; return; }
+  if (e.kind === "restart") { startingOver = false; state = emptyStateView(); sinceOpen = 0; if (takeover.active) takeover.serverRestarted(); return; }
+  if (e.kind === "open") { startingOver = false; stats.connections++; reset(); takeover.official = e.official; sinceOpen = 0; openLog.length = 0; return; }
   if (e.kind === "close") { if (takeover.active) { takeover.stop(); post({ type: "takeover", started: false, stats: takeover.stats }); } return; }
   if (e.kind === "sent") {
     // how far ev.io's game is behind the newest state at its latest tick
@@ -107,11 +111,13 @@ function onTap(e: TapEvent) {
     return;
   }
   if (e.kind === "text") {
+    if (e.data === "!0") { startingOver = true; return; }
     if (e.data.startsWith("ID")) { localId = e.data.slice(2); send({ type: "local", id: localId }); }
     else if (e.data.startsWith("~2`") || e.data.startsWith("~3`")) onUserInfo(e.data[1], e.data.slice(3));
     else if (e.data.startsWith("`")) onEventReply(e.data.slice(1));
     return;
   }
+  if (startingOver) return;
   // M4 step 4.1: anything we cannot fully read gives the game back while we play
   // arrival (M4 4.4): the longest gap between two state packets since the last report, and gaps over 100 ms
   const at = performance.now();

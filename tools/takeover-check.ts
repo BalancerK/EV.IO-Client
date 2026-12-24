@@ -93,6 +93,7 @@ try {
   // which ev.io's client does not read: it takes the mode at join)
   if (recorder) await ctx.addInitScript({ content: recorderScript(recorder === "heavy") });
   // EVIO_LANG=es-ES: the browser's language, for ev.io's and our translated texts
+  await ctx.addInitScript({ content: "{ const s = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { if (d instanceof ArrayBuffer || ArrayBuffer.isView(d)) globalThis.__gameSocket = this; if (typeof d === 'string' && d[0] === '!') (globalThis.__signals ??= []).push(d); return s.call(this, d); }; }" });
   if (process.env.EVIO_LANG) await ctx.addInitScript({ content: `Object.defineProperty(navigator, "language", { get: () => ${JSON.stringify(process.env.EVIO_LANG)} });` });
   if (jitter) await ctx.addInitScript({ content: `globalThis.__evioJitter = ${JSON.stringify(jitter)};` });
   // EVIO_SETTINGS: ev.io's stored settings (localStorage "ev_settings_k", ev.io's format) before ev.io loads
@@ -518,8 +519,23 @@ try {
       for (let i = 0; i < 10 && (await state(page)).lock !== "evio-client-canvas"; i++) { await page.mouse.click(640, 360); await page.waitForTimeout(300); }
       console.log("fault: taken over again:", (await state(page)).on);
     }],
+    ["restart", async () => {
+      // the server's "start over" (!0): it sends it to a client that stops for a while, so the page is frozen
+      // for 2 s, up to four times. ev.io answers !3. Own private rooms (EVIO_OFFICIAL=1): the sim has no !0
+      const at = () => page.evaluate(() => { const c = (globalThis as any).__evioClient, t = c.stats.takeover ?? {}, l = c.stats.live ?? {}; return { on: c.gate?.on, restarts: t.restarts, corrections: t.corrections, checked: t.checked, maxError: t.maxError, tick: t.localTick, packets: l.packets, joinState: l.joinState, fault: l.lastFault, note: c.stats.note, signals: (globalThis as any).__signals }; });
+      console.log("restart before:", JSON.stringify(await at()));
+      const before = (await at()).restarts ?? 0;
+      for (let i = 0; i < 4 && ((await at()).restarts ?? 0) === before; i++) {
+        await page.evaluate(() => { const t = performance.now(); while (performance.now() - t < 2000); });
+        await page.waitForTimeout(1200);
+        console.log(`restart, froze ${i + 1}:`, JSON.stringify(await at()));
+      }
+      await page.keyboard.down("KeyW"); await page.waitForTimeout(2500); await page.keyboard.up("KeyW");
+      console.log("restart after a walk:", JSON.stringify(await at()));
+      await shot("restart");
+    }],
     ["cardlost", async () => {
-      // the graphics process dies in play (a driver reset): does our picture come back, or the game go to ev.io?
+      // the graphics process dies in play (a driver reset): ev.io must have the game back, with the reason (run it alone: we cannot play on)
       const at = () => page.evaluate(() => { const c = (globalThis as any).__evioClient; return { on: c.gate?.on, fps: c.stats.render?.fps, note: c.stats.note, error: String((globalThis as any).__evioClientError ?? "").slice(0, 200) }; }).catch((e) => "no answer: " + String(e).slice(0, 100));
       console.log("cardlost before:", JSON.stringify(await at()), (await state(page)).on);
       const b = (await ctx.browser()?.newBrowserCDPSession()) ?? (await ctx.newCDPSession(page));
@@ -529,6 +545,8 @@ try {
         console.log(`cardlost +${ms} ms:`, JSON.stringify(await at()), "playing", (await state(page).catch(() => null))?.on);
         await page.screenshot({ path: path.join(outDir, `takeover-cardlost-${ms}.png`), timeout: 5000 }).catch((e) => console.log("no picture:", String(e).slice(0, 80)));
       }
+      const s = await state(page);
+      if (s.on || !/graphics card/.test(s.note)) throw new Error("the lost card did not give the game back: " + s.note);
     }],
     ["ship", async () => {
       // step 3.7b / M3 close-out: battle royale (EVIO_START_MODE=last_man_standing). We stay on the ship
@@ -1062,7 +1080,7 @@ try {
       const before = await counts();
       await run();
       const after = await counts();
-      if (!after.on) throw new Error("given back during play: " + after.note + (after.error ? " · " + after.error : ""));
+      if (!after.on && name !== "cardlost") throw new Error("given back during play: " + after.note + (after.error ? " · " + after.error : ""));
       report.push({ lap, phase: name, from: before.localTick, fps: after.fps, sent: after.packetsSent - before.packetsSent, starved: after.starved - before.starved, corrections: after.corrections - before.corrections, ticks: after.checked - before.checked, shots: (after.shots ?? 0) - (before.shots ?? 0),
         hits: after.hits && before.hits ? `${after.hits.confirmed - before.hits.confirmed}/${after.hits.predicted - before.hits.predicted}` + (after.hits.serverOnly - before.hits.serverOnly ? ` +${after.hits.serverOnly - before.hits.serverOnly} server` : "") + (after.hits.wrong - before.hits.wrong ? ` ${after.hits.wrong - before.hits.wrong} wrong` : "") : "" });
     }

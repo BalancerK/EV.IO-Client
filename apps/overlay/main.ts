@@ -331,7 +331,7 @@ async function start() {
   function askTakeover() {
     askedAt = performance.now();
     if (!physics) return;
-    const problem = buildProblem(build()) ?? (config.player && renderStats?.backend === "WebGL 2" ? "no WebGPU" : null);
+    const problem = buildProblem(build()) ?? (cardLost ? CARD_LOST + "; refresh the page" : null) ?? (config.player && renderStats?.backend === "WebGL 2" ? "no WebGPU" : null);
     if (problem) { if (auto) { auto = false; say("WebGPU accelerator: ev.io's own client plays (" + problem + ")", 8000); } takeoverNote = "no takeover: " + problem; wantTakeover = false; resumeAfterMenu = false; return; }
     wantTakeover = true;
     let stored: string | null = null;
@@ -373,10 +373,13 @@ async function start() {
     hudCanvas.style.display = "none"; sendHud({ type: "show", on: false });
     raise.remove(); hideEvio.remove(); passiveCamera();
   }
+  // our drawing cannot go on after a reset of the graphics card; ev.io's own client makes itself a new picture
+  const CARD_LOST = "the graphics card was reset";
+  let cardLost = false;
   function giveBack(why: string, keepView = false) {
     if (!gate.on) return;
     // an error: ev.io's client for the rest of this visit, rather than failing again and again
-    if (auto && !keepView && !/^F8$|menu|socket/.test(why)) { auto = false; say("WebGPU accelerator stopped, ev.io's own client plays on: " + why + ". F8 tries again", 8000); }
+    if (auto && !keepView && !/^F8$|menu|socket/.test(why)) { auto = false; say("WebGPU accelerator stopped, ev.io's own client plays on: " + why + (cardLost ? ". Refresh the page to use it again" : ". F8 tries again"), 8000); }
     gate.on = false; frames.asleep = false; reader.usable = null;
     net!.postMessage({ type: "takeover", on: false });
     reader.releaseAll();
@@ -502,6 +505,7 @@ async function start() {
   render.onmessage = (ev) => {
     if (ev.data.type === "stats") { renderStats = ev.data; if (fpsLine) fpsLine.textContent = `FPS: ${Math.round(ev.data.fps)}`; }
     if (ev.data.type === "error") { g.__evioClientError = ev.data.message; if (gate.on) giveBack(ev.data.message); }
+    if (ev.data.type === "cardLost") { cardLost = true; if (viewKept) dropView(); giveBack(CARD_LOST); return; }
     if (ev.data.type === "probe") { probeReply?.(ev.data); probeReply = null; return; }
     if (ev.data.type === "trace") { traceReply?.(ev.data.rows); traceReply = null; return; }
     if (ev.data.type === "crosshair") { crosshairView.update(ev.data.hide ? null : ev.data); return; }

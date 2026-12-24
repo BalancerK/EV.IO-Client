@@ -44,6 +44,7 @@ import type { NewBullet } from "../../world/src/snapshot.ts";
 import { beepsAndBlinks, newBeepMemo, projectileLook, type BeepMemo, type ProjectileLook, type ProjectileState } from "../../world/src/projectiles.ts";
 
 export interface TakeoverStats {
+  /** times the server started our connection over ("!0") while we played */ restarts?: number;
   active: boolean; ready: string; localTick: number; evioTick: number; packetsSent: number; predicted: number;
   checked: number; corrections: number; noMatch: number; maxError: number; lastDiff: string;
   resets: number; skipped: number; starved: number; held?: number; heldWhy?: string; joinState: unknown;
@@ -314,6 +315,9 @@ export class Takeover {
     this.predictor?.setRoom(room, this.mode);
     this.stats.room = { gravity: room.gravity ?? "default", timeScale: this.timeScale, dmgMultiplier: this.dmgMultiplier, tickMs: this.tickMs, mode: this.mode.name ?? String(room.gameModeId) };
   }
+
+  /** The server started our connection over (its "!0"): what it sent before is not played on. Our own ticks go on. */
+  serverRestarted() { this.queue = []; this.latestSync = 0; this.stats.restarts = (this.stats.restarts ?? 0) + 1; }
 
   /** A decoded state packet: queued, consumed one per tick. */
   onState(view: View, echo: number, sync: number, localId: string | null) {

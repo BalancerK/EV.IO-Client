@@ -51,31 +51,37 @@ export class TickShift {
   /** the last tick the server was sent by us */
   private ours = -1;
   private rejoin = false;
+  /** ev.io started over while we played: it knows none of the ticks the server echoes */
+  private fresh = false;
 
   /** our packet, sent while we play */
   sentOurs(d: ArrayBuffer): void { const n = numberAt(d, 6, 4); if (n) this.ours = n.value; }
   /** the game goes back to ev.io: its next packet goes on from our last tick */
   giveBack(): void { this.rejoin = this.ours >= 0; }
   /** a new connection */
-  reset(): void { this.offset = 0; this.ours = -1; this.rejoin = false; }
+  reset(): void { this.offset = 0; this.ours = -1; this.rejoin = this.fresh = false; }
   /**
    * ev.io's signal "!3" or "!4": it starts its count again, and the server forgets the old one. While we
-   * play our count goes on, so nothing changes until the give-back.
+   * play our count goes on, and the server echoes our ticks: ev.io, whose history is empty then, fails on
+   * the first of them, and on every tick after it. It gets "no echo" (-1) until it has the game back.
    */
-  evioRestarted(playing: boolean): void { if (!playing) this.reset(); }
+  evioRestarted(playing: boolean): void { if (playing) { this.offset = 0; this.fresh = true; } else this.reset(); }
+  /** whether state packets need a look before ev.io gets them */
+  get active(): boolean { return this.fresh || this.offset !== 0; }
 
   /** ev.io's input packet, with the server's numbering. */
   outgoing(d: ArrayBuffer, playing: boolean): ArrayBuffer {
     const n = numberAt(d, 6, 4);
     if (!n) return d;
-    if (this.rejoin && !playing) { this.rejoin = false; this.offset = this.ours + 1 - n.value; }
+    if (this.rejoin && !playing) { this.rejoin = this.fresh = false; this.offset = this.ours + 1 - n.value; }
     return this.offset ? withNumber(d, n, n.value + this.offset) : d;
   }
 
   /** A state packet for ev.io, its echoed tick in ev.io's numbering. */
   incoming(d: ArrayBuffer): ArrayBuffer {
-    if (!this.offset) return d;
+    if (!this.active) return d;
     const n = numberAt(d, 3, 1);
+    if (this.fresh) return n && n.value >= 0 ? withNumber(d, n, -1) : d;
     // below 0 the server echoes nothing; an echo from before ev.io's count began means nothing to it either
     return n && n.value >= 0 ? withNumber(d, n, Math.max(-1, n.value - this.offset)) : d;
   }

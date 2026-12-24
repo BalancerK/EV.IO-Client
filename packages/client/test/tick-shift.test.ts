@@ -30,6 +30,19 @@ test("ev.io starting its count again: while we play ours goes on; otherwise the 
   assert.equal(read(s.outgoing(buf(input(1)), false))[4], 1);
 });
 
+test("ev.io started over while we play: no echo of our ticks until it has the game back", () => {
+  const s = new TickShift(), echo = (n: number) => read(s.incoming(buf([0, n, []])))[1];
+  s.sentOurs(buf(input(900)));
+  assert.equal(echo(900), 900);
+  s.evioRestarted(true);
+  assert.equal(echo(900), -1);
+  assert.equal(echo(-1), -1);
+  s.giveBack();
+  assert.equal(echo(900), -1);
+  assert.equal(read(s.outgoing(buf(input(12)), false))[4], 901);
+  assert.equal(echo(901), 12);
+});
+
 test("the socket tap: ev.io's handler and packets around a takeover (the in-page socket's own dispatch)", () => {
   class Sock {
     readyState = 1; sent: any[] = []; onmessage: any = null; l: Record<string, any[]> = {};
