@@ -548,6 +548,20 @@ try {
         const o = document.createElement("canvas"); o.width = 320; o.height = 180; const g = o.getContext("2d")!; g.drawImage(k, 0, 0, 320, 180);
         return { ms: c.stats.live?.matchState, js: c.stats.live?.joinState, cam: p.camBranch, still: p.still, fov: p.fov, at: p.camera.position.map((v: number) => +v.toFixed(2)), me: Object.values(p.players).filter((q: any) => q.visible).length, on: !!c.takeoverState?.on, px: [...g.getImageData(0, 0, 320, 180).data] };
       });
+      // EVIO_BEST_BOT=1: a bot has the best score, so the winner camera must go to it (4 m up and to the side)
+      if (process.env.EVIO_BEST_BOT === "1") {
+        let who = "none"; for (let i = 0; i < 20 && who === "none"; i++) { who = String(await hook("({ bots }) => { const b = bots[1]; if (!b) return 'none'; b.playerState.score = 900; return b.displayName; }")); if (who === "none") await page.waitForTimeout(300); }
+        console.log("best bot:", who);
+        for (let i = 0; i < 200 && (await page.evaluate(() => (globalThis as any).__evioClient.stats.live?.matchState)) !== 1; i++) await page.waitForTimeout(100);
+        for (const ms of [500, 4500]) {
+          await page.waitForTimeout(ms);
+          console.log(`winner camera after ${ms} ms more:`, JSON.stringify(await page.evaluate(async (ours) => {
+            const c = (globalThis as any).__evioClient, at = ours ? (await c.probe()).camera.position : (globalThis as any).__evioCam.position.toArray();
+            return (await c.players()).map((p: any) => ({ who: p.local ? "us" : p.name, score: p.score, m: +Math.hypot(p.x - at[0], p.y - at[1], p.z - at[2]).toFixed(1) })).sort((a: any, b: any) => a.m - b.m).slice(0, 3);
+          }, !baseline)));
+        }
+        await shot("winner"); return;
+      }
       const seen = new Set<string>(), t0 = Date.now();
       let state = "", since = 0;
       while (Date.now() - t0 < Number(process.env.EVIO_ROUNDS_MS ?? 45000)) {
