@@ -130,3 +130,36 @@ test("hits: a shot's ray goes to the server with its id; the server's hit event 
   tk.frame({ ...fire, held: [] });
   assert.deepEqual(tk.stats.hits, { predicted: 1, confirmed: 1, serverOnly: 0, wrong: 0, otherVictim: 0 });
 });
+
+test("ev.io's signals go with our packet when it could not send them itself, once, and only then", async () => {
+  const signal = (map: Record<number, unknown>) => encode([99, 0, 100, 0, 41, [[1, [[], [], [], [0, 0], [], map]]]]).slice().buffer;
+  const { tk, at } = await started();
+  const events = (ms: number) => { at(ms); return (decode(tk.frame(walk)!.packets[0]) as any[])[5][0][1][5]; };
+  at(0); tk.frame(walk);
+  tk.onEvioSent(signal({ 1: true, 4: 77 }), false); // sent by ev.io: not again
+  assert.deepEqual(Object.keys(events(60)), ["4"]);
+  tk.onEvioSent(signal({ 2: true, 4: 77, 5: "b", 8: false, 12: 0 }), true); // held back: respawn, third person, no bots
+  const e = events(120);
+  assert.deepEqual([Object.keys(e), e[2], e[8], e[12]], [["2", "4", "8", "12"], true, false, 0]);
+  assert.notEqual(e[4], 77);
+  assert.deepEqual(Object.keys(events(180)), ["4"]);
+});
+
+test("a laser's bullet sizzles where it meets the map, when it gets there", async () => {
+  let t = 1000;
+  const tk = new Takeover(names.names, () => t);
+  await tk.usePhysics({ ...fake, raycastWorld: () => ({ x: 27, y: 0, z: 0, nx: 0, ny: 1, nz: 0 }) } as unknown as Physics);
+  tk.useWorld("map", { Qcw4fab() {} });
+  tk.setWeapons({ data: [{ type: "node--weapon", attributes: { drupal_internal__nid: 9, field_weapon_data: '{"pseudoProjectileSpeed":"27.0","dieSound":"sizzle1"}' } }] });
+  tk.onEvioSent(encode([99, 0, 100, 0, 41, []]).slice().buffer);
+  const me = { ...player(0), health: 1, equippedWeaponId: 9, weapons: {} }, other = { ...me, id: "b" };
+  assert.equal(tk.start({ tick: 100, tickVer: 0, fullGameState: { players: { a: me, b: other } } }, "a"), true);
+  tk.frame(walk);
+  const shot = (index: number) => ({ owner: "b", origin: [0, 0, 0] as [number, number, number], direction: [1, 0, 0] as [number, number, number], index });
+  tk.stateSounds({ players: { a: me, b: other }, tick: 101 }, [shot(0), shot(3)], "a");
+  t += 5;
+  const heard = tk.frame(walk)!.sounds.filter((s) => s.name === "sizzle1");
+  assert.equal(heard.length, 1);
+  assert.equal(heard[0].delayMs, 50); // 27 m at 27 m a tick
+  assert.ok(heard[0].volume > 0.1 && heard[0].volume < 0.2);
+});

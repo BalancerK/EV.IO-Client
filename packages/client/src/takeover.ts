@@ -115,9 +115,12 @@ const downedOf = (players: Record<string, any>, me: Record<string, any>) =>
 
 type View = { tick?: number; tickVer?: number; fullGameState: Record<string, any> };
 /** ticksLeft: fullGameState.ticksLeftInRound (ev.io compares nothing while it is 0 or less) */
-/** The input frame's event map slots ev.io fills itself: 0 play, 1 spectate (sim: LOBBY_EVENT_*), 8 its third-person
- *  setting (true or false: the server keeps it on the player). */
-const LOBBY_EVENTS = [0, 1, 8];
+/** The input frame's event map slots that are ours, not ev.io's to say while we play: 4 the idle keep-alive, 5 its homing
+ *  lock (from its own sleeping view; no weapon homes now). The rest are its page's signals: 0 play, 1 spectate, 2 respawn,
+ *  8 its third-person setting (true or false), 9-19 a private room's settings. */
+const OWN_EVENTS = [4, 5];
+/** ev.io's BULLET_DIE_SOUND_VOLUE; its shotgun sounds only the first pellets' */
+const BULLET_DIE_VOLUME = 0.2, BULLET_DIE_PELLETS = 2;
 /** ev.io's GameConstants: a slide is crouching at 1.1 × the move speed; gliding below -1.4, falls at most 1.6 */
 const SLIDE_SPEED_THRESHOLD = 1.1, GLIDING_THRESHOLD = 1.4, MAX_FALL_SPEED = 1.6;
 interface QueuedState { tick: number; tickVer: number; sync: number; echo: number; players: Record<string, any>; bomb: ServerContext["bomb"]; damage: Record<string, any>; ticksLeft: number; matchState: number }
@@ -212,7 +215,9 @@ export class Takeover {
     this.predictor = null;
     this.updateReady();
     if (!this.phys) return;
-    const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(res.status + " " + url);
+    const bytes = new Uint8Array(await res.arrayBuffer());
     if (url !== this.worldUrl) return;
     const file = readMapFile(bytes);
     // ev.io mirrors the map's x when it loads it (its teleporters, spawns)
@@ -227,17 +232,18 @@ export class Takeover {
 
   setWeapons(doc: unknown) { this.weapons = weaponDataById(doc); this.predictor?.setWeapons(this.weapons); this.updateReady(); }
 
-  /** ev.io's own input packet (copied by the socket tap): its tick numbers. Returns the server tick it has got to. */
-  onEvioSent(bytes: ArrayBuffer): number | null {
+  /** ev.io's own input packet (copied by the socket tap): its tick numbers. held: not sent (we play), so its signals go
+   *  with ours; sent ones are not repeated. Returns the server tick it has got to. */
+  onEvioSent(bytes: ArrayBuffer, held = false): number | null {
     let at: number | null = null;
     try {
       const p = unpack(new Uint8Array(bytes));
       if (Array.isArray(p) && typeof p[4] === "number") { this.evioTick = this.stats.evioTick = p[4]; if (typeof p[2] === "number") at = p[2]; }
       // its lobby signals (step 3.7b): an input frame's event map, slot 0 "play" (set when ev.io takes the
       // pointer lock from its menu), 1 "spectate". Its packets are held back while we play, so ours carry them.
-      if (Array.isArray(p) && Array.isArray(p[5])) for (const f of p[5]) {
+      if (held && Array.isArray(p) && Array.isArray(p[5])) for (const f of p[5]) {
         const m = Array.isArray(f) && Array.isArray(f[1]) ? f[1][5] : null;
-        if (m && typeof m === "object") for (const k of LOBBY_EVENTS) { const v = (m as Record<number, unknown>)[k]; if (v || (k === 8 && v === false)) this.lobbyEvents.set(k, v); }
+        if (m && typeof m === "object") for (const [k, v] of Object.entries(m)) if (!OWN_EVENTS.includes(Number(k)) && v !== undefined && v !== null) this.lobbyEvents.set(Number(k), v);
       }
     } catch { /* not an input packet */ }
     return at;
@@ -262,6 +268,7 @@ export class Takeover {
     if (!this.predictor) this.newPredictor();
     this.setRoom(view.fullGameState.roomParams);
     this.localTick = this.evioTick;
+    this.lobbyEvents.clear();
     this.prevTime = 0;
     this.acc = 0;
     this.steady = 0;
@@ -401,9 +408,11 @@ export class Takeover {
     const skin = this.localId ? skinSoundsFor(cur.equippedWeaponId, this.profiles[this.localId], this.skinSounds) : null;
     if (skin?.shoot) this.sounds.push({ name: skin.shoot, volume: ws.shootVolume });
     else if (ws.shoot) this.sounds.push({ name: ws.shoot + (ws.primary ? "_me" : ""), volume: ws.shootVolume });
+    let pellet = 0;
     const damage: { victim: any; damage: number; mult: number }[] = [], counts = cur.equippedWeaponId !== 7; // (7: the shotgun)
     for (const r of shotRays(weapon, this.localId, this.view1.tick, origin, yaw, pitch, cur.spread, cur.zooming)) {
       rays.push(shotMessage(r));
+      this.impactSound(weapon, r.origin, r.direction, pellet++);
       if (counts) this.tally.shots++;
       bullets.push(r.origin.x, r.origin.y, r.origin.z, r.direction.x, r.direction.y, r.direction.z);
       const hit = p.shoot(r.origin, r.direction, c, !!weapon.melee);
@@ -424,6 +433,14 @@ export class Takeover {
     const byVictim = new Map<any, { damage: number; mult: number }>();
     for (const d of damage) { const e = byVictim.get(d.victim); if (e) { e.damage += d.damage; e.mult = 1; } else byVictim.set(d.victim, { damage: d.damage, mult: damage.length > 1 ? 1 : d.mult }); }
     for (const [v, d] of byVictim) if (v.position) numbers.push(damageNumber(v.position.x, v.position.y, v.position.z, Number(v.scale) || 1, d.damage, d.mult, Number(v.armor) || 0));
+  }
+
+  /** ev.io's BulletRenderer: a bullet's dieSound (the laser rifle's sizzle) where it meets the map, once it has flown there. */
+  private impactSound(weapon: Record<string, unknown>, from: { x: number; y: number; z: number }, dir: { x: number; y: number; z: number }, pellet: number) {
+    const speed = Number(weapon.pseudoProjectileSpeed) * this.timeScale;
+    if (typeof weapon.dieSound !== "string" || !(speed > 0) || pellet > BULLET_DIE_PELLETS || !this.world) return;
+    const at = this.phys?.raycastWorld?.(this.world, from.x, from.y, from.z, dir.x, dir.y, dir.z, 200, 9);
+    if (at) this.sounds.push({ name: weapon.dieSound, volume: BULLET_DIE_VOLUME, x: at.x, y: at.y, z: at.z, delayMs: (Math.hypot(at.x - from.x, at.y - from.y, at.z - from.z) / speed) * this.tickMs });
   }
 
   /** The server's hit events by us against our predicted hits (by shot id). */
@@ -529,8 +546,10 @@ export class Takeover {
     if (!this.active || !this.alive) return;
     const players = state.players ?? {}, data = this.weapons.dataById as Record<number, Record<string, unknown>>;
     for (const b of bullets) {
-      if (b.owner === localId || b.index !== 0) continue;
+      if (b.owner === localId) continue;
       const wid = Number(players[b.owner]?.equippedWeaponId), w = data[wid], ws = w ? weaponSounds(w) : null;
+      if (w) this.impactSound(w, { x: b.origin[0], y: b.origin[1], z: b.origin[2] }, { x: b.direction[0], y: b.direction[1], z: b.direction[2] }, b.index);
+      if (b.index !== 0) continue;
       const shoot = skinSoundsFor(wid, this.profiles[b.owner], this.skinSounds)?.shoot ?? ws?.shoot;
       if (ws?.shoot && shoot) this.sounds.push({ name: shoot, volume: ws.shootVolume * THIRD_PARTY_FIRE_VOLUME, x: b.origin[0], y: b.origin[1], z: b.origin[2], falloff: 70 });
     }

@@ -78,6 +78,8 @@ await ctx.route(codeBase + "**", (route) => {
   // EVIO_DRIFT=n: our ticks start n ahead of ev.io's, as after a long game (its clock runs on its own while it sleeps)
   let body = built(name);
   if (name === "live-worker.js" && process.env.EVIO_DRIFT) { const was = body; body = body.replace(/localTick\s*=\s*this\.evioTick/, `localTick=this.evioTick+${Number(process.env.EVIO_DRIFT)}`); if (body === was) throw new Error("EVIO_DRIFT: the takeover's start was not found"); }
+  // EVIO_LOSE="regex:n": each file whose address matches fails n times in our workers (a bad connection)
+  if (process.env.EVIO_LOSE && name !== "hud-worker.js") { const [re, n] = process.env.EVIO_LOSE.split(/:(?=\d+$)/); body = `{ const f = self.fetch, left = {}; self.__lost = []; self.fetch = (u, o) => { const k = String(u?.url ?? u); if (new RegExp(${JSON.stringify(re)}).test(k) && (left[k] ??= ${Number(n)}) > 0) { left[k]--; self.__lost.push(k.split("/").pop()); return Promise.reject(new TypeError("lost by the check")); } return f.call(self, u, o); }; }\n` + body; }
   // EVIO_PATCH="from=>to": one text of the render worker replaced, to try a variant
   if (name === "render-worker.js" && process.env.EVIO_PATCH) { const [from, to] = process.env.EVIO_PATCH.split("=>"); if (!body.includes(from)) throw new Error("EVIO_PATCH: not found: " + from); body = body.replaceAll(from, to); }
   return route.fulfill({ status: 200, contentType: "text/javascript", body });
@@ -96,6 +98,7 @@ try {
   await ctx.addInitScript({ content: "{ const s = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { if (d instanceof ArrayBuffer || ArrayBuffer.isView(d)) globalThis.__gameSocket = this; if (typeof d === 'string' && d[0] === '!') (globalThis.__signals ??= []).push(d); return s.call(this, d); }; }" });
   if (process.env.EVIO_LANG) await ctx.addInitScript({ content: `Object.defineProperty(navigator, "language", { get: () => ${JSON.stringify(process.env.EVIO_LANG)} });` });
   if (jitter) await ctx.addInitScript({ content: `globalThis.__evioJitter = ${JSON.stringify(jitter)};` });
+  if (process.env.EVIO_LOSE) await ctx.addInitScript({ content: `try { localStorage.setItem("evioAssetCache", "0"); } catch {}` }); // (else the files come from the cache)
   // EVIO_SETTINGS: ev.io's stored settings (localStorage "ev_settings_k", ev.io's format) before ev.io loads
   if (process.env.EVIO_SETTINGS) await ctx.addInitScript({ content: `if (location.hostname === "ev.io" && window.top === window && !sessionStorage.getItem("evioSettingsSet")) { localStorage.setItem("ev_settings_k", ${JSON.stringify(JSON.stringify(fullSettings(JSON.parse(process.env.EVIO_SETTINGS))))}); sessionStorage.setItem("evioSettingsSet", "1"); }` });
   // EVIO_OFFICIAL=1: a private room on ev.io's official servers, made through ev.io's own menu as a guest
@@ -533,6 +536,27 @@ try {
       await page.keyboard.down("KeyW"); await page.waitForTimeout(2500); await page.keyboard.up("KeyW");
       console.log("restart after a walk:", JSON.stringify(await at()));
       await shot("restart");
+    }],
+    ["workerdies", async () => {
+      // a worker that throws: once is a lost frame and we play on; three times in a row gives the game back (run it last, once per EVIO_DIES)
+      if (!(await state(page)).on) return; // (a second lap)
+      const kind = process.env.EVIO_DIES ?? "render";
+      let w: import("playwright").Worker | null = null;
+      for (const x of page.workers()) if ((await x.evaluate(() => (self as any).name).catch(() => "")).startsWith(kind)) w = x;
+      if (!w) throw new Error("no worker " + kind);
+      const broken = () => w!.evaluate(() => { setTimeout(() => { throw new Error("made by the check"); }); });
+      await broken(); await page.waitForTimeout(1000);
+      const once = await state(page);
+      if (!once.on) throw new Error("one fault gave the game back: " + once.note);
+      await broken(); await broken(); await page.waitForTimeout(700);
+      const s = await state(page);
+      console.log("workerdies:", kind, "| after one:", once.on, once.error, "| after three:", s.on, s.note);
+      if (s.on || !/made by the check/.test(s.note)) throw new Error("a dying worker did not give the game back: " + s.note);
+    }],
+    ["lost", async () => {
+      // with EVIO_LOSE: the failed files were asked for again, and what they hold is drawn
+      for (let i = 0; i < 9; i++) { await page.waitForTimeout(2000); const r = await page.evaluate(() => { const c = (globalThis as any).__evioClient.stats; return { status: c.render?.status, gun: c.render?.gun, held: c.render?.held }; }); console.log("lost", i * 2 + 2, "s:", JSON.stringify(r)); if (i === 0 || i === 8) await shot("lost-" + i); }
+      for (const x of page.workers()) console.log("lost files:", await x.evaluate(() => [(self as any).name, JSON.stringify((self as any).__lost ?? [])]).catch(() => ""));
     }],
     ["cardlost", async () => {
       // the graphics process dies in play (a driver reset): ev.io must have the game back, with the reason (run it alone: we cannot play on)
@@ -1080,7 +1104,7 @@ try {
       const before = await counts();
       await run();
       const after = await counts();
-      if (!after.on && name !== "cardlost") throw new Error("given back during play: " + after.note + (after.error ? " · " + after.error : ""));
+      if (!after.on && name !== "cardlost" && name !== "workerdies") throw new Error("given back during play: " + after.note + (after.error ? " · " + after.error : ""));
       report.push({ lap, phase: name, from: before.localTick, fps: after.fps, sent: after.packetsSent - before.packetsSent, starved: after.starved - before.starved, corrections: after.corrections - before.corrections, ticks: after.checked - before.checked, shots: (after.shots ?? 0) - (before.shots ?? 0),
         hits: after.hits && before.hits ? `${after.hits.confirmed - before.hits.confirmed}/${after.hits.predicted - before.hits.predicted}` + (after.hits.serverOnly - before.hits.serverOnly ? ` +${after.hits.serverOnly - before.hits.serverOnly} server` : "") + (after.hits.wrong - before.hits.wrong ? ` ${after.hits.wrong - before.hits.wrong} wrong` : "") : "" });
     }

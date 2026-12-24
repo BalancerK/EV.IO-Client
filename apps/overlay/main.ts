@@ -83,7 +83,11 @@ async function workerFrom(name: string): Promise<Worker> {
 
 async function start() {
   if (config.ready) Object.assign(config, await config.ready);
-  const [netWorker, render, hud] = await Promise.all([workerFrom("live-worker.js"), workerFrom("render-worker.js"), workerFrom("hud-worker.js").catch(() => null)]); // no HUD: the client still runs
+  // a worker that throws where nothing catches it: told to workerFailed once the page side is set up
+  let workerFailed: ((name: string, message: string) => void) | null = null;
+  const failures: [string, string][] = [], heard = new Set<string>();
+  const watchWorker = (name: string) => (w: Worker) => { w.addEventListener("error", (e) => { const m = e.message || "did not start"; if (workerFailed) workerFailed(name, m); else failures.push([name, m]); }); return w; };
+  const [netWorker, render, hud] = await Promise.all([workerFrom("live-worker.js").then(watchWorker("game")), workerFrom("render-worker.js").then(watchWorker("drawing")), workerFrom("hud-worker.js").then(watchWorker("HUD")).catch(() => null)]); // no HUD: the client still runs
   net = netWorker;
   const channel = new MessageChannel();
   net.postMessage({ type: "start", port: channel.port2 }, [channel.port2]);
@@ -122,6 +126,7 @@ async function start() {
   frames.onBeat = () => net!.postMessage({ type: "beat" });
   let probeReply: ((v: unknown) => void) | null = null, traceReply: ((v: unknown) => void) | null = null;
   net.onmessage = (ev) => {
+    heard.add("game");
     if (ev.data.type === "body") bodies.push(ev.data.body);
     else if (ev.data.type === "players") { playersReply?.(ev.data.list); playersReply = null; }
       else if (ev.data.type === "live") liveStats = ev.data;
@@ -138,6 +143,7 @@ async function start() {
       if (gate.on && evioBehind > 3 && config.catchUp !== false) frames.skip((evioBehind - 2) * ev.data.tickMs);
     }
     else if (ev.data.type === "speedLines") speedLines = ev.data.t;
+    else if (ev.data.type === "weapon") reader.weaponId = ev.data.id;
     else if (ev.data.type === "usable") reader.usable = new Set(ev.data.list);
     else if (ev.data.type === "screen") {
       for (const a of ev.data.shots ?? []) screenFx.shotFrom(a);
@@ -146,7 +152,7 @@ async function start() {
     }
     else if (ev.data.type === "out") { if (gate.on && !gate.sendOwn(ev.data.packet)) giveBack("the game socket is closed"); }
     else if (ev.data.type === "takeover") onTakeover(ev.data);
-    else if (ev.data.type === "error") { g.__evioClientError = ev.data.message; if (gate.on) giveBack(ev.data.message); }
+    else if (ev.data.type === "error") { g.__evioClientError = ev.data.message; if (ev.data.fatal) fail(ev.data.message); else if (gate.on) giveBack(ev.data.message); }
   };
 
   const canvas = document.createElement("canvas");
@@ -285,7 +291,7 @@ async function start() {
   const physics = config.physicsBase
     ? Promise.all(["three.core.min.js", "three.module.min.js", "physics_extracted.js"].map(async (f) => [f, await (await fetch(config.physicsBase + f)).text()] as const))
       .then((files) => net!.postMessage({ type: "physics", sources: Object.fromEntries(files) }))
-      .catch((err) => { takeoverNote = "no movement code: " + err; })
+      .catch((err) => fail("no movement code: " + err))
     : null;
   if (!physics) takeoverNote = "no movement code (physicsBase)";
   // M4 step 4.1: ev.io's build, from its game file's address (a script tag, or the page's loads when
@@ -331,7 +337,7 @@ async function start() {
   function askTakeover() {
     askedAt = performance.now();
     if (!physics) return;
-    const problem = buildProblem(build()) ?? (cardLost ? CARD_LOST + "; refresh the page" : null) ?? (config.player && renderStats?.backend === "WebGL 2" ? "no WebGPU" : null);
+    const problem = buildProblem(build()) ?? (broken ? broken + "; refresh the page" : null) ?? (config.player && renderStats?.backend === "WebGL 2" ? "no WebGPU" : null);
     if (problem) { if (auto) { auto = false; say("WebGPU accelerator: ev.io's own client plays (" + problem + ")", 8000); } takeoverNote = "no takeover: " + problem; wantTakeover = false; resumeAfterMenu = false; return; }
     wantTakeover = true;
     let stored: string | null = null;
@@ -375,11 +381,30 @@ async function start() {
   }
   // our drawing cannot go on after a reset of the graphics card; ev.io's own client makes itself a new picture
   const CARD_LOST = "the graphics card was reset";
-  let cardLost = false;
+  /** our client cannot play any more in this page, and why: ev.io's plays until a refresh */
+  let broken = "";
+  function fail(why: string) {
+    if (broken) return;
+    broken = why; g.__evioClientError ??= why;
+    if (viewKept) dropView();
+    if (gate.on) { giveBack(why); return; }
+    takeoverNote = "no takeover: " + why; wantTakeover = resumeAfterMenu = false;
+    if (auto) { auto = false; say("WebGPU accelerator: ev.io's own client plays (" + why + "). Refresh the page to use it again", 8000); }
+  }
+  // one fault may be a single lost frame; one before the worker's first word, or three in 10 s, is a worker that does not work
+  const faults: number[] = [];
+  workerFailed = (name, message) => {
+    g.__evioClientError = `${name} worker: ${message}`; console.error("[evio-client]", g.__evioClientError);
+    const now = performance.now();
+    faults.push(now);
+    while (faults[0] < now - 10000) faults.shift();
+    if (faults.length >= 3 || (name !== "HUD" && !heard.has(name))) fail(g.__evioClientError);
+  };
+  for (const [name, message] of failures.splice(0)) workerFailed(name, message);
   function giveBack(why: string, keepView = false) {
     if (!gate.on) return;
     // an error: ev.io's client for the rest of this visit, rather than failing again and again
-    if (auto && !keepView && !/^F8$|menu|socket/.test(why)) { auto = false; say("WebGPU accelerator stopped, ev.io's own client plays on: " + why + (cardLost ? ". Refresh the page to use it again" : ". F8 tries again"), 8000); }
+    if (auto && !keepView && !/^F8$|^ev\.io's menu$|^the game socket/.test(why)) { auto = false; say("WebGPU accelerator stopped, ev.io's own client plays on: " + why + (broken ? ". Refresh the page to use it again" : ". F8 tries again"), 8000); }
     gate.on = false; frames.asleep = false; reader.usable = null;
     net!.postMessage({ type: "takeover", on: false });
     reader.releaseAll();
@@ -504,8 +529,10 @@ async function start() {
   new ResizeObserver(() => send({ type: "resize", ...size() })).observe(canvas);
   render.onmessage = (ev) => {
     if (ev.data.type === "stats") { renderStats = ev.data; if (fpsLine) fpsLine.textContent = `FPS: ${Math.round(ev.data.fps)}`; }
-    if (ev.data.type === "error") { g.__evioClientError = ev.data.message; if (gate.on) giveBack(ev.data.message); }
-    if (ev.data.type === "cardLost") { cardLost = true; if (viewKept) dropView(); giveBack(CARD_LOST); return; }
+    heard.add("drawing");
+    if (ev.data.type === "ready") return;
+    if (ev.data.type === "error") { g.__evioClientError = ev.data.message; fail(ev.data.message); return; }
+    if (ev.data.type === "cardLost") { fail(CARD_LOST); return; }
     if (ev.data.type === "probe") { probeReply?.(ev.data); probeReply = null; return; }
     if (ev.data.type === "trace") { traceReply?.(ev.data.rows); traceReply = null; return; }
     if (ev.data.type === "crosshair") { crosshairView.update(ev.data.hide ? null : ev.data); return; }

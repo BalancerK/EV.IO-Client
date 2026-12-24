@@ -106,7 +106,7 @@ function onTap(e: TapEvent) {
   if (e.kind === "close") { if (takeover.active) { takeover.stop(); post({ type: "takeover", started: false, stats: takeover.stats }); } return; }
   if (e.kind === "sent") {
     // how far ev.io's game is behind the newest state at its latest tick
-    const at = takeover.onEvioSent(e.data), newest = state?.tick;
+    const at = takeover.onEvioSent(e.data, e.held), newest = state?.tick;
     if (at !== null && at > 0 && typeof newest === "number") behind = newest - at;
     return;
   }
@@ -142,7 +142,7 @@ function onTap(e: TapEvent) {
   if (postBodies) post({ type: "body", body });
   const g = state.fullGameState;
   const url = g.roomParams?.mapUrl;
-  if (url && url !== mapUrl) { mapUrl = url; send({ type: "map", url, name: g.roomParams?.mapName ?? "" }); takeover.setMap(new URL(url, self.location.origin).href).catch((err) => post({ type: "error", message: "collision world: " + err })); }
+  if (url && url !== mapUrl) { mapUrl = url; send({ type: "map", url, name: g.roomParams?.mapName ?? "" }); collisionWorld(url); }
   takeover.onState(state, typeof packet[1] === "number" ? packet[1] : -1, typeof packet[0] === "number" ? packet[0] : 0, localId);
   const { buffer, roster } = packer.pack(g);
   if (roster) send({ type: "roster", roster });
@@ -162,7 +162,16 @@ function onTap(e: TapEvent) {
   if (matchChanged || stats.packets % 40 === 0) { post({ type: "live", ...stats, arrivalGapMax: arrival.gapMax, arrivalGaps100: arrival.gaps100, localId, evioTick: takeover.stats.evioTick, joinState: takeover.stats.joinState, matchState: g.matchState ?? 0, ticksLeft: g.ticksLeftInRound, takeoverTick: takeover.stats.localTick, takeoverSent: takeover.stats.packetsSent, takeoverActive: takeover.active, serverTick: g.tick ?? state.tick }); arrival.gapMax = 0; arrival.gaps100 = 0; }
 }
 
-let speedLinesSent = 0;
+/** The map's collision world; a failed download is tried again (without it there is no takeover, or no movement in it). */
+function collisionWorld(url: string, tries = 0) {
+  takeover.setMap(new URL(url, self.location.origin).href, tries > 0).catch((err) => {
+    if (url !== mapUrl) return;
+    if (tries < 5) setTimeout(() => { if (url === mapUrl) collisionWorld(url, tries + 1); }, 1000 * 2 ** tries);
+    else post({ type: "error", message: "collision world: " + err });
+  });
+}
+
+let speedLinesSent = 0, weaponSent = -1;
 self.onmessage = (ev: MessageEvent) => {
   const m = ev.data;
   if (m.type === "start") { port = m.port; for (const p of pending.splice(0)) port!.postMessage(p); }
@@ -174,10 +183,10 @@ self.onmessage = (ev: MessageEvent) => {
   }
   else if (m.type === "debug") postBodies = !!m.bodies;
   else if (m.type === "hud") { hudPort = m.port; hudKey = ""; hudSend({ type: "weapons", list: hudWeapons }); updateHud(); }
-  else if (m.type === "physics") takeover.setPhysics(m.sources).then(() => post({ type: "takeover", started: takeover.active, stats: takeover.stats }), (err) => post({ type: "error", message: "movement code: " + err }));
+  else if (m.type === "physics") takeover.setPhysics(m.sources).then(() => post({ type: "takeover", started: takeover.active, stats: takeover.stats }), (err) => post({ type: "error", fatal: true, message: "movement code: " + err }));
   else if (m.type === "takeover") {
     if (m.settings) takeover.settings = { ...takeover.settings, ...m.settings };
-    if (m.on) { takeover.start(state, localId); speedLinesSent = 0; loadSkinSounds(); } else takeover.stop();
+    if (m.on) { takeover.start(state, localId); speedLinesSent = 0; weaponSent = -1; loadSkinSounds(); } else takeover.stop();
     post({ type: "takeover", started: takeover.active, stats: takeover.stats });
   } else if (m.type === "input") {
     const r = takeover.frame(m.sample, m.armed);
@@ -192,6 +201,8 @@ self.onmessage = (ev: MessageEvent) => {
       if (r.screen) post({ type: "screen", ...r.screen });
       const lines = Math.round(r.speedLines * 100) / 100;
       if (lines !== speedLinesSent) { speedLinesSent = lines; post({ type: "speedLines", t: lines }); }
+      // (ev.io's own sensitivity per weapon follows the weapon in hand)
+      if (r.pose?.type === "pose" && r.pose.cur.equippedWeaponId !== weaponSent) post({ type: "weapon", id: (weaponSent = r.pose.cur.equippedWeaponId) });
       if (r.pose) send(r.pose);
       if (r.packets.length) updateHud(); // a new predicted tick
       if (r.packets.length && takeover.stats.packetsSent % 10 === 0) post({ type: "takeover", started: true, stats: takeover.stats });

@@ -73,3 +73,10 @@ test("the display settings (M5 5.2): off by default, as stored else", () => {
   const off = readViewSettings(null), on = readViewSettings(JSON.stringify({ showFPS: true, showPing: true, enableCinematicMode: true, noBigAnimatedSprites: true }));
   for (const k of ["showFPS", "showPing", "enableCinematicMode", "noBigAnimatedSprites"] as const) { assert.equal(off[k], false, k); assert.equal(on[k], true, k); }
 });
+
+test("a weapon's own sensitivity, while that weapon is in hand and the player turned it on", () => {
+  const own = { sensitivity: { x: 0.4, y: 0.2 }, adsSensitivity: { x: 0.02, y: 0.01 }, active: true };
+  const r = new InputReader(readInputConfig(JSON.stringify({ inputs: { QNR: { x: 0.1, y: 0.1 }, QUZ: { x: 0.05, y: 0.05 }, sensitivityByWpnId: { 6: own, 7: { ...own, active: false }, 8: { active: true } } } })));
+  const turn = (weapon: number, aim = false) => { r.weaponId = weapon; if (aim) r.down(-3); r.move(-60, 0); const x = r.sample().look[0]; if (aim) r.up(-3); return +x.toFixed(6); };
+  assert.deepEqual([turn(4), turn(6), turn(6, true), turn(7), turn(8), turn(4, true)], [0.1, 0.4, 0.02, 0.1, 0.1, 0.05]);
+});

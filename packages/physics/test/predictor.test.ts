@@ -218,3 +218,33 @@ test("the slide's boost on ev.io's own servers: only after two ticks on the grou
   assert.match(p.reconcile(1, { ...at, position: { x: 5, y: 0, z: 0 }, grounded: true }), /^position/);
   assert.equal(p.get("position").x, 5);
 });
+
+test("set back to a server state, the capsule gets the slope at that place again, once", () => {
+  const normal = new V(0, 1, 0) as V & { set(x: number, y: number, z: number): void }, given: number[][] = [];
+  normal.set = (x, y, z) => { given.push([x, y, z]); };
+  const hill = { Qcw4fab() {}, Qvq3qq: { a: { Q5qhxmr: normal } } }, asked: number[] = [];
+  const phys: Physics = { ...fake, raycastWorld: (_w: unknown, x: number) => { asked.push(x); return { x, y: 0, z: 0, nx: x / 100, ny: 0.8, nz: 0 }; } } as Physics;
+  const p = new Predictor(phys, hill, { dataById: {} }, names.names), at = (x: number, grounded = true) => ({ id: "a", position: { x, y: 0, z: 0 }, yaw: 0, pitch: 0, grounded, health: 1 });
+  p.reset(at(0));
+  for (let t = 0; t < 5; t++) p.step(t, [frame([0])], 10 + t);
+  assert.deepEqual(given, [[0, 0.8, 0]]);
+  p.reconcile(2, at(10)); // two ticks replayed from there
+  assert.deepEqual(given, [[0, 0.8, 0], [0.1, 0.8, 0]]);
+  p.reset(at(20, false)); // in the air: nothing to stand on
+  p.step(9, [frame([0])], 19);
+  assert.deepEqual([given.length, asked], [2, [0, 10]]);
+});
+
+test("a grenade let go is predicted: the flag for one tick and its energy; not without energy or in a mode without grenades", () => {
+  const Q = names.names as Record<string, string>, phys: Physics = { ...fake, tickMovement: (s, ps, f, w, gs, cfg, wd) => { ps[Q.justUsedActiveAbility] = false; fake.tickMovement(s, ps, f, w, gs, cfg, wd); } };
+  const p = new Predictor(phys, world, { dataById: { 1: {}, 46: {} } }, names.names), used = () => p.get("justUsedActiveAbility");
+  const me = (mana2: number) => ({ id: "a", position: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0, grounded: true, health: 100, equippedWeaponId: 1, mana2, abilityBuild: { 8: 1 }, attributes: { hasHe: 1 } });
+  const letGo = (): InputFrame => ({ ...frame([]), released: [19] });
+  p.reset(me(0.6));
+  p.step(0, [frame([19], [19])], 10); assert.equal(!!used(), false);
+  p.step(1, [letGo()], 11); assert.equal(used(), true); assert.ok(Math.abs(p.get("mana2") - 0.1) < 1e-9);
+  p.step(2, [frame([])], 12); assert.equal(used(), false);
+  p.step(3, [letGo()], 13); assert.equal(used(), false); // 0.1 left
+  p.reset(me(1)); p.setRoom({}, { name: "x", noGrenades: true } as never);
+  p.step(4, [letGo()], 14); assert.equal(!!used(), false);
+});

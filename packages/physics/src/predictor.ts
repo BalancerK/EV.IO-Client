@@ -17,6 +17,7 @@
 // The prediction state is a physics player (obfuscated names, as the movement code wants). Decoded
 // players (readable names) convert through the name table (names/<build>.json).
 
+import { ABILITIES, canUseAbility, energyCost } from "./abilities.ts";
 import { portalAt, stepPortals, type Portal } from "./portals.ts";
 import { applyShot, armRecoil, canFire, handleReloading, switchWeapons, syncWeapons, tickWeaponCounters, type WeaponTable } from "./weapon-rules.ts";
 
@@ -238,6 +239,7 @@ export class Predictor {
 
   reset(player: Record<string, any>): void {
     this.ps = this.fromServer(player);
+    this.standOn(this.ps);
     this.ring.length = 0;
   }
 
@@ -282,6 +284,7 @@ export class Predictor {
       : diff.startsWith("position") && diff.length < 90 ? `${diff} (${motion(this.ring[i].after)} vs ${motion(server)})` : diff;
     // ev.io: take the server's player wholesale, then replay the inputs after the echoed tick
     this.ps = this.fromServer(server);
+    this.standOn(this.ps);
     this.ps.groundedBefore = this.ring[i - 1]?.after.grounded;
     this.ring[i].after = this.snapshot(this.ps);
     for (let j = i + 1; j < this.ring.length; j++) {
@@ -291,6 +294,18 @@ export class Predictor {
       this.stats.replayed++;
     }
     return diff;
+  }
+
+  /**
+   * The slope a player stands on is not in their state: the collision world's capsule keeps it from their last step,
+   * and the next step down a hill follows it. Set back to an older tick, the capsule still had our newest place's: the
+   * replay went down where the server had us fall for a tick, one correction after the other. So: the slope at that place.
+   */
+  private slope: { x: number; y: number; z: number } | null = null;
+  private standOn(ps: Ps) {
+    const at = ps[this.toQ.position] as XYZ | undefined;
+    const g = at && ps[this.toQ.grounded] ? this.phys.raycastWorld?.(this.world, at.x, at.y + 1, at.z, 0, -1, 0, 2) as { nx?: number; ny?: number; nz?: number } | null | undefined : null;
+    this.slope = g && Number(g.ny) > 0 ? { x: Number(g.nx) || 0, y: Number(g.ny), z: Number(g.nz) || 0 } : null;
   }
 
   /** A field of the held weapon's slot (readable name), e.g. its battle-royale tier. */
@@ -410,6 +425,7 @@ export class Predictor {
     // (with the round's state: in 4, battle royale's countdown, the ship's doors are solid)
     const sync = { Qa7phk3: all, Qbu40n9: server?.matchState === 4 ? 4 : 1 };
     (this.world as { Qcw4fab(s: unknown[], t: number, id: unknown): void }).Qcw4fab([sync, sync], 0, ps.Q7q6byi);
+    if (this.slope) { (this.world as { Qvq3qq?: Record<string, { Q5qhxmr?: { set(x: number, y: number, z: number): void } }> }).Qvq3qq?.[ps.Q7q6byi]?.Q5qhxmr?.set(this.slope.x, this.slope.y, this.slope.z); this.slope = null; }
     const refill = this.official && Number.isFinite(ps[N.mana]);
     if (refill && !ps[N.sprinting]) ps[N.mana] = Math.min(ps[N.mana] + MANA_REG_RATE * this.timeScale, 1);
     const refilled = ps[N.mana];
@@ -441,9 +457,26 @@ export class Predictor {
       else if (wasGrounded && this.mode.battleRoyale && ship && Math.hypot(at.x - ship[0], at.y - ship[1], at.z - ship[2]) < SHIP_GLIDE_RANGE) ps[N.canUseGlideNow] = true;
       if (ps[N.justTeleported] && this.mode.battleRoyale) ps[N.canUseGlideNow] = true;
     }
+    this.throwGrenade(ps, frames);
     if (fired) applyShot(ps, weapons, this.timeScale);
     handleReloading(ps, weapons, this.timeScale, held.has(30));
     armRecoil(ps, weapons);
+  }
+
+  /**
+   * ev.io's handleGrenades: a throwable whose key was let go in this tick is thrown, when it can be. Only that it was
+   * (the server compares it) and its energy: the grenade itself is the server's. Not predicted, every throw was a
+   * correction, with the last ticks run again.
+   */
+  private throwGrenade(ps: Ps, frames: InputFrame[]): void {
+    const N = this.toQ, get = (k: string) => ps[N[k]];
+    for (const a of ABILITIES) {
+      if (!a.grenade || !frames.some((f) => f.released.includes(a.action))) continue;
+      if (!canUseAbility(get, a, this.mode, this.weapons.dataById as Record<number, Record<string, unknown>>, N)) continue;
+      ps[N.justUsedActiveAbility] = true;
+      ps[N[a.energyType]] -= energyCost(get, a, this.mode);
+      return;
+    }
   }
 
   /** ev.io's canPlayerFire for the predicted player now (0: a shot). */

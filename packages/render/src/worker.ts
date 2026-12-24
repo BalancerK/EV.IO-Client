@@ -454,7 +454,7 @@ function loadArms() {
   if (armsAsked) return;
   armsAsked = true;
   const arm = (f: string) => fetchBytes(GAME.PUBLIC_DIR + "data/" + f).then((b) => buildWeaponTemplate(readObjectModel(b)));
-  Promise.all([arm("leftarm.evobj"), arm("rightarm.evobj")]).then(([l, r]) => viewModel.setArms(l.object, r.object)).catch(() => { /* no arms: the gun alone */ });
+  Promise.all([arm("leftarm.evobj"), arm("rightarm.evobj")]).then(([l, r]) => viewModel.setArms(l.object, r.object)).catch(() => { armsAsked = false; /* no arms: the gun alone, until the next weapon */ });
 }
 /** The gun the local player holds in first person: ev.io's full model (LOD on low detail), or their weapon skin. */
 function updateViewWeapon(weaponId: number) {
@@ -466,7 +466,7 @@ function updateViewWeapon(weaponId: number) {
   if (viewWeaponPath === path) return;
   viewWeaponPath = path;
   loadArms();
-  weaponTemplate(path).then((t) => { if (t && viewWeaponPath === path) viewModel.setWeapon(path, t.object, t.file.firstPersonOffset, w.fp); });
+  weaponTemplate(path).then((t) => { if (!t) setTimeout(() => { if (viewWeaponPath === path) viewWeaponPath = ""; }, SKIN_RETRY_MS + 100); if (t && viewWeaponPath === path) viewModel.setWeapon(path, t.object, t.file.firstPersonOffset, w.fp); });
 }
 let viewWeaponPath = "";
 let gunShown = false, fpFov = false, gunOn = true;
@@ -560,6 +560,15 @@ async function compileAhead(built: MapScene) {
 /** the last maps' loading, step by step (epoch ms), to set beside the late frames (diagnose) */
 const mapSteps: [string, number][] = [];
 const mapStep = (what: string) => { if (stalls) { mapSteps.push([what, Math.round(performance.timeOrigin + performance.now())]); if (mapSteps.length > 60) mapSteps.shift(); } };
+/** A map that did not load: tried again (its file may have failed once), then ev.io's client plays. */
+let mapTries = 0;
+function mapFailed(m: { url: string; name: string }, e: unknown) {
+  const url = mapOverride || m.url;
+  if (loadedMap !== url) return; // another map since
+  status = "map failed: " + e;
+  if (++mapTries > 5) { post({ type: "error", message: "the map could not be loaded: " + e }); return; }
+  setTimeout(() => { if (loadedMap !== url) return; loadedMap = ""; loadMap(url, mapOverride ? pathOf(mapOverride) : m.name).catch((x) => mapFailed(m, x)); }, 500 * 2 ** mapTries);
+}
 async function loadMap(url: string, name: string) {
   if (loadedMap === url) return;
   loadedMap = url; mapName = name;
@@ -612,7 +621,7 @@ async function loadMap(url: string, name: string) {
   dropUnusedSkins();
   warmed = new WeakSet();
   await warmCharacters();
-  status = "map ready";
+  status = "map ready"; mapTries = 0;
   mapStep("ready");
   mark("mapReady");
 }
@@ -805,7 +814,9 @@ const held = new Map<CharacterInstance, { path: string; object: THREE.Object3D |
 function weaponTemplate(key: string): Promise<WeaponTemplate | null> {
   let t = weaponTemplates.get(key);
   if (!t) {
-    t = splitKey(key).then(([path, shader]) => fetchBytes(path).then((b) => buildWeaponTemplate(readObjectModel(b), undefined, shader))).catch(() => null);
+    t = splitKey(key).then(([path, shader]) => fetchBytes(path).then((b) => buildWeaponTemplate(readObjectModel(b), undefined, shader)))
+      // (a failed download is tried again later, as a skin's: the gun stayed invisible for good)
+      .catch(() => { setTimeout(() => { if (weaponTemplates.get(key) === t) weaponTemplates.delete(key); }, SKIN_RETRY_MS); return null; });
     weaponTemplates.set(key, t);
   }
   return t;
@@ -881,7 +892,7 @@ function onWorld(m: WorldMessage) {
   else if (m.type === "weapons") { weapons = m.weapons; pickups?.refresh(weapons); if (projectiles && m.projectiles) projectiles.looks = m.projectiles; else if (m.projectiles) pendingLooks = m.projectiles; }
   else if (m.type === "zone") zoneInfo = m.zone;
   else if (m.type === "spawns") pickups?.setSpawns(m.spawns, m.noGun, weapons);
-  else if (m.type === "map") loadMap(mapOverride || m.url, mapOverride ? pathOf(mapOverride) : m.name).catch((e) => { status = "map failed: " + e; });
+  else if (m.type === "map") loadMap(mapOverride || m.url, mapOverride ? pathOf(mapOverride) : m.name).catch((e) => mapFailed(m, e));
   else if (m.type === "roster") {
     roster = m.roster;
     rosterById.clear();
@@ -1498,6 +1509,7 @@ async function init(m: InitMessage) {
   looping = true;
   loop();
   mark("loop");
+  post({ type: "ready" });
 }
 
 let displayRatio = 1;

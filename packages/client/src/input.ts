@@ -106,7 +106,7 @@ export class InputReader {
   private lastX = 0;
   private lastY = 0;
   config: InputConfig;
-  /** the equipped weapon (per-weapon sensitivity) */
+  /** the weapon in our predicted player's hand (per-weapon sensitivity), told by the takeover */
   weaponId = -1;
   /** ev.io's oneClickTP setting */
   oneClickTP = false;
@@ -185,7 +185,7 @@ export class InputReader {
   sample(): InputSample {
     const c = this.config, w = c.sensitivityByWpnId[String(this.weaponId)];
     const ads = this.held.has(6);
-    const s = w?.active ? (ads ? w.adsSensitivity : w.sensitivity) : ads ? c.adsMouseSensitivity : c.sensitivity;
+    const s = (w?.active ? (ads ? w.adsSensitivity : w.sensitivity) : null) ?? (ads ? c.adsMouseSensitivity : c.sensitivity);
     const look: [number, number] = [this.dx * LOOK_SCALE * s.x, this.dy * LOOK_SCALE * s.y * (c.invertY ? -1 : 1)];
     const held = new Set([...this.held, ...this.wheeled]);
     const out: InputSample = { held: [...held], pressed: [...this.pressed, ...this.wheeled], released: [...this.released], look, ...(this.leash.length ? { leash: this.leash } : {}) };
