@@ -464,6 +464,26 @@ try {
       fs.writeFileSync(path.join(dir, "times.txt"), film.map((f) => { const [a, b] = f.split(" "); return `${a} ${((+b - t0) / 1000).toFixed(3)}`; }).join("\n"));
       console.log("mapchange: film", film.length);
     }],
+    // EVIO_SPOT=x,y,z: the slide from one place of the map, whoever else is there; both sides' positions per tick
+    ["spot", async () => {
+      const [x, y, z] = (process.env.EVIO_SPOT ?? "54,-1.6,12").split(",").map(Number);
+      if (!baseline) await running(); else await page.waitForTimeout(3000);
+      console.log("spot:", await hook(`({ me, move }) => { move(me, ${x}, ${y}, ${z}); globalThis.__spot = []; globalThis.__spotId = setInterval(() => { const p = me.playerState._ps, q = p.Qdsukt4; __spot.push([q.x, q.y, q.z].map((v) => +v.toFixed(4))); }, 50); return "moved"; }`));
+      await page.waitForTimeout(700); await page.keyboard.down("Shift"); await page.keyboard.down("KeyW"); await page.waitForTimeout(800); await page.keyboard.down("KeyC"); await page.waitForTimeout(1200); await page.keyboard.up("KeyC"); await page.keyboard.up("KeyW"); await page.keyboard.up("Shift");
+      console.log("spot server:", JSON.stringify(((await worker?.evaluate("clearInterval(__spotId); __spot")) as number[][]).filter((_, i) => i % 5 === 0)));
+    }],
+    // walking into another player: EVIO_BODY=still (a bot held at one point) or moving (to and fro across our way)
+    ["body", async () => {
+      if (!baseline) await running(); else await page.waitForTimeout(3000);
+      console.log("body:", await hook(`({ me, bots, move }) => { const b = bots[0], q = me.playerState._ps.Qdsukt4, y = me.playerState._ps.Qqg4go0; if (!b) return "no bot"; for (const o of bots.slice(1)) move(o, q.x, q.y + 200, q.z);
+        const X = q.x - Math.sin(y) * 2.5 + 0.15 * Math.cos(y), Z = q.z - Math.cos(y) * 2.5 - 0.15 * Math.sin(y), t0 = Date.now(); globalThis.__body = [];
+        const id = globalThis.__pin = setInterval(() => { const s = ${process.env.EVIO_BODY === "moving"} ? Math.sin((Date.now() - t0) / 300) * 0.8 : 0, m = me.playerState, r = (o) => o ? [o.x, o.y, o.z].map((v) => +v.toFixed(3)) : null;
+          b.playerState.healthPoints = 100; move(b, X + s * Math.cos(y), q.y, Z - s * Math.sin(y));
+          __body.push({ me: r(m._ps.Qdsukt4), bot: r(b.playerState.position), sent: r(b.playerState._broadcastPos), crouch: [b.playerState.crouching, b.playerState._ps.Q2r3ysn, b.playerState._ps.Qgvgjyk], hp: b.playerState._ps.Qq7zdfv }); }, 50); return "held 2.5 m ahead"; }`));
+      await page.waitForTimeout(500); await page.keyboard.down("KeyW"); await page.waitForTimeout(3000); await page.keyboard.up("KeyW");
+      const rows = (await worker?.evaluate("clearInterval(globalThis.__pin); globalThis.__body")) as any[];
+      for (let i = 0; i < rows.length; i += 6) console.log("body", JSON.stringify(rows[i]));
+    }],
     ["clicks", async () => {
       // sword clicks: every press after the cooldown (16 ticks) swings at once, and nothing swings after the release
       await running(); await page.keyboard.press("KeyZ", { delay: 80 }); await page.waitForTimeout(1500);
