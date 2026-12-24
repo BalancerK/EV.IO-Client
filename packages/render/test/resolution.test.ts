@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AutoResolution, fixedResolution, tooSoon } from "../src/resolution.ts";
+import { AutoResolution, fixedResolution, FramePace } from "../src/resolution.ts";
 
 /** A PC: graphics time fullMs at ratio 1 (30 % of it fixed), processor time cpuMs, a 60 Hz display. */
 function play(a: AutoResolution, seconds: number, fullMs: number, cpuMs: number, inSeries = false) {
@@ -62,8 +62,8 @@ test("raised again once the load is gone; never under a half", () => {
 test("ev.io's slider and frame cap", () => {
   assert.equal(fixedResolution(0.8), 0.8);
   assert.equal(fixedResolution(3), 1);
-  assert.equal(tooSoon(6.9, 144), false); // a 144 Hz display at the default cap: every frame
-  assert.equal(tooSoon(6.9, 60), true);
+  assert.equal(new FramePace().tooSoon(6.9, 144), false); // a 144 Hz display at the default cap: every frame
+  assert.equal(new FramePace().tooSoon(6.9, 60), true);
 });
 test("a PC that swings between 60 and 30 fps is slow too, one slow second now and then is not", () => {
   const a = new AutoResolution();
@@ -79,4 +79,13 @@ test("processor and graphics both busy with anti-aliasing gone already: the reso
   const a = new AutoResolution(); a.wanted = a.antialias = false;
   for (let i = 0; i < 4; i++) a.second(42, 10);
   assert.ok(a.ratio < 1);
+});
+
+test("the frame cap without a display's rhythm, and with one", () => {
+  // drawn a second when a chance to draw comes every `step` ms
+  const rate = (step: number, cap: number) => { const p = new FramePace(); let last = 0, n = 0; for (let t = step; t <= 1000; t += step) if (!p.tooSoon(t - last, cap)) { last = t; n++; } return n; };
+  assert.ok(rate(1.5, 240) > 440 && rate(1.5, 240) <= 481, String(rate(1.5, 240))); // (was 333)
+  assert.ok(rate(0.3, 144) <= 290); // never over twice the number set
+  assert.ok([71, 72].includes(rate(1000 / 144, 60))); // 144 Hz, cap 60: every other frame, evenly, as ev.io
+  assert.ok([59, 60].includes(rate(1000 / 60, 30)));
 });

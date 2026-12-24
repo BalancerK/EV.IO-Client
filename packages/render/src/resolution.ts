@@ -62,8 +62,22 @@ export class AutoResolution {
 /** The slider's value (1 to 100 %), as ev.io uses it. */
 export const fixedResolution = (r: number) => Math.min(1, Math.max(0.01, r));
 
-/** ev.io's frame cap: it skips a frame that comes sooner than half the cap's period after the last. */
-export const tooSoon = (sinceLast: number, frameCap: number) => sinceLast < 1000 / (2 * frameCap);
+/**
+ * ev.io's frame cap: a frame that comes sooner than half the cap's period after the last is skipped, so up to twice the
+ * number set. Without a display's rhythm frames come at any time, and one skipped for being a little early cost a whole
+ * further wait (378 frames a second of the 480 allowed). So what a frame came too late is taken off the next one's wait, up
+ * to CARRY: under a display's own steps (6.9 ms at 144 Hz), whose rhythm stays even.
+ */
+const CARRY = 1;
+export class FramePace {
+  private credit = 0;
+  tooSoon(sinceLast: number, frameCap: number): boolean {
+    const wait = 1000 / (2 * frameCap) - this.credit;
+    if (sinceLast < wait) return true;
+    this.credit = Math.min(CARRY, sinceLast - wait);
+    return false;
+  }
+}
 
 /** The graphics card's time for a frame: how long after the hand-over it reports the work done (one frame in eight). */
 export class GpuTimer {

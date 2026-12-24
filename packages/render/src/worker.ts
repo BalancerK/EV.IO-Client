@@ -12,7 +12,7 @@ import { MuzzleFlashes } from "./muzzle-flash.ts";
 import { IMPULSE, Ragdoll, type RagdollImpulse } from "./ragdoll.ts";
 import { CollisionWorld, collisionTriangles } from "../../world/src/collision.ts";
 import { buildCharacterTemplate, CharacterInstance, SLIDE_SPEED_THRESHOLD, type CharacterTemplate, type PlayerFrame, updatesUnless } from "./character.ts";
-import { drawPieces } from "./static-model.ts";
+import { drawPieces, restPieces } from "./static-model.ts";
 import { applyLegacyColour, GAME, LAYER, setLayer } from "./look.ts";
 import { Flyover } from "./flyover.ts";
 import { spectatorView, victoryView } from "./camera-choice.ts";
@@ -30,7 +30,7 @@ import { PlayerMarks } from "./player-marks.ts";
 import { BossMarks } from "./boss-marks.ts";
 import { ZoneWall } from "./zone-wall.ts";
 import { uniform } from "three/tsl";
-import { AutoResolution, fixedResolution, GpuTimer, tooSoon } from "./resolution.ts";
+import { AutoResolution, fixedResolution, GpuTimer, FramePace } from "./resolution.ts";
 import { StallLog, type Stall } from "./stall-log.ts";
 import { Minimap, type MapMark } from "./minimap.ts";
 import { DustWind, Fairies } from "./fairies.ts";
@@ -799,7 +799,7 @@ function battleRoyaleScene() {
   if (!mapScene || !cur) return;
   if (brView !== !!zoneInfo) {
     brView = !!zoneInfo;
-    const v = mapScene.setBattleRoyale(brView);
+    const v = mapScene.setBattleRoyale(brView); resting?.wake();
     camera.far = v.far; camera.near = v.near; camera.updateProjectionMatrix();
   }
   // the next game's countdown on the same map (ours is not loaded again): the ship is back
@@ -1028,7 +1028,7 @@ let updateMsSum = 0;
 // perf: how often each character is posed. Players are not in the shadow map, so one off screen (or
 // hidden) needs no pose until it is seen again; on screen, far ones are posed less often.
 const viewFrustum = new THREE.Frustum(), viewMatrix = new THREE.Matrix4(), bodySphere = new THREE.Sphere();
-const POSE_NEAR = 20, POSE_MID = 50; // metres: every frame / at most 60 Hz / at most 30 Hz beyond
+const POSE_NEAR = 20, POSE_MID = 50; // metres: at most 170 Hz / 60 Hz / 30 Hz beyond (the body itself moves in every frame)
 function inView(c: CharacterInstance, scale: number): boolean {
   if (!c.object.visible) return false;
   bodySphere.center.copy(c.object.position); bodySphere.center.y += 1.4 * scale;
@@ -1038,7 +1038,7 @@ function inView(c: CharacterInstance, scale: number): boolean {
 function poseInterval(c: CharacterInstance, scale: number): number {
   if (!inView(c, scale)) return Infinity;
   const d = bodySphere.center.distanceTo(camera.position);
-  return d < POSE_NEAR ? 0 : d < POSE_MID ? 1 / 60 : 1 / 30;
+  return d < POSE_NEAR ? 1 / 170 : d < POSE_MID ? 1 / 60 : 1 / 30;
 }
 /**
  * ev.io's BulletRenderer.renderFrame: the server's new bullets once the view has their state (not our
@@ -1116,10 +1116,11 @@ let gpuTiming = false, gpuMs: number | undefined, gpuSum = 0, gpuN = 0, resolvin
 // the draw loop: started by init, paused by a draw message
 const memoryNow = () => { const m = renderer.info.memory as any; return { textures: m.textures, geometries: m.geometries, targets: m.renderTargets, mb: Math.round(m.total / 1048576), skins: templates.size, weapons: weaponTemplates.size }; };
 let stalls: StallLog | null = null, lastWork = 0;
-const autoResolution = new AutoResolution();
+const autoResolution = new AutoResolution(), pace = new FramePace();
 let gpuTimer: GpuTimer | null = null, gpuFrameMs: number | null = null;
 /** pixels per CSS pixel, by ev.io's settings (not told yet, as in the viewer: the display's own) */
 const pixelRatio = () => (viewSettings.resolution === undefined ? displayRatio : viewSettings.autoResolution ? autoResolution.ratio : fixedResolution(viewSettings.resolution));
+let resting: { wake(): void } | null = null;
 let drawOn = true, looping = false, loopOn = false;
 // Between two rounds (matchState 2) ev.io's SceneRenderer.renderFrame does nothing: the picture stands still. Ours too,
 // once this map was drawn; a resized canvas is empty, so then the same scene is drawn once more.
@@ -1143,7 +1144,7 @@ function loop() {
   if (on !== loopOn) { loopOn = on; frameStartAt = 0; renderer.setAnimationLoop(on ? render : null); }
 }
 function render() {
-  if (viewSettings.frameCap && frameStartAt && tooSoon(performance.now() - frameStartAt, viewSettings.frameCap)) return;
+  if (viewSettings.frameCap && frameStartAt && pace.tooSoon(performance.now() - frameStartAt, viewSettings.frameCap)) return;
   renderer.info.reset(); // counts the frame's passes together (world, then the gun)
   const now = performance.now(), dt = Math.min((now - last) / 1000, 0.1);
   last = now;
@@ -1540,7 +1541,13 @@ async function init(m: InitMessage) {
   gpuTimer = new GpuTimer((renderer.backend as any).device);
   if (m.diagnose) stalls = new StallLog((renderer.backend as any).device);
   backend = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? "WebGPU" : "WebGL 2";
-  if (backend === "WebGPU") drawPieces(renderer.backend as never);
+  if (backend === "WebGPU") {
+    drawPieces(renderer.backend as never);
+    resting = restPieces(renderer);
+    // (three asks the browser for this at every pass and every draw, 25 us a frame; it never changes)
+    const utils = (renderer.backend as any).utils, format = utils.getPreferredCanvasFormat();
+    utils.getPreferredCanvasFormat = () => format;
+  }
   shadows = m.shadows;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.VSMShadowMap;
@@ -1594,6 +1601,7 @@ function setAntialias(on: boolean) {
 
 /** The map's shadows on or off (a map built with them off gets them with the next map, as in ev.io). */
 function setShadows(on: boolean) {
+  resting?.wake();
   for (const o of mapObjects) if ((o as THREE.DirectionalLight).isDirectionalLight && o.userData.castsShadow !== false) {
     const l = o as THREE.DirectionalLight;
     l.userData.castsShadow ??= l.castShadow;

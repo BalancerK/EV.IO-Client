@@ -107,6 +107,48 @@ export function drawPieces(backend: { draw(o: { object: THREE.Object3D }, info: 
   };
 }
 
+interface DrawnObject { object: PiecedMesh; camera: THREE.Camera; getMonitor(): object; context: { sampleCount: number } }
+interface Rest { drawn: DrawnObject; shader: object; due: number; lights: unknown; version: number; samples: number; x: number; y: number; z: number }
+/** every map surface is worked out again at the latest after this many of three's frames (about 60 pictures) */
+const REST_FRAMES = 200;
+/**
+ * Has three draw the map's surfaces without working them out again. For every surface in every frame it looks up its
+ * state, compares its settings and works out its values (all of them, for a material with shader parts of our own, as the
+ * shadow rule); a map's surfaces hold nothing that changes, but for what a whole picture shares (the camera, the
+ * lights), which the first surface of each shader brings. A surface still takes the long way when it is new, when it moved,
+ * when its lights or the anti-aliasing changed, after `wake` (the shadows, battle royale's fog), and in turn every
+ * REST_FRAMES, so nothing missed here stays wrong.
+ */
+export function restPieces(renderer: THREE.Renderer): { wake(): void } {
+  type Draw = (object: THREE.Object3D, material: THREE.Material, scene: THREE.Scene, camera: THREE.Camera, lights: unknown, group: unknown, clipping: unknown, pass?: string) => void;
+  const r = renderer as unknown as { _renderObjectDirect: Draw; _currentRenderContext: object; _currentRenderBundle: object | null; info: unknown;
+    _objects: { get(...a: unknown[]): DrawnObject }; _pipelines: { isReady(o: DrawnObject): boolean }; _nodes: { nodeFrame: { renderId: number; frameId: number } }; backend: { draw(o: DrawnObject, info: unknown): void } };
+  const long = r._renderObjectDirect, firsts = new WeakMap<object, number>();
+  /** by picture (the screen, the map's plan), then by surface */
+  let contexts = new WeakMap<object, WeakMap<THREE.Object3D, Rest>>(), turn = 0;
+  r._renderObjectDirect = function (object, material, scene, camera, lights, group, clipping, pass) {
+    const m = object as PiecedMesh;
+    // (adverts change their picture; they are not toon materials)
+    if (!m.ranges || pass || r._currentRenderBundle || !(material as { isMeshToonNodeMaterial?: boolean }).isMeshToonNodeMaterial) return long.call(r, object, material, scene, camera, lights, group, clipping, pass);
+    const context = r._currentRenderContext as { sampleCount: number }, { renderId, frameId } = r._nodes.nodeFrame, e = m.matrixWorld.elements;
+    let known = contexts.get(context); if (!known) contexts.set(context, known = new WeakMap());
+    const s = known.get(m);
+    if (s && frameId < s.due && firsts.get(s.shader) === renderId && s.lights === lights && s.version === material.version && s.samples === context.sampleCount && s.x === e[12] && s.y === e[13] && s.z === e[14]) {
+      s.drawn.camera = camera;
+      r.backend.draw(s.drawn, r.info);
+      return;
+    }
+    long.call(r, object, material, scene, camera, lights, group, clipping, pass);
+    const drawn = r._objects.get(object, material, scene, camera, lights, context, clipping, pass), shader = drawn.getMonitor();
+    firsts.set(shader, renderId);
+    if (!r._pipelines.isReady(drawn)) { known.delete(m); return; }
+    // (new ones come due one after another, not all in one frame)
+    if (!s || s.drawn !== drawn || frameId >= s.due) known.set(m, { drawn, shader, due: frameId + (s ? REST_FRAMES : 1 + (turn++ % REST_FRAMES)), lights, version: material.version, samples: context.sampleCount, x: e[12], y: e[13], z: e[14] });
+    else { s.lights = lights; s.version = material.version; s.samples = context.sampleCount; s.x = e[12]; s.y = e[13]; s.z = e[14]; }
+  };
+  return { wake() { contexts = new WeakMap(); } };
+}
+
 function chunked(g: THREE.BufferGeometry, mesh: ObjectMesh, mats: THREE.Material[], shadows: boolean, world: THREE.Matrix4, stats: StaticModelStats): THREE.Group {
   const group = new THREE.Group(), pos = mesh.vertexBuffer;
   stats.meshes++;
@@ -183,6 +225,7 @@ export function depthModel(root: THREE.Object3D): PiecedMesh | null {
 
 /** Which pieces of a map's meshes are in view, the near ones first. Nothing in a map moves: their places are worked out once. */
 export class PieceCuller {
+  private readonly planes = new Float64Array(24);
   private readonly meshes: { m: PiecedMesh; balls: Float64Array; near: Float64Array; order: number[] }[] = [];
   constructor(roots: THREE.Object3D[]) {
     const b = new THREE.Sphere();
@@ -195,13 +238,15 @@ export class PieceCuller {
   }
   /** all: every piece (the shadow map is drawn in this frame) */
   frame(planes: THREE.Plane[], eye: THREE.Vector3, all: boolean): void {
+    const P = this.planes, ex = eye.x, ey = eye.y, ez = eye.z;
+    planes.forEach((p, i) => { P[i * 4] = p.normal.x; P[i * 4 + 1] = p.normal.y; P[i * 4 + 2] = p.normal.z; P[i * 4 + 3] = p.constant; });
     for (const e of this.meshes) {
       const { m, balls, near, order } = e; order.length = 0;
       for (let i = 0, k = 0; k < balls.length; i++, k += 4) {
         const x = balls[k], y = balls[k + 1], z = balls[k + 2], r = balls[k + 3]; let see = true;
-        if (!all) for (let j = 0; j < 6; j++) { const p = planes[j], n = p.normal; if (n.x * x + n.y * y + n.z * z + p.constant < -r) { see = false; break; } }
+        if (!all) for (let j = 0; j < 24; j += 4) if (P[j] * x + P[j + 1] * y + P[j + 2] * z + P[j + 3] < -r) { see = false; break; }
         if (!see) continue;
-        const d = Math.hypot(x - eye.x, y - eye.y, z - eye.z); near[i] = d;
+        const d = (x - ex) * (x - ex) + (y - ey) * (y - ey) + (z - ez) * (z - ez); near[i] = d; // (squared: only compared)
         let at = order.length; order.push(i); // (few, and nearly in order: insertion)
         while (at > 0 && near[order[at - 1]] > d) { order[at] = order[at - 1]; at--; }
         order[at] = i;

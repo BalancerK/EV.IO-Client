@@ -373,6 +373,31 @@ try {
       }
       console.log("canvases:", JSON.stringify(await page.evaluate(() => [...document.querySelectorAll("canvas")].map((x) => { const s = getComputedStyle(x), r = x.getBoundingClientRect(); return `${x.id || x.className} ${x.width}x${x.height} shown ${Math.round(r.width)}x${Math.round(r.height)} ${s.display} ${s.visibility} o${s.opacity} z${s.zIndex}`; }))));
     }],
+    ["sweep", async () => {
+      // parts switched off one by one in one session, the full picture measured before each; standing still.
+      // EVIO_SWEEP: names, comma separated; EVIO_ROUNDS.
+      // Without a cap EVIO_UNCAPPED=1 is not enough: ev.io's own setting holds it at 288 (EVIO_SETTINGS='{"frameCap":2000}')
+      const all: Record<string, [object, string]> = {
+        noShadows: [{ shadows: false }, ""], noAA: [{ antialias: false }, ""],
+        noMap: [{ map: false }, ""], noEffects: [{ effects: false }, ""], noTags: [{ tags: false }, ""], noPickups: [{ pickups: false }, ""],
+        noHud: [{}, "#evio-client-hud{display:none!important}"], noPage: [{}, "body *{visibility:hidden!important}#evio-client-hud,#evio-client-label{display:none!important}"],
+      };
+      const names = (process.env.EVIO_SWEEP ?? Object.keys(all).join(",")).split(","), got = new Map<string, number[][]>();
+      const full = { shadows: true, antialias: true, map: true, effects: true, tags: true, pickups: true };
+      const measure = async (name: string, m: object, css: string) => {
+        // (only what changes is sent: setting shadows or anti-aliasing again can cost a rebuild)
+        await page.evaluate(([m, css]) => { const g = globalThis as any; let s = document.getElementById("lab-css"); if (!s) { s = document.createElement("style"); s.id = "lab-css"; document.documentElement.append(s); } s.textContent = css as string; g.__evioClient.perf(m); }, [m, css] as const);
+        await page.waitForTimeout(1300);
+        const seen: any[] = [], end = Date.now() + 2050; let last = await page.evaluate(() => (globalThis as any).__evioClient.stats.render);
+        while (Date.now() < end) { await page.waitForTimeout(150); const r = await page.evaluate(() => (globalThis as any).__evioClient.stats.render); if (r.fps !== last.fps || r.frameMs !== last.frameMs) { seen.push(r); last = r; } }
+        if (!seen.length) seen.push(last);
+        const mean = (k: string) => seen.reduce((s, r) => s + r[k], 0) / seen.length;
+        (got.get(name) ?? got.set(name, []).get(name)!).push([mean("fps"), mean("frameMs"), mean("drawCalls")]);
+      };
+      const back = (m: object) => Object.fromEntries(Object.keys(m).map((k) => [k, (full as any)[k]]));
+      for (let i = 0; i < Number(process.env.EVIO_ROUNDS ?? 1); i++) { let was: object = {}; for (const n of names) { await measure("full", back(was), ""); await measure(n, all[n][0], all[n][1]); was = all[n][0]; } await measure("full", back(was), ""); }
+      for (const [n, v] of got) console.log(`sweep ${n.padEnd(10)} fps ${v.map((x) => x[0].toFixed(0)).join(" ")} | worker ms ${v.map((x) => x[1].toFixed(2)).join(" ")} | draws ${v[0][2].toFixed(0)}`);
+    }],
     ["fps", async () => {
       // the same walk and turns for both clients; readings once a second
       // page frames: ev.io's (its requestAnimationFrame, counted alongside; while we play it sleeps)
