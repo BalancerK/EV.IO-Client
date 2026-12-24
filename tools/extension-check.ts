@@ -100,6 +100,8 @@ try {
   await page.waitForTimeout(1500);
   const boxes = await page.evaluate(() => Object.fromEntries(["evio-client-label", "evio-client-fps", "fps_div", "ping_div"].map((id) => { const d = document.getElementById(id), r = d?.getBoundingClientRect(); return [id, r && getComputedStyle(d!).display !== "none" ? [r.left, r.top, r.right, r.bottom].map(Math.round) : null]; })));
   const own = boxes["evio-client-label"];
+  const log = await page.locator("#evio-client-label").innerText();
+  check("F3 shows the graphics time, resolution and anti-aliasing", /graphics: (under [\d.]+ ms|time unknown) · \d+x\d+ \(\d+ %\) · anti-aliasing (on|off)/.test(log), log.split("\n")[1]);
   check("F3 shows it, below ev.io's lines", own && [boxes["evio-client-fps"], boxes["fps_div"], boxes["ping_div"]].every((b) => !b || b[3] <= own[1]), JSON.stringify(boxes));
   await snap("3-f3");
   await page.keyboard.down("KeyW"); await page.waitForTimeout(3000); await page.keyboard.up("KeyW");

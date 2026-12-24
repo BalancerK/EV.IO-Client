@@ -514,6 +514,8 @@ async function start() {
     if (config.player) placeLabel();
     if (config.player && (!debugOn || !gate.on)) return;
     label.textContent = `EV.IO Client · ${s ? `${s.backend} ${s.fps} fps ${s.frameMs} ms · ${s.map || "no map"} · ${s.players} players · ${s.status}` : "starting"}` +
+      // (the card's time is read about 3 ms too high, see GpuTimer: an upper limit)
+      (s?.resolution ? `\ngraphics: ${s.gpuFrameMs === undefined ? "time unknown" : `under ${s.gpuFrameMs} ms`} · ${s.resolution[1]}x${s.resolution[2]} (${Math.round(s.resolution[0] * 100)} %) · anti-aliasing ${s.antialias ? "on" : "off"}` : "") +
       (l ? `\nlive: ${l.packets} packets · scans stopped ${l.scansStopped} · you ${l.localId ?? "?"}` : "\nlive: waiting for the game socket") + (config.player ? "   [F3]" : "   [F9]") +
       (gate.on && takeoverStats ? `\nplaying: tick ${takeoverStats.localTick} · ${takeoverStats.predicted} predicted · ${takeoverStats.corrections}/${takeoverStats.checked} corrected · max ${takeoverStats.maxError} m   [F8 give back]` : `\n${takeoverNote || (auto ? "ev.io plays: starting" : "F8: play with this client")}`);
   };
