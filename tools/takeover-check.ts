@@ -292,15 +292,21 @@ try {
       // EVIO_PERF_SET='{"shadows":false}': a part of our drawing switched off for the measurement
       if (process.env.EVIO_PERF_SET && !baseline) { await page.evaluate((m) => (globalThis as any).__evioClient.perf(m), JSON.parse(process.env.EVIO_PERF_SET)); await page.waitForTimeout(500); }
       const cpu0 = process.env.EVIO_CPU === "1" ? await cpuByRole() : null;
-      const f0 = await frames(), t0 = Date.now(), fps: number[] = [], ms: number[] = [];
+      const f0 = await frames(), t0 = Date.now(), fps: number[] = [], ms: number[] = [], each: string[] = [];
       await page.keyboard.down("KeyW");
       for (let i = 0; i < 8; i++) {
         await turn(i % 2 ? -150 : 150);
         await page.waitForTimeout(800);
         const r = (await frames()).render;
         if (r && i > 0) { fps.push(r.fps); ms.push(r.frameMs); }
+        if (r) { const x = r as any; each.push(`${((Date.now() - t0) / 1000).toFixed(1)}s ${x.fps} fps, gap ${x.gapMax}, work ${x.workMax}, frame ${x.frameMs}, card ${x.gpuFrameMs}, draws ${x.drawCalls}, files ${x.fetchedFiles}, aa ${x.antialias}, size ${x.resolution?.[0]}`); }
       }
       await page.keyboard.up("KeyW");
+      if (!baseline) {
+        console.log("each second:\n  " + each.join("\n  "));
+        const late = await page.evaluate((t) => { const r = (globalThis as any).__evioClient.stats.render; return { stalls: (r?.stalls ?? []).filter((x: any) => x.at >= t), built: (r?.built ?? []).filter((x: any) => x[0] >= t) }; }, t0);
+        console.log("late frames:", late.stalls.map((x: any) => `${((x.at - t0) / 1000).toFixed(1)}s gap ${x.gap} work ${x.work} busy ${x.busy} gpu ${x.gpu} shaders ${x.shaders}`).join(" | ") || "none", " built:", late.built.map((x: any) => `${((x[0] - t0) / 1000).toFixed(1)}s ${x[1]}`).join(" | ").slice(0, 600) || "none");
+      }
       const f1 = await frames(), s = (Date.now() - t0) / 1000;
       if (cpu0) {
         // CPU time per second of the walk, per role (1000 ms/s = one core busy)
@@ -511,6 +517,18 @@ try {
       for (let i = 0; i < 10 && !(await state(page)).on; i++) await page.waitForTimeout(500);
       for (let i = 0; i < 10 && (await state(page)).lock !== "evio-client-canvas"; i++) { await page.mouse.click(640, 360); await page.waitForTimeout(300); }
       console.log("fault: taken over again:", (await state(page)).on);
+    }],
+    ["cardlost", async () => {
+      // the graphics process dies in play (a driver reset): does our picture come back, or the game go to ev.io?
+      const at = () => page.evaluate(() => { const c = (globalThis as any).__evioClient; return { on: c.gate?.on, fps: c.stats.render?.fps, note: c.stats.note, error: String((globalThis as any).__evioClientError ?? "").slice(0, 200) }; }).catch((e) => "no answer: " + String(e).slice(0, 100));
+      console.log("cardlost before:", JSON.stringify(await at()), (await state(page)).on);
+      const b = (await ctx.browser()?.newBrowserCDPSession()) ?? (await ctx.newCDPSession(page));
+      await b.send("Browser.crashGpuProcess" as any).catch((e: unknown) => console.log("cardlost crash call:", String(e).slice(0, 150)));
+      for (const ms of [1000, 3000, 5000]) {
+        await page.waitForTimeout(ms);
+        console.log(`cardlost +${ms} ms:`, JSON.stringify(await at()), "playing", (await state(page).catch(() => null))?.on);
+        await page.screenshot({ path: path.join(outDir, `takeover-cardlost-${ms}.png`), timeout: 5000 }).catch((e) => console.log("no picture:", String(e).slice(0, 80)));
+      }
     }],
     ["ship", async () => {
       // step 3.7b / M3 close-out: battle royale (EVIO_START_MODE=last_man_standing). We stay on the ship

@@ -220,6 +220,11 @@ export interface PlayerFrame {
   unarmed?: boolean; /** the room's tick length (ms) */ tickMs?: number;
 }
 
+/** An object whose world matrices (and its children's) three leaves alone while `still` says so, unless it is forced to. */
+export function updatesUnless(o: THREE.Object3D, still: () => boolean): void {
+  o.updateMatrixWorld = (force) => { if (force || !still()) THREE.Object3D.prototype.updateMatrixWorld.call(o, force); };
+}
+
 export class CharacterInstance {
   readonly object: THREE.Object3D;
   private readonly mixer: THREE.AnimationMixer;
@@ -240,6 +245,7 @@ export class CharacterInstance {
   constructor(template: CharacterTemplate, zombie: boolean) {
     this.object = cloneSkinned(template.object);
     this.ragdollSpec = template.ragdoll;
+    updatesUnless(this.object, () => this.resting);
     if (template.feet) {
       const a = this.object.getObjectByName(template.feet[0]), b = this.object.getObjectByName(template.feet[1]);
       if (a && b) this.feet = [a, b];
@@ -264,6 +270,8 @@ export class CharacterInstance {
   private ts(name: string, v: number) { this.actions[name]?.setEffectiveTimeScale(v); }
   private nullWeights() { for (const set of [STAND, CROUCH] as Names[]) for (const n of Object.values(set)) this.w(n, 0); }
 
+  /** Not on the screen: its bones' world matrices are left as they are (getWorldPosition works them out itself). */
+  resting = false;
   private pendingDt = 0;
   /**
    * f: local tick + lerp (ticks); dt: seconds since the last frame; timeScale: room time scale.

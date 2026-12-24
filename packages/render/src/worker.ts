@@ -11,7 +11,7 @@ import { parseColorShaders, shaderName, type ColorShader } from "../../world/src
 import { MuzzleFlashes } from "./muzzle-flash.ts";
 import { IMPULSE, Ragdoll, type RagdollImpulse } from "./ragdoll.ts";
 import { CollisionWorld, collisionTriangles } from "../../world/src/collision.ts";
-import { buildCharacterTemplate, CharacterInstance, SLIDE_SPEED_THRESHOLD, type CharacterTemplate, type PlayerFrame } from "./character.ts";
+import { buildCharacterTemplate, CharacterInstance, SLIDE_SPEED_THRESHOLD, type CharacterTemplate, type PlayerFrame, updatesUnless } from "./character.ts";
 import { applyLegacyColour, GAME, LAYER, setLayer } from "./look.ts";
 import { buildMapScene, decodeMapImages, type MapImages, type MapScene } from "./map-scene.ts";
 import type { Shading } from "./materials.ts";
@@ -99,6 +99,9 @@ const DEFAULT_ANIM = "/sites/default/files/animations/male_2.evanim";
 let renderer: THREE.WebGPURenderer;
 let backend = "starting";
 const scene = new THREE.Scene();
+// It never moves: worked out again every frame (three's default) it makes three do the same for everything in it, the
+// whole map and every bone (0.1 ms of 2.4 a frame on a Radeon 780M). What moves is still seen by itself
+scene.matrixAutoUpdate = false;
 const camera = new THREE.PerspectiveCamera(GAME.DEFAULT_FOV, 1, 0.1, GAME.DEFAULT_CAMERA_FAR);
 camera.layers.enable(LAYER.PLAYERS);
 camera.rotation.order = "YXZ";
@@ -354,7 +357,7 @@ function deadBody(r: RosterEntry, c: CharacterInstance, p: PlayerFrame, o: numbe
       } catch { d.ragdoll = null; }
     }
   }
-  c.object.visible = !d.hidden;
+  c.object.visible = !d.hidden; c.resting = d.hidden;
   if (d.ragdoll && !(d.shock && cur![o + P.TICKS_SINCE_DEATH] < 22)) d.ragdoll.frame(timeScale, dt);
   return !d.hidden;
 }
@@ -494,7 +497,12 @@ function fetchBytes(path: string): Promise<Uint8Array> {
   return raw ? raw.bytes(path) : Promise.reject(new Error("not started"));
 }
 const billboards = new Billboards(fetchBytes);
-const pathOf = (url: string) => { try { return new URL(url, "https://ev.io").pathname; } catch { return url; } };
+const paths = new Map<string, string>(); // (asked for every weapon and skin in every frame)
+const pathOf = (url: string) => {
+  let p = paths.get(url);
+  if (p === undefined) { try { p = new URL(url, "https://ev.io").pathname; } catch { p = url; } paths.set(url, p); }
+  return p;
+};
 
 // A map's file read, parsed, its collision grid built and its images decoded: none of it needs the
 // renderer, so a map named while the renderer starts is prepared meanwhile.
@@ -582,6 +590,7 @@ async function loadMap(url: string, name: string) {
   mapLights = built.lights.map((l) => ({ light: l, base: l.intensity, directional: (l as THREE.DirectionalLight).isDirectionalLight === true })); lightning = 0;
   sky = null;
   scene.add(built.model);
+  built.model.updateMatrixWorld(true); updatesUnless(built.model, () => true); // (nothing in a map moves: battle royale's ship is only taken out)
   viewModel.setLights(built.lights, built.shading.inverseStrength);
   for (const l of built.lights) { scene.add(l); const t = (l as THREE.DirectionalLight).target; if (t) { scene.add(t); mapObjects.push(t); } }
   scene.fogNode = built.fogNode; mapScene = built; brView = null; ship = null; shipDoors = []; shipTaken = [];
@@ -983,11 +992,14 @@ let updateMsSum = 0;
 // hidden) needs no pose until it is seen again; on screen, far ones are posed less often.
 const viewFrustum = new THREE.Frustum(), viewMatrix = new THREE.Matrix4(), bodySphere = new THREE.Sphere();
 const POSE_NEAR = 20, POSE_MID = 50; // metres: every frame / at most 60 Hz / at most 30 Hz beyond
-function poseInterval(c: CharacterInstance, scale: number): number {
-  if (!c.object.visible) return Infinity;
+function inView(c: CharacterInstance, scale: number): boolean {
+  if (!c.object.visible) return false;
   bodySphere.center.copy(c.object.position); bodySphere.center.y += 1.4 * scale;
   bodySphere.radius = 2.5 * scale;
-  if (!viewFrustum.intersectsSphere(bodySphere)) return Infinity;
+  return viewFrustum.intersectsSphere(bodySphere);
+}
+function poseInterval(c: CharacterInstance, scale: number): number {
+  if (!inView(c, scale)) return Infinity;
   const d = bodySphere.center.distanceTo(camera.position);
   return d < POSE_NEAR ? 0 : d < POSE_MID ? 1 / 60 : 1 / 30;
 }
@@ -1145,7 +1157,7 @@ function render() {
     if (c && alive) dropDeath(c);
     if (!p || !alive || !drawPlayers) {
       if (p && !alive && revives && r.team === local!.team) marks?.deadTeammate(r.id, markV.set(p.x, p.y, p.z), f);
-      if (p) queueTag(r, p.x, p.y, p.z, t); if (c) { if (!alive) dropDeath(c); c.object.visible = false; effects?.feet(c, c.feet, 0, 0, 1, timeScale, false); } continue; }
+      if (p) queueTag(r, p.x, p.y, p.z, t); if (c) { if (!alive) dropDeath(c); c.object.visible = false; c.resting = true; effects?.feet(c, c.feet, 0, 0, 1, timeScale, false); } continue; }
     if (r === followed) eye = { ...p };
     ensureCharacter(r.slot, r.id, p.zombie);
     if (!c) { queueTag(r, p.x, p.y, p.z, t); continue; }
@@ -1154,7 +1166,8 @@ function render() {
     const o = HEADER + r.slot * PLAYER_STRIDE;
     effects?.feet(c, c.feet, cur![o + P.TICKS_SINCE_LAST_JUMP], t % 1, p.scale, timeScale, c.object.visible);
     const u0 = performance.now();
-    c.update(p, f, dt, timeScale, poseInterval(c, p.scale));
+    const every = poseInterval(c, p.scale);
+    c.update(p, f, dt, timeScale, every); c.resting = every === Infinity;
     updateMsSum += performance.now() - u0;
     if (marks) {
       const seen = c.object.visible, ownEye = mode === "first" && r === followed && !ownThird;
@@ -1369,6 +1382,10 @@ function render() {
     trace.rows.push([performance.timeOrigin + now, camera.position.x, camera.position.y, camera.position.z, camera.rotation.y, ...(other ?? [])]);
     if (trace.rows.length >= trace.frames) { post({ type: "trace", rows: trace.rows } as any); trace = null; }
   }
+  // a body the turned camera has just reached: it rested by last frame's view, and would be drawn a frame late
+  viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  viewFrustum.setFromProjectionMatrix(viewMatrix, renderer.coordinateSystem);
+  for (const c of characters.values()) if (c.resting && inView(c, c.object.scale.y)) c.resting = false;
   renderer.render(scene, camera);
   if (gunShown) viewModel.render(renderer, camera); else viewModel.hide();
   minimap.render(renderer, cssW, cssH);
@@ -1380,8 +1397,6 @@ function render() {
   if (r1 - now > 50 && r1 < 20000) (timeline.long ??= []).push([Math.round(now), Math.round(r1 - now)]);
   if (status === "map ready") mark("firstMapFrame");
   if (characters.size) mark("firstPlayerFrame");
-  viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-  viewFrustum.setFromProjectionMatrix(viewMatrix, renderer.coordinateSystem);
   renderMsSum += r1 - r0; frameMsSum += r1 - now;
   if (frameStartAt) gapMax = Math.max(gapMax, now - frameStartAt);
   stalls?.frame(now, frameStartAt ? now - frameStartAt : 0, lastWork); lastWork = r1 - now; stalls?.submitted(); gpuTimer?.submitted();
