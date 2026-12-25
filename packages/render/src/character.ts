@@ -10,10 +10,11 @@ import type { AnimationFile, Material, SkinnedModel } from "../../assets/src/evf
 import { buildMaterial, buildMaterialEx, type Shading } from "./materials.ts";
 import { applyColorShader, skinMeshOrder, type ColorShader } from "../../world/src/color-shaders.ts";
 import { decodeTextures } from "./textures.ts";
+import { flatten, PoseMixer, type FlatClips } from "./poses.ts";
 
 /** feet: the bone names of the two feet (ev.io: the last bone of each ragdoll limb named "foot"). */
 /** ragdoll: the animation file's ragdoll root bone and limbs (bone names, shoulder or hip first). */
-export interface CharacterTemplate { object: THREE.Object3D; clips: THREE.AnimationClip[]; feet: [string, string] | null; ragdoll: { root: string; limbs: string[][] } | null }
+export interface CharacterTemplate { object: THREE.Object3D; clips: FlatClips; feet: [string, string] | null; ragdoll: { root: string; limbs: string[][] } | null }
 
 const PROPS = ["position[x]", "position[y]", "position[z]", "quaternion[x]", "quaternion[y]", "quaternion[z]", "quaternion[w]", "scale[x]", "scale[y]", "scale[z]"];
 
@@ -168,7 +169,7 @@ export async function buildCharacterTemplate(skin: SkinnedModel, anim: Animation
   skin.transforms.forEach((t, i) => { if (t.meshIndex >= 0) groups[i].add(meshes[t.meshIndex]); });
   root.scale.x = -1;
 
-  const clips = buildClips(anim);
+  const clips = flatten(buildClips(anim));
   const feet = (anim.ragdollLimbs ?? []).map((l) => l[l.length - 1]).filter((n) => n?.toLowerCase().includes("foot"));
   const ragdoll = anim.ragdollRootName && anim.ragdollLimbs?.length === 4 ? { root: anim.ragdollRootName, limbs: anim.ragdollLimbs } : null;
   return { object: root, clips, feet: feet.length >= 2 ? [feet[0], feet[1]] : null, ragdoll };
@@ -203,10 +204,10 @@ const GLIDING_THRESHOLD = 1.4, MAX_FALL_SPEED = 1.6;
 export const SLIDE_SPEED_THRESHOLD = 1.1;
 
 class LowPassFilter {
-  private readonly buf: number[]; private i = 0;
-  constructor(n: number) { this.buf = new Array(n).fill(0); }
+  private readonly buf: Float64Array; private i = 0;
+  constructor(n: number) { this.buf = new Float64Array(n); }
   push(v: number) { this.buf[this.i] = v; this.i = (this.i + 1) % this.buf.length; }
-  sample() { let s = 0; for (const v of this.buf) s += v; return s / this.buf.length; }
+  sample() { let s = 0; for (let k = 0; k < this.buf.length; k++) s += this.buf[k]; return s / this.buf.length; }
 }
 
 /** What the controller needs from one interpolated player. */
@@ -227,8 +228,8 @@ export function updatesUnless(o: THREE.Object3D, still: () => boolean): void {
 
 export class CharacterInstance {
   readonly object: THREE.Object3D;
-  private readonly mixer: THREE.AnimationMixer;
-  private readonly actions: Record<string, THREE.AnimationAction> = {};
+  private readonly mixer: PoseMixer;
+  private readonly actions: Record<string, THREE.AnimationAction>;
   private readonly lpfX = new LowPassFilter(30);
   private readonly lpfZ = new LowPassFilter(30);
   private lastCrouchState = false;
@@ -250,8 +251,9 @@ export class CharacterInstance {
       const a = this.object.getObjectByName(template.feet[0]), b = this.object.getObjectByName(template.feet[1]);
       if (a && b) this.feet = [a, b];
     }
-    this.mixer = new THREE.AnimationMixer(this.object);
-    for (const c of template.clips) this.actions[c.name] = this.mixer.clipAction(c);
+    this.mixer = new PoseMixer(this.object, template.clips);
+    this.actions = this.mixer.actions;
+    this.posed = [...new Set([STAND, CROUCH].flatMap((s) => Object.values(s)))].map((n) => this.actions[n]).filter((a) => !!a);
     for (const set of [STAND, CROUCH] as Names[]) {
       for (const [k, name] of Object.entries(set)) {
         const a = this.actions[name];
@@ -268,7 +270,9 @@ export class CharacterInstance {
   private w(name: string, v: number) { this.actions[name]?.setEffectiveWeight(v); }
   private gw(name: string) { return this.actions[name]?.getEffectiveWeight() ?? 0; }
   private ts(name: string, v: number) { this.actions[name]?.setEffectiveTimeScale(v); }
-  private nullWeights() { for (const set of [STAND, CROUCH] as Names[]) for (const n of Object.values(set)) this.w(n, 0); }
+  /** the actions of STAND and CROUCH (up to three times a frame for each player: a plain list, once) */
+  private readonly posed: THREE.AnimationAction[];
+  private nullWeights() { for (let i = 0; i < this.posed.length; i++) this.posed[i].setEffectiveWeight(0); }
 
   /** Not on the screen: its bones' world matrices are left as they are (getWorldPosition works them out itself). */
   resting = false;
@@ -377,7 +381,7 @@ export class CharacterInstance {
       a.setEffectiveWeight(1); a.setEffectiveTimeScale(2);
     } else { a.setEffectiveWeight(0); a.stop(); }
   }
-  /** perf: time spent in AnimationMixer.update, all characters (reset by the reader) */
+  /** perf: time spent in the poses (poses.ts), all characters (reset by the reader) */
   static mixerMs = 0;
 
   private walk(speed: number, angle: number, pitch: number, W: number, H: number, sword: boolean, sprint: boolean, scale: number) {
@@ -438,5 +442,5 @@ export class CharacterInstance {
     }
   }
 
-  dispose(): void { this.mixer.stopAllAction(); this.object.removeFromParent(); }
+  dispose(): void { this.mixer.dispose(); this.object.removeFromParent(); }
 }
