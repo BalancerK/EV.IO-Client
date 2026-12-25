@@ -61,6 +61,10 @@ export function keyLabel(action: number, keyCodeToActionMap: Record<string, numb
   return "";
 }
 
+/** the HUD's canvases, the last on top (what each shows: PARTS in worker.ts) */
+export const HUD_PARTS = ["abilities", "bars", "weapons", "ammo", "top", "alive", "caption", "prompt", "flash"] as const;
+export type HudPart = (typeof HUD_PARTS)[number];
+
 export interface HudCard { id: number; fill: number; count: number }
 /** tier: its card's colour (1 to 4), only in modes with weapon tiers */
 export interface HudWeapon { id: number; ammo: string; active: boolean; tier?: number }

@@ -29,7 +29,8 @@ import { installFrameThrottle } from "../../packages/client/src/frame-throttle.t
 import { GameAudio, silenceEvioDoubles, soundsBase } from "../../packages/client/src/audio.ts";
 import { ScreenEffects } from "./screen-effects.ts";
 import type { RenderIn, RenderStats } from "../../packages/render/src/worker.ts";
-import type { HudIn } from "../../packages/hud/src/worker.ts";
+import type { HudIn, HudOut } from "../../packages/hud/src/worker.ts";
+import { HUD_PARTS, type HudPart } from "../../packages/hud/src/state.ts";
 import { ABILITIES } from "../../packages/hud/src/state.ts";
 import { addToResults, type Tally } from "../../packages/client/src/match-stats.ts";
 import { pickLanguage, readPhrases } from "../../packages/client/src/phrases.ts";
@@ -69,6 +70,8 @@ let renderStats: RenderStats | null = null, liveStats: any = null;
 // our sounds while we play (step 3.6), at ev.io's master volume (its default 0.5 if Howler is hidden)
 let viewSettings = readViewSettings(null);
 const screenFx = new ScreenEffects(document);
+/** we were hit, from these angles: the render worker draws the arcs */
+let hitFrom: (angles: number[]) => void = () => { /* no render worker yet */ };
 // ev.io's line under its minimap (its own style, mini_map_view_full); hidden on the full map
 // (ev.io's own line, there when its minimap was, is hidden while we play: see raise)
 let helpSpan: HTMLSpanElement | null = null;
@@ -165,7 +168,7 @@ async function start() {
     else if (ev.data.type === "weapon") reader.weaponId = ev.data.id;
     else if (ev.data.type === "usable") reader.usable = new Set(ev.data.list);
     else if (ev.data.type === "screen") {
-      for (const a of ev.data.shots ?? []) screenFx.shotFrom(a);
+      if (ev.data.shots?.length) hitFrom(ev.data.shots);
       if (ev.data.outside !== undefined) screenFx.setOutsideZone(ev.data.outside);
       if (ev.data.zombie !== undefined) screenFx.setZombie(ev.data.zombie);
     }
@@ -182,7 +185,8 @@ async function start() {
   // started at document start: the workers can be ready before the page has its document
   while (!document.documentElement) await new Promise((r) => setTimeout(r, 10));
   // the HUD (M3 step 3.5): its own canvas and worker over our drawing, shown while we play
-  const hudCanvas = document.createElement("canvas");
+  // the HUD: a small canvas for each part of it, placed by the HUD worker (packages/hud/src/worker.ts)
+  const hudCanvas = document.createElement("div");
   hudCanvas.id = "evio-client-hud";
   Object.assign(hudCanvas.style, { position: "fixed", left: "0", top: "0", width: "100vw", height: "100vh", zIndex: "2147483646", pointerEvents: "none", display: "none" });
   // ev.io's own page HUD that changes only on events, raised over our drawing while we play (step
@@ -622,14 +626,24 @@ async function start() {
   }
 
   const send = (m: RenderIn, t: Transferable[] = []) => render.postMessage(m, t);
+  hitFrom = (angles) => send({ type: "hitFrom", angles });
   const sendHud = (m: HudIn, t: Transferable[] = []) => hud?.postMessage(m, t);
   onSocket = passiveCamera; passiveCamera();
-  // damage numbers: placed by the render worker, drawn by the HUD worker
+  // the spectator caption: from the render worker
   const numbersChannel = hud ? new MessageChannel() : null;
   if (hud) {
     const hudChannel = new MessageChannel(), hudSize = () => ({ w: Math.max(1, innerWidth), h: Math.max(1, innerHeight), dpr: Math.min(devicePixelRatio, 2) });
-    const off = hudCanvas.transferControlToOffscreen();
-    sendHud({ type: "init", canvas: off, ...hudSize(), port: hudChannel.port1, render: numbersChannel!.port2 }, [off, hudChannel.port1, numbersChannel!.port2]);
+    const made = new Map(HUD_PARTS.map((name) => {
+      const c = document.createElement("canvas");
+      Object.assign(c.style, { position: "absolute", display: "none" }); hudCanvas.append(c);
+      return [name, c] as const;
+    }));
+    const offs = Object.fromEntries([...made].map(([name, c]) => [name, c.transferControlToOffscreen()])) as Record<HudPart, OffscreenCanvas>;
+    hud.addEventListener("message", (ev: MessageEvent<HudOut>) => {
+      if (ev.data?.type !== "place") return;
+      for (const [name, b] of Object.entries(ev.data.parts)) Object.assign(made.get(name as HudPart)!.style, b ? { display: "block", left: b[0] + "px", top: b[1] + "px", width: b[2] + "px", height: b[3] + "px" } : { display: "none" });
+    });
+    sendHud({ type: "init", canvases: offs, ...hudSize(), port: hudChannel.port1, render: numbersChannel!.port2 }, [...Object.values(offs), hudChannel.port1, numbersChannel!.port2]);
     net.postMessage({ type: "hud", port: hudChannel.port2 }, [hudChannel.port2]);
     addEventListener("resize", () => sendHud({ type: "size", ...hudSize() }));
     void hudImages().then((m) => sendHud(m, [...Object.values(m.abilities).flatMap((a) => [a.l0, a.l1]), ...(m.bullets ? [m.bullets] : [])])).catch(() => {});

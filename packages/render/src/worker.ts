@@ -49,6 +49,7 @@ import { WEAPON_SKIN_FIELDS } from "../../world/src/weapons.ts";
 import { weaponSpread } from "../../client/src/spread.ts";
 import { crosshairState, sameCrosshair, type CrosshairMessage } from "../../client/src/crosshair.ts";
 import { placeNumber, type DamageNumber, type ScreenNumber } from "../../world/src/damage-numbers.ts";
+import { ScreenMarks, type ReloadMessage } from "./screen-marks.ts";
 
 export interface InitMessage {
   type: "init"; /** ev.io's "Enable Anti-aliasing" (on if not given) */ antialias?: boolean; /** keep a log of late frames and their causes (stall-log.ts) */ diagnose?: boolean; canvas: OffscreenCanvas; width: number; height: number; dpr: number;
@@ -59,14 +60,14 @@ export interface InitMessage {
   mapOverride?: string;
   /** Use the raw asset cache (default true; the UI Enhancer's "evioAssetCache" setting). */
   rawCache?: boolean;
-  /** to the HUD worker: the damage numbers' places each frame while any shows (step 3.5b) */
+  /** to the HUD worker: the spectator caption */
   hud?: MessagePort;
 }
-/** To the HUD worker: the damage numbers on the screen this frame (an empty list: none left). */
-export interface NumbersMessage { type: "numbers"; list: ScreenNumber[] }
 /** ev.io's spectator caption (step 3.7b): null when not spectating; name "" on the free camera; freeKey: whether P offers the free camera;
  * health: the followed player's (0-1; null on the free camera), the only bar ev.io's HUD shows while spectating. */
 export interface SpectatingMessage { type: "spectating"; caption: { name: string; freeKey: boolean; health: number | null } | null }
+/** We were hit: the angles from our yaw to whoever did it (the red arcs, screen-marks.ts). */
+export interface HitFromMessage { type: "hitFrom"; angles: number[] }
 export interface ResizeMessage { type: "resize"; width: number; height: number; dpr: number }
 export interface CameraPose { position: [number, number, number]; quaternion: [number, number, number, number]; fov: number }
 export interface CameraMessage { type: "camera"; mode?: "follow" | "first" | "free"; next?: number; dx?: number; dy?: number; zoom?: number; move?: [number, number, number]; pose?: CameraPose | null; players?: boolean; weapons?: boolean; tags?: boolean }
@@ -90,7 +91,7 @@ export interface TraceMessage { type: "trace"; frames: number }
 export interface AvatarsMessage { type: "avatars"; present: string[]; added: { id: string; picture: ImageBitmap }[] }
 /** Whether to ask the page for new input after every drawn frame (it draws fewer than we do: see input-feed.ts) */
 export interface FeedMessage { type: "feed"; on: boolean }
-export type RenderIn = FeedMessage | AvatarsMessage | InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage | TraceMessage | FullMapMessage;
+export type RenderIn = FeedMessage | AvatarsMessage | InitMessage | ResizeMessage | CameraMessage | ProbeMessage | PerfMessage | ViewMessage | DrawMessage | TraceMessage | FullMapMessage | HitFromMessage;
 /** frameMs: worker CPU per frame, all of it; renderMs: the render call alone; gpuMs: GPU time per frame (gpuTiming). */
 export interface RenderStats {
   /** anti-aliasing now */ antialias?: boolean; type: "stats"; /** pixel ratio, width, height drawn */ resolution?: number[]; gpuFrameMs?: number; stalls?: Stall[]; mapSteps?: [string, number][]; built?: [number, string][];
@@ -457,7 +458,9 @@ const pendingMyHits: number[] = [];
 const meleeFrame: MeleeFrame = { alive: false, melee: false, singleHand: false, ticksSinceLastShot: 99, tickExact: 0 };
 const ownShots: number[] = [];
 // damage numbers (step 3.5b): the server's queued until the view reaches their state; ours at once
-let hudPort: MessagePort | null = null, numbersShown = false, cssW = 1, cssH = 1;
+let hudPort: MessagePort | null = null, cssW = 1, cssH = 1;
+let screenMarks: ScreenMarks | null = null, reloadRing: ReloadMessage["ring"] = null;
+const shownNumbers: ScreenNumber[] = [];
 const pendingNumbers: { tick: number; list: ServerNumber[] }[] = [];
 const liveNumbers: { n: DamageNumber; at: number; angle: number }[] = [];
 const numberFrustum = new THREE.Frustum(), numberMatrix = new THREE.Matrix4(), numberPos = new THREE.Vector3();
@@ -1055,8 +1058,7 @@ function addNumber(n: DamageNumber) {
 }
 /**
  * The damage numbers: the server's whose state the view reached (if the camera sees the target's
- * middle), then every live one placed on the screen and sent to the HUD worker, which draws them;
- * an empty list once the last is gone.
+ * middle), then every live one placed on the screen, for screen-marks.ts to draw.
  */
 function drawNumbers() {
   const shown = cur ? cur[0] : -Infinity;
@@ -1067,18 +1069,17 @@ function drawNumbers() {
       addNumber(s.n);
     }
   }
-  if (!liveNumbers.length && !numbersShown) return;
+  shownNumbers.length = 0;
+  if (!liveNumbers.length) return;
   camera.updateMatrixWorld();
-  const now = performance.now(), list: ScreenNumber[] = [];
+  const now = performance.now();
   for (let i = liveNumbers.length - 1; i >= 0; i--) {
     const { n, at, angle } = liveNumbers[i];
     const dist = numberPos.set(n.x, n.y, n.z).distanceTo(camera.position);
     numberPos.project(camera);
     const placed = numberPos.z < 1 ? placeNumber(n, numberPos.x, numberPos.y, Math.max(dist, 0.1), camera.fov, cssW, cssH, now - at, angle) : null;
-    if (placed) list.push(placed); else if (now - at > 600) liveNumbers.splice(i, 1);
+    if (placed) shownNumbers.push(placed); else if (now - at > 600) liveNumbers.splice(i, 1);
   }
-  hudPort!.postMessage({ type: "numbers", list } satisfies NumbersMessage);
-  numbersShown = list.length > 0;
 }
 
 function drawBullets(b: Bullets, now: number, timeScale: number, takingOver: boolean, followedId: string | undefined) {
@@ -1452,6 +1453,7 @@ function render() {
   viewFrustum.setFromProjectionMatrix(viewMatrix, renderer.coordinateSystem);
   for (const c of characters.values()) if (c.resting && inView(c, c.object.scale.y)) c.resting = false;
   mapScene?.cull(viewFrustum.planes, camera.position);
+  screenMarks?.frame(shownNumbers, reloadRing, performance.now(), cssW, cssH, gunShown);
   renderer.render(scene, camera);
   if (gunShown) viewModel.render(renderer, camera); else viewModel.hide();
   minimap.render(renderer, cssW, cssH);
@@ -1518,7 +1520,7 @@ const mark = (name: string) => { timeline[name] ??= Math.round(performance.now()
 async function init(m: InitMessage) {
   mark("init");
   assetBase = m.assetBase;
-  hudPort = m.hud ?? null; cssW = m.width; cssH = m.height;
+  hudPort = m.hud ?? null; if (hudPort) hudPort.onmessage = (e: MessageEvent<ReloadMessage>) => { if (e.data?.type === "reload") reloadRing = e.data.ring; }; cssW = m.width; cssH = m.height;
   raw = new RawCache((p) => assetBase + p, m.rawCache !== false);
   mapOverride = m.mapOverride ?? "";
   // while the renderer starts (up to seconds): keep the world's messages, and fetch what they name
@@ -1563,7 +1565,7 @@ async function init(m: InitMessage) {
   projectiles = new Projectiles(scene, fetchBytes, weaponTemplate);
   if (pendingLooks) { projectiles.looks = pendingLooks; pendingLooks = null; }
   loadPublicTexture(fetchBytes, "muzzleflash.png").then((t) => viewModel.setFlashTexture(t)).catch(() => { /* no flash */ });
-  tags = new NameTags(scene);
+  tags = new NameTags(scene); screenMarks = new ScreenMarks(scene, viewModel.scene);
   scene.add(camera); // its children (melee sprites) are drawn with the world
   melee = new MeleeEffects(camera, fetchBytes);
   previews = new AbilityPreviews(scene);
@@ -1597,6 +1599,7 @@ function resize(w: number, h: number, dpr: number) {
  */
 function setAntialias(on: boolean) {
   if (backend === "WebGPU") (renderer as unknown as { _samples: number })._samples = on ? 4 : 0;
+  screenMarks?.again();
 }
 
 /** The map's shadows on or off (a map built with them off gets them with the next map, as in ev.io). */
@@ -1612,12 +1615,14 @@ function setShadows(on: boolean) {
   // three ends the shadow's images when it goes off, but keeps the shaders made for them with whatever was out of
   // view meanwhile, and takes them again when it comes back: all shaders are made anew instead
   if (switched) (renderer as unknown as { contextNode: { needsUpdate: boolean } }).contextNode.needsUpdate = true;
+  if (switched) screenMarks?.again();
 }
 
 self.onmessage = (e: MessageEvent<RenderIn>) => {
   const m = e.data;
   if (m.type === "init") init(m).catch((err) => post({ type: "error", message: String(err?.stack ?? err) }));
   else if (m.type === "resize") resize(m.width, m.height, m.dpr);
+  else if (m.type === "hitFrom") { for (const a of m.angles) screenMarks?.shotFrom(a, performance.now()); }
   else if (m.type === "fullMap") fullMapDown = m.down;
   else if (m.type === "draw") { drawOn = m.on; redraw = true; loop(); }
   else if (m.type === "perf") {
