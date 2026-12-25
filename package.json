@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "description": "Unofficial worker-threaded ev.io client",
+  "author": "BalancerK",
+  "license": "MIT",
   "engines": {
     "node": ">=24"
   },

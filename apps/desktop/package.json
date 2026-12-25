@@ -1,7 +1,7 @@
 {
   "name": "evio-client-desktop",
   "productName": "EV.IO Client",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "main": "src/main.js",
@@ -11,6 +11,7 @@
     "electron-builder": "^26.18.0"
   },
   "author": "BalancerK",
+  "license": "MIT",
   "scripts": {
     "start": "electron .",
     "prepare:app": "node build.mjs",
@@ -37,6 +38,12 @@
       {
         "from": "build/extension",
         "to": "extension"
+      }
+    ],
+    "extraFiles": [
+      {
+        "from": "../../LICENSE",
+        "to": "LICENSE.txt"
       }
     ],
     "asar": true,
