@@ -57,7 +57,8 @@ export class Minimap {
     const turned = (v: any) => vec2(sc.y.mul(v.x).sub(sc.x.mul(v.y)), sc.x.mul(v.x).add(sc.y.mul(v.y)));
     const playerUvFull = player.xy.mul(invSize).add(0.5);
     const mapUv = mix(turned(pUv).add(0.5).add(player.xy.mul(invSize)), uv(), full);
-    let color: any = this.map.sample(mapUv).rgb;
+    // (a rendered picture's first row is its top one here, ev.io's its bottom one: without the turn the map is upside down)
+    let color: any = this.map.sample(vec2(mapUv.x, float(1).sub(mapUv.y))).rgb;
     // outside the zone: ev.io adds 0.5 × (162, 0, 255) (unnormalised: red and blue saturate)
     const outside = smoothstep(cur.z, cur.z.add(aa), length(cur.xy.sub(mapUv)));
     const dn = length(next.xy.sub(mapUv));
@@ -173,6 +174,8 @@ export class Minimap {
     for (let i = 0; i < n; i++) (u.allies.array[i] as THREE.Vector4).set(allies[i][0], -allies[i][1], Math.sin(allies[i][2]), Math.cos(allies[i][2]));
   }
 
+  /** (checks) where the map is drawn for: x, -z, sin and cos of the yaw; pixels a metre, the map's width */
+  debug() { return { player: this.u.player.value.toArray(), zoom: 1 / this.u.invZoom.value, size: 1 / this.u.invSize.value }; }
   /** Draws the square over the frame (after the scene and the gun); w, h: the canvas in CSS pixels. */
   render(renderer: THREE.WebGPURenderer, w: number, h: number) {
     if (!this.scene.visible) return;

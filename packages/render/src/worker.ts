@@ -773,7 +773,7 @@ function dropUnusedSkins() {
     });
   }
 }
-// ev.io: zombies wear the zombie skin; everyone else the skin from their user info, default_2 if none.
+// ev.io: infection's zombies wear the zombie skin (survival's do not); everyone else the skin from their user info, default_2 if none.
 let profiles: Record<string, Record<string, string>> = {};
 const skinOf = (id: string, zombie: boolean) => { const s = profiles[id]?.skinUrl; return zombie ? ZOMBIE_SKIN : s ? pathOf(s) : DEFAULT_SKIN; };
 
@@ -876,7 +876,7 @@ const SKIN_RETRY_MS = 10_000;
 const skinRetryAt = new Map<number, number>();
 const templateOf = new WeakMap<CharacterInstance, CharacterTemplate>();
 function ensureCharacter(slot: number, id: string, zombie: boolean) {
-  const skin = withShader(skinOf(id, zombie), shaderOf(id, "skin"));
+  const skin = withShader(skinOf(id, zombie && !!(cur && cur[3] & RF.INFECTION)), shaderOf(id, "skin"));
   if (pending.get(slot) === skin) return;
   if (characterSkin.get(slot) === skin) {
     const retry = skinRetryAt.get(slot);
@@ -1262,7 +1262,8 @@ function render() {
   // ev.io's minimap: built once the map is in, shown while we play (joinState 1-3)
   const minimapMode = !!cur && (!!(cur[3] & RF.MINIMAP) || !!zoneInfo);
   if (minimapMode && mapCircle && status === "map ready" && minimap.builtFor !== (zoneInfo ? "zone " : "") + loadedMap) {
-    const hide = ([sky, effects?.group, marks?.group, zoneWall?.mesh] as (THREE.Object3D | null | undefined)[]).filter((o): o is THREE.Object3D => !!o);
+    const hide = ([sky, mapScene?.depth, effects?.group, marks?.group, zoneWall?.mesh] as (THREE.Object3D | null | undefined)[]).filter((o): o is THREE.Object3D => !!o);
+    mapScene?.cull(viewFrustum.planes, camera.position, true); // all of the map, not only what we look at (the frame's own cull comes later)
     minimap.build(renderer, scene, (zoneInfo ? "zone " : "") + loadedMap, mapCircle, cur![10] || 3, !!zoneInfo, mapBackground, hide);
   }
   {
@@ -1642,12 +1643,12 @@ self.onmessage = (e: MessageEvent<RenderIn>) => {
   else if (m.type === "feed") feed = m.on;
   else if (m.type === "trace") trace = { frames: m.frames, rows: [], tags: [] };
   else if (m.type === "probe") {
-    const players: Record<string, { pos: number[]; visible: boolean }> = {};
+    const players: Record<string, { pos: number[]; visible: boolean; skin?: string }> = {};
     for (const r of roster) {
       const c = characters.get(r.slot);
-      if (c) players[r.id] = { pos: c.object.position.toArray().map((v) => +v.toFixed(3)), visible: c.object.visible };
+      if (c) players[r.id] = { pos: c.object.position.toArray().map((v) => +v.toFixed(3)), visible: c.object.visible, skin: characterSkin.get(r.slot) };
     }
-    post({ type: "probe", brScene: { ship: !!ship?.parent, doors: shipDoors.filter((d) => d.parent).length, far: camera.far }, flags: cur ? flagsByTick.get(cur[0]) ?? null : null, players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), camBranch, still, gunShown: gunWasShown, over: !!overAt, fov: +camera.fov.toFixed(2), spec: { on: specOn, follow: specFollow, free: specFree, looks: specLooks, yaw: +specYaw.toFixed(2), pitch: +specPitch.toFixed(2), held: [...specHeld] }, victors: cur ? roster.map((r) => { const o = HEADER + r.slot * PLAYER_STRIDE; return [r.slot, cur![o + P.SCORE], cur![o + P.JOIN_STATE], cur![o + P.HEALTH], cur![o + P.DEAD_COUNTER]]; }) : null, gameOverTicks, deathTarget: deathTarget.toArray(), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] }, camera: { position: camera.position.toArray().map((v) => +v.toFixed(3)), rotation: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)], fov: +camera.fov.toFixed(2), mode, live: !!livePose, zooming: livePose?.cur.zooming, weapon: livePose?.cur.equippedWeaponId, fp: livePose ? weapons[livePose.cur.equippedWeaponId]?.fp : undefined, zooms: viewSettings.zooms } } as any);
+    post({ type: "probe", minimap: minimap.debug(), brScene: { ship: !!ship?.parent, doors: shipDoors.filter((d) => d.parent).length, far: camera.far }, flags: cur ? flagsByTick.get(cur[0]) ?? null : null, players, billboards: billboards.spots(), ragdolls: [...deaths.values()].filter((d) => d.ragdoll).map((d) => d.ragdoll!.position(new THREE.Vector3()).toArray()), camBranch, still, gunShown: gunWasShown, over: !!overAt, fov: +camera.fov.toFixed(2), spec: { on: specOn, follow: specFollow, free: specFree, looks: specLooks, yaw: +specYaw.toFixed(2), pitch: +specPitch.toFixed(2), held: [...specHeld] }, victors: cur ? roster.map((r) => { const o = HEADER + r.slot * PLAYER_STRIDE; return [r.slot, cur![o + P.SCORE], cur![o + P.JOIN_STATE], cur![o + P.HEALTH], cur![o + P.DEAD_COUNTER]]; }) : null, gameOverTicks, deathTarget: deathTarget.toArray(), glow: pickups?.debug(), pickups: pickups?.shown.map((p) => [p.x, p.y, p.z]) ?? [], clock: { ticks: clock.ticks, skipped: clock.skipped, starved: clock.starved, subtick: +clock.subtick.toFixed(3), view0: clock.view0?.[0], view1: clock.view1?.[0] }, camera: { position: camera.position.toArray().map((v) => +v.toFixed(3)), rotation: [+camera.rotation.x.toFixed(3), +camera.rotation.y.toFixed(3)], fov: +camera.fov.toFixed(2), mode, live: !!livePose, zooming: livePose?.cur.zooming, weapon: livePose?.cur.equippedWeaponId, fp: livePose ? weapons[livePose.cur.equippedWeaponId]?.fp : undefined, zooms: viewSettings.zooms } } as any);
   }
   else if (m.type === "avatars") {
     minimap.setAvatars(m.present, m.added.map(({ id, picture }) => {

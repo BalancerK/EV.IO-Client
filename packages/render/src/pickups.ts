@@ -14,6 +14,7 @@ import { pickupLook, type PickupLook, type SpawnState, type WeaponTable } from "
 
 interface Model { parts: { mesh: THREE.InstancedMesh; local: THREE.Matrix4 }[]; rootInverse: THREE.Matrix4; rootScale: THREE.Vector3 }
 
+const MIRROR = new THREE.Matrix4().makeScale(-1, 1, 1);
 const m4 = new THREE.Matrix4(), m5 = new THREE.Matrix4(), col = new THREE.Color(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), v = new THREE.Vector3(), s = new THREE.Vector3();
 
 export class Pickups {
@@ -113,6 +114,9 @@ export class Pickups {
         const mesh = new THREE.InstancedMesh(src.geometry, src.material, cap);
         mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         mesh.count = 0;
+        // ev.io's models are mirrored. three turns the faces round for a mirrored mesh, but does not see a mirror in the
+        // instances (the pickups were inside out): so the mesh has the mirror, and each instance undoes it
+        mesh.scale.x = -1;
         mesh.frustumCulled = false; // spots spread over the map; few triangles
         mesh.receiveShadow = src.receiveShadow;
         mesh.layers.set(LAYER.PLAYERS);
@@ -146,7 +150,7 @@ export class Pickups {
         s.copy(model.rootScale);
         if (look.scale !== 1) s.setScalar(look.scale); // ev.io: scale.set(.5, .5, .5) on NFT models
         m4.compose(v, q, s);
-        for (const p of model.parts) p.mesh.setMatrixAt(p.mesh.count++, m5.multiplyMatrices(m4, p.local));
+        for (const p of model.parts) p.mesh.setMatrixAt(p.mesh.count++, m5.multiplyMatrices(m4, p.local).premultiply(MIRROR));
       }
       if (look.glow && this.glow) {
         const at = (this.glowAt[i] ??= v.clone());

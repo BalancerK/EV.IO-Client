@@ -58,7 +58,7 @@ const PLACE: FilePatch = { file: "sim/bundle.js", from: "        applyMapTelepor
         applyMapTeleporters(ps2, physics_world_default.teleporters,` };
 // phases that set a scene up: worker.evaluate puts a function in __hook, run once in the sim copy's next match tick
 const HOOK: FilePatch = { file: "sim/bundle.js", from: "  function tickMatch(sessions) {", to: `  function tickMatch(sessions) {
-    if (globalThis.__hook) { const f = globalThis.__hook; globalThis.__hook = null; try { globalThis.__hookResult = f({ sessions, match, world: physics_world_default, me: [...sessions.values()].find((s) => s.accepted && !s.isBot), bots: [...sessions.values()].filter((s) => s.accepted && s.isBot), giveBomb: _giveBomb, newRound: () => startNewRound(sessions), brAgain: () => brBeginWaiting(sessions, true), switchMap: typeof switchMap === "function" ? switchMap : null, tick: _live.globalTick || 0,
+    if (globalThis.__hook) { const f = globalThis.__hook; globalThis.__hook = null; try { globalThis.__hookResult = f({ sessions, match, world: physics_world_default, me: [...sessions.values()].find((s) => s.accepted && !s.isBot), bots: [...sessions.values()].filter((s) => s.accepted && s.isBot), giveBomb: _giveBomb, infect: setInfected, pickups: _pickupState, newRound: () => startNewRound(sessions), brAgain: () => brBeginWaiting(sessions, true), switchMap: typeof switchMap === "function" ? switchMap : null, tick: _live.globalTick || 0,
       move: (s, x, y, z) => { const p = s.playerState; Object.assign(p.position, { x, y, z }); if (p._ps) { Object.assign(p._ps.Qdsukt4, { x, y, z }); } } }) ?? "ok"; } catch (e) { globalThis.__hookResult = "error " + e.message; } }` };
 // the "ammo" phase: every gun empty, no reserve (the sim itself never lets a gun run dry)
 const EMPTY: FilePatch = { file: "sim/bundle.js", from: "    if (WEAPON_MELEE[nid]) return { reserve: 999999, magazine: 999999 };", to: "    if (globalThis.__empty && !WEAPON_MELEE[nid]) return { reserve: 0, magazine: 0 };\n    if (WEAPON_MELEE[nid]) return { reserve: 999999, magazine: 999999 };" };
@@ -632,7 +632,18 @@ try {
     ["reload", async () => { await page.keyboard.press("KeyR"); await page.waitForTimeout(900); await shot("reload"); await page.waitForTimeout(1600); }],
     ["switch", async () => { for (const k of ["KeyZ", "Digit1"]) { await page.keyboard.press(k); await page.waitForTimeout(800); } await page.mouse.wheel(0, 100); await page.waitForTimeout(800); await page.mouse.wheel(0, -100); await page.waitForTimeout(800); }],
     ["sword", async () => { await page.keyboard.press("KeyZ"); await page.waitForTimeout(700); await page.mouse.down(); await page.waitForTimeout(1500); await page.mouse.up(); await page.keyboard.press("Digit1"); await page.waitForTimeout(700); }],
-    ["hit bots", async () => { await fireAtBots(1500); await shot("hit"); await fireAtBots(2500); }],
+    // a bot put 6 m before us in the open (once: held in the air it would fall ever faster on the server, and no shot would count);
+    // before "hit bots" and "kill", which otherwise need one to come by
+    ["near bot", async () => {
+      console.log("near bot:", await hook(`({ me, bots, world, move }) => { const q = world.pickupPoints[0], y = me.playerState._ps.Qqg4go0;
+        move(me, q.x + Math.sin(y) * 3, q.y + 0.3, q.z + Math.cos(y) * 3); bots.forEach((b, i) => move(b, q.x - Math.sin(y + i * 0.3) * 3, q.y + 0.3, q.z - Math.cos(y + i * 0.3) * 3)); return bots.length + " bots"; }`)); await page.waitForTimeout(300);
+    }],
+    // (EVIO_SIM=rayDebug=1: what the server decided about the shots)
+    ["hit bots", async () => {
+      await worker?.evaluate("globalThis.__shots = []; if (!globalThis.__log) { const l = globalThis.__log = console.log; console.log = (...a) => { const t = a.join(' '); if (/evio-(applyhit|lagcomp|shot|ray)/.test(t)) globalThis.__shots.push(t); l(...a); }; } undefined");
+      await fireAtBots(1500); await shot("hit"); await fireAtBots(2500);
+      const said = (await worker?.evaluate("globalThis.__shots")) as string[] | undefined; if (said?.length) console.log("server shots:", said.length + "\n  " + said.slice(20, 32).join("\n  "));
+    }],
     // step 3.5b: fire at bots until ev.io's kill feed (raised over our drawing) shows a line; a
     // picture just after the first predicted hit (the damage number) and one at the kill
     ["kill", async () => {
@@ -1252,6 +1263,42 @@ try {
       }
     }],
     // F8 off, on and off again, each with ev.io's page as the player sees it (pictures and its HUD's elements)
+    // every item (health, armour, the ability upgrades), then the weapon tiers, on one spot, ours and ev.io's: items-<n>-ours / -evio.png,
+    // the middle of the picture. EVIO_SPOT: which of the map's spots; run with EVIO_START_MODE=survival
+    ["items", async () => {
+      await running();
+      const spot = Number(process.env.EVIO_SPOT ?? 0), tiers = [1, 2, 3, 4], all = [...Array(11).keys(), ...tiers.map((t) => 100 + t)];
+      const view = page.viewportSize()!, clip = { x: view.width / 2 - 200, y: view.height / 2 - 150, width: 400, height: 300 };
+      const yaw = async () => page.evaluate(async () => (await (globalThis as any).__evioClient.players()).find((q: any) => q.local)) as Promise<any>;
+      console.log("items: me", JSON.stringify(await yaw()).slice(0, 300));
+      const show = (n: number) => hook(`({ me, bots, world, pickups, move }) => { const q = world.pickupPoints[${spot}], ps = me.playerState._ps, y = ps.Qqg4go0; pickups.forEach((s) => { s.itemIndex = ${n < 100 ? n : -1}; s.tier = ${n < 100 ? 1 : n - 100}; s.availableAtTick = 0; }); ps.Qq7zdfv = 1; bots.forEach((b) => move(b, q.x, q.y + 200, q.z)); move(me, q.x + Math.sin(y) * 3, q.y + 0.3, q.z + Math.cos(y) * 3); return JSON.stringify([q, y, pickups[${spot}]]); }`);
+      for (const who of ["ours", "evio"]) {
+        if (who === "evio") { await page.keyboard.press("F8"); await page.waitForTimeout(1500); }
+        for (const n of all) { const r = await show(n); if (n === 0) console.log("items:", who, r); await page.waitForTimeout(n ? 700 : 1800); await page.screenshot({ path: path.join(outDir, `items-${n}-${who}.png`), clip }); }
+      }
+    }],
+    // survival's horde in a row before us (EVIO_START_MODE=survival, EVIO_SIM="survivalBossEveryNWaves=1,survivalMeleeBotRatio=0 or 1"), ours and ev.io's; then the first ones dead
+    ["horde", async () => {
+      if (process.env.EVIO_START_MODE !== "infection") await running(); // (infection waits for a second human: its bots are made zombies as they stand)
+      let n = "0"; for (let i = 0; i < 30 && !(Number(n) >= 3); i++) { n = String(await hook("({ bots }) => String(bots.filter((b) => b.playerState.healthPoints > 0).length)")); await page.waitForTimeout(500); }
+      const facing = async () => (await page.evaluate(async () => (await (globalThis as any).__evioClient.probe()).camera.rotation[1])) as number, look = process.env.EVIO_START_MODE === "infection" ? await facing() : null;
+      const pin = (dead: number) => hook(`(function f(c) { const { me, bots, move, world, infect } = c, m = me.playerState.position, y = ${look} ?? me.playerState._ps.Qqg4go0; if (${process.env.EVIO_START_MODE === "infection"}) { const q = world.pickupPoints[0]; move(me, q.x + Math.sin(y) * 3, q.y + 0.3, q.z + Math.cos(y) * 3); } globalThis.__hook = f; me.playerState._ps.Qq7zdfv = 1;
+        [...bots].sort((a, b) => !!b.isBoss - !!a.isBoss).slice(0, 5).forEach((b, i) => { if (${process.env.EVIO_START_MODE === "infection"}) infect(b, i % 2 === 0); if (i > 0 && i <= ${dead} && b.playerState.healthPoints > 0) { b.playerState.healthPoints = 0; b.playerState.deathStateTimer = 1; } if (b.playerState.healthPoints > 0) { const a = y + (i - 2) * 0.28; move(b, m.x - Math.sin(a) * 6, m.y, m.z - Math.cos(a) * 6); } });
+        return JSON.stringify(bots.map((b) => [b.playerId, !!b.isBoss, !!b.playerState.isZombie, b.skinUrl])); })`);
+      console.log("horde:", await pin(0)); await page.waitForTimeout(2500); await shot("horde-ours"); console.log("horde skins:", JSON.stringify(await page.evaluate(async () => { const g = (globalThis as any).__evioClient, p = await g.probe(); return [p.players, p.billboards, (await g.players()).map((q: any) => [q.id, q.zombie, q.boss, q.health])]; })));
+      await pin(2); await page.waitForTimeout(500); await shot("horde-dead-ours");
+      await page.keyboard.press("F8"); await page.waitForTimeout(1500); await shot("horde-evio");
+      await pin(4); await page.waitForTimeout(500); await shot("horde-dead-evio");
+      await worker?.evaluate("globalThis.__hook = null; undefined");
+    }],
+    // the full map (X held), ours and ev.io's: modes with a minimap
+    ["mapturn", async () => {
+      await running(); await page.waitForTimeout(1500); await shot("mapturn-small"); const pr: any = await page.evaluate(async () => (await (globalThis as any).__evioClient.probe())); console.log("mapturn:", JSON.stringify([pr.camera, pr.minimap]));
+      for (const who of ["ours", "evio"]) {
+        if (who === "evio") { await page.keyboard.press("F8"); await page.waitForTimeout(1500); }
+        await page.keyboard.down("KeyX"); await page.waitForTimeout(500); await shot("mapturn-" + who); await page.keyboard.up("KeyX");
+      }
+    }],
     ["toggle", async () => {
       // EVIO_LATER=1: battle royale's 40 s countdown cut short (its timer counts down from 999999: never near 0, that reads as the round over)
       if (process.env.EVIO_LATER) console.log("countdown cut:", await hook(`({ match }) => { match.timer = Math.min(match.timer, 999999 - 800); }`));

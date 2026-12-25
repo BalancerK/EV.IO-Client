@@ -24,7 +24,7 @@ export interface MapScene {
   /** Shadow context for other models in this map (characters). */
   shading: Shading;
   /** Before each frame: which of the map's pieces are in view (nothing in a map moves, so their places are worked out once). */
-  cull(planes: THREE.Plane[], eye: THREE.Vector3): void;
+  cull(planes: THREE.Plane[], eye: THREE.Vector3, all?: boolean): void;
   /** After each frame: once the shadow map is drawn, frees what only drawing it needed (three images of four). */
   trimShadow(): void;
   /** Shadows switched on again: three ends a light's shadow object when they go off. */
@@ -133,7 +133,7 @@ export async function buildMapScene(map: MapFile, options: MapSceneOptions, imag
   let depth: THREE.Mesh | null = null;
   if (options.depthFirst !== false) { object.updateMatrixWorld(true); depth = depthModel(object); }
   let culler: PieceCuller | null = null;
-  const cull = (planes: THREE.Plane[], eye: THREE.Vector3) => (culler ??= new PieceCuller(depth ? [object, depth] : [object])).frame(planes, eye, !!main?.castShadow && main.shadow.needsUpdate);
+  const cull = (planes: THREE.Plane[], eye: THREE.Vector3, all = false) => (culler ??= new PieceCuller(depth ? [object, depth] : [object])).frame(planes, eye, all || (!!main?.castShadow && main.shadow.needsUpdate));
   const dispose = () => {
     const mats = new Set<THREE.Material>(materials.all);
     if (depth) meshes.add(depth);

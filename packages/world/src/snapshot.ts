@@ -54,7 +54,7 @@ export const RF = { TEAMS: 1, HIDE_HEALTH_BARS: 2, HIDE_ENEMY_NON_BOSS_BARS: 4, 
   /** the mode: no first-person gun, no guns in players' hands, unarmed running poses, the third-person camera allowed, always on */
   HIDE_FP_GUN: 2048, HIDE_HELD: 4096, UNARMED_POSES: 8192, THIRD_PERSON: 16384, SOCIAL_CAM: 32768,
   /** the room's drifting dust; the mode has no shooting (no crosshair) */
-  DUST: 65536, NO_SHOOTING: 131072, /** the bomb is planted */ BOMB_PLANTED: 262144 } as const;
+  DUST: 65536, NO_SHOOTING: 131072, /** the bomb is planted */ BOMB_PLANTED: 262144, /** zombies wear the zombie skin (in survival: their own) */ INFECTION: 524288 } as const;
 /** The spectator rules of ev.io's game modes (roomParams.gameModeId), step 3.7b: survival (a dead player
  *  spectates, humans only), onlyTeamSpec, allowFreeSpecCam (every other mode allows it). */
 export function spectatorRules(gameModeId: unknown): number {
@@ -279,7 +279,7 @@ export class SnapshotPacker {
       | ((mode.resurrectionTime ?? 0) > 0 ? RF.RESURRECTION : 0)
       | (mode.minimap ? RF.MINIMAP : 0) | (mode.dontShowFPWeapons ? RF.HIDE_FP_GUN : 0) | (mode.dontShowWeaponsOnPlayers ? RF.HIDE_HELD : 0)
       | (mode.alwaysUseSprintAnim ? RF.UNARMED_POSES : 0) | (mode.allow3rdPersonCam ? RF.THIRD_PERSON : 0) | (mode.useSocialCam ? RF.SOCIAL_CAM : 0)
-      | (rp.snow ? RF.SNOW : 0) | (rp.rain ? RF.RAIN : 0) | (rp.lightning ? RF.LIGHTNING : 0) | (rp.dust ? RF.DUST : 0) | (mode.noShooting ? RF.NO_SHOOTING : 0) | (state.bombHasBeenPlantedAt != null && !state.bombHasBeenDefused ? RF.BOMB_PLANTED : 0);
+      | (rp.snow ? RF.SNOW : 0) | (rp.rain ? RF.RAIN : 0) | (rp.lightning ? RF.LIGHTNING : 0) | (rp.dust ? RF.DUST : 0) | (mode.noShooting ? RF.NO_SHOOTING : 0) | (mode.isInfection ? RF.INFECTION : 0) | (state.bombHasBeenPlantedAt != null && !state.bombHasBeenDefused ? RF.BOMB_PLANTED : 0);
     b[4] = state.ticksLeftInRound ?? 0; b[5] = rp.ticksPerSec ?? 20;
     b[6] = typeof mode.showEnemyBarsAfter === "number" ? mode.showEnemyBarsAfter : -1;
     b[7] = typeof rp.gravity === "number" ? rp.gravity : 0.07;
