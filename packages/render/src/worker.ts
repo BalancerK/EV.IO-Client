@@ -1602,11 +1602,16 @@ function setAntialias(on: boolean) {
 /** The map's shadows on or off (a map built with them off gets them with the next map, as in ev.io). */
 function setShadows(on: boolean) {
   resting?.wake();
+  viewModel.shadows = on;
+  let switched = false;
   for (const o of mapObjects) if ((o as THREE.DirectionalLight).isDirectionalLight && o.userData.castsShadow !== false) {
     const l = o as THREE.DirectionalLight;
     l.userData.castsShadow ??= l.castShadow;
-    if (l.userData.castsShadow) { if (on && !l.castShadow) mapScene?.redrawShadow(); l.castShadow = on; }
+    if (l.userData.castsShadow) { if (on && !l.castShadow) mapScene?.redrawShadow(); switched ||= l.castShadow !== on; l.castShadow = on; }
   }
+  // three ends the shadow's images when it goes off, but keeps the shaders made for them with whatever was out of
+  // view meanwhile, and takes them again when it comes back: all shaders are made anew instead
+  if (switched) (renderer as unknown as { contextNode: { needsUpdate: boolean } }).contextNode.needsUpdate = true;
 }
 
 self.onmessage = (e: MessageEvent<RenderIn>) => {

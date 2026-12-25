@@ -229,12 +229,14 @@ export class ViewModel {
     if (!this.sun) return;
     if (sees && f.tick !== this.sunTick) {
       this.sunTick = f.tick;
-      this.sunTarget = sees(eye, this.sunEnd.copy(this.sunDir).multiplyScalar(60).add(eye)) ? 1 : 0;
+      this.sunTarget = !this.shadows || sees(eye, this.sunEnd.copy(this.sunDir).multiplyScalar(60).add(eye)) ? 1 : 0;
     }
     this.sunLit = push(this.sunLit, this.sunTarget, 0.25 * Math.max(v, 0));
     this.sun.intensity = this.sunIntensity * (this.shade + (1 - this.shade) * this.sunLit);
   }
   private sunTarget = 1;
+  /** The map's shadows are drawn; off, nothing shades the gun either (ev.io: a map that casts none). */
+  shadows = true;
   private readonly sunEnd = new THREE.Vector3();
 
   /** Places the gun for this frame (after the eye); false when there is none to draw. */
