@@ -21,6 +21,7 @@
 //
 // Prediction runs ev.io's movement code, handed in at runtime as source text (the UI Enhancer's
 // sim/physics_extracted.js and the three.js build it imports); see packages/physics.
+import { CATCH_UP, SKIP_AFTER, SKIP_QUEUE } from "../../world/src/view-clock.ts";
 import { decode as unpack, encode as pack } from "@msgpack/msgpack";
 import { portalsOf, type Portal } from "../../physics/src/portals.ts";
 import { readMapFile } from "../../assets/src/evformat.ts";
@@ -102,7 +103,7 @@ export function combineEventlessFrames(frames: InputFrame[]) {
   }
 }
 
-const SYNC_ADJUST = 2, SKIP_AFTER = 5, SKIP_QUEUE = 2;
+const SYNC_ADJUST = 2;
 const wallClock = () => performance.timeOrigin + performance.now();
 
 /** Search and destroy's bomb as the prediction needs it. */
@@ -479,7 +480,13 @@ export class Takeover {
     const packet = pack([this.view0.tick, this.view0.tickVer, this.view1.tick, this.view1.tickVer, clientTick, wire]);
     if (!more) this.frames = [];
     this.stats.packetsSent++;
-    // one server state per tick
+    // one server state per tick; after a hiccup, the jump the drawing makes (ViewClock): without it our shots were
+    // tested against players up to half a second older than the ones on screen, for 4 to 5 seconds
+    if (this.queue.length > CATCH_UP) {
+      const cut = this.queue.splice(0, this.queue.length - SKIP_QUEUE);
+      for (const s of cut) this.checkHits(s.damage);
+      this.stats.skipped += cut.length; this.steady = 0;
+    }
     if (this.serverSync >= 0) this.steady++; else this.steady = 0;
     if (this.steady > SKIP_AFTER && this.queue.length > SKIP_QUEUE) { this.queue.shift(); this.steady = 0; this.stats.skipped++; }
     const s = this.queue.shift();
@@ -503,6 +510,7 @@ export class Takeover {
       this.copyStats();
     } else {
       this.view0 = this.view1;
+      p.holdPeers();
       this.aheadOfServer++;
       this.stats.starved++;
     }

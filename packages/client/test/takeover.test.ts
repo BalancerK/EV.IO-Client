@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { decode, encode } from "@msgpack/msgpack";
 import names from "../../physics/names/1-7-1.json" with { type: "json" };
 import type { Physics } from "../../physics/src/predictor.ts";
+import { ViewClock } from "../../world/src/view-clock.ts";
 import { Takeover } from "../src/takeover.ts";
 import type { PoseMessage } from "../../world/src/snapshot.ts";
 
@@ -55,6 +56,29 @@ test("one packet per tick, with the tick's frames and their subtick times; ev.io
   assert.deepEqual(pose!.cur.position, [1, 0, 0]);
   assert.deepEqual([pose!.prev.position, pose!.tick, pose!.held], [[0, 0, 0], 42, [0]]);
   assert.equal(tk.stats.starved, 1); // no server state queued for that tick
+});
+
+test("a tick with no server state: targets stand still for our shots, as drawn and as the server is told", async () => {
+  const { tk, at } = await started();
+  at(0); tk.frame(walk);
+  for (const [i, x] of [[1, 5], [2, 6]]) tk.onState({ tick: 100 + i, tickVer: 0, fullGameState: { players: { a: player(0), b: { ...player(x), id: "b" } } } }, 41 + i, 0, "a");
+  const p = (tk as any).predictor, x = () => [p.prevPeers.b?.Qdsukt4.x, p.peers.b?.Qdsukt4.x];
+  at(60); tk.frame(walk); at(115); tk.frame(walk);
+  assert.deepEqual(x(), [5, 6]);
+  at(170); tk.frame(walk); // nothing came
+  assert.deepEqual(x(), [6, 6]);
+  assert.deepEqual([(tk as any).view0.tick, (tk as any).view1.tick], [102, 102]);
+});
+
+test("states piled up in a hiccup: our shots jump to the same state as the drawing", async () => {
+  const { tk, at } = await started(), drawn = new ViewClock<number>();
+  at(0); tk.frame(walk); drawn.push(100, 0); drawn.frame(1000);
+  for (let i = 1; i <= 15; i++) { tk.onState(view(100 + i, 0), 41 + i, 0, "a"); drawn.push(100 + i, 0); }
+  at(60); tk.frame(walk); drawn.frame(1060);
+  assert.equal((tk as any).view1.tick, 114);
+  assert.equal(drawn.view1, 114);
+  at(115); tk.frame(walk); drawn.frame(1115);
+  assert.deepEqual([(tk as any).view0.tick, (tk as any).view1.tick], [drawn.view0, drawn.view1]);
 });
 
 test("a frame that runs two ticks sends its frames with both; states are consumed one per tick", async () => {

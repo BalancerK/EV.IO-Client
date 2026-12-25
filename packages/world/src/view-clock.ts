@@ -17,7 +17,9 @@
 //   steps back (or stops short and jumps) at each tick, which shows most in players and names close by.
 
 export const TICK_MS = 50;
-const SYNC_STEP = 2, SKIP_AFTER = 5, SKIP_QUEUE = 2, CATCH_UP = 10;
+const SYNC_STEP = 2;
+/** The takeover (packages/client) runs its queue by the same numbers: shots are tested against the states that are drawn. */
+export const SKIP_AFTER = 5, SKIP_QUEUE = 2, CATCH_UP = 10;
 
 export class ViewClock<T> {
   view0: T | null = null;

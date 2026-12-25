@@ -187,6 +187,10 @@ export class Predictor {
     this.peers = peers;
   }
 
+  /** A tick without a new server state: the players stand where the last one had them (as drawn, and as the server
+   *  is told: twice the same tick), so a shot is not tested between the last two states. */
+  holdPeers(): void { this.prevPeers = this.peers; }
+
   /**
    * A shot's ray against the players (ev.io's getLocalDamageEvents: the collider pool loaded at
    * lerp(state before, latest state)): the player hit, if any (a closer wall stops the ray).
