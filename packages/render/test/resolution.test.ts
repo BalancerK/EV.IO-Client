@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AutoResolution, fixedResolution, FramePace } from "../src/resolution.ts";
+import { AutoResolution, fixedResolution, FramePace, FramesInFlight } from "../src/resolution.ts";
 
 /** A PC: graphics time fullMs at ratio 1 (30 % of it fixed), processor time cpuMs, a 60 Hz display. */
 function play(a: AutoResolution, seconds: number, fullMs: number, cpuMs: number, inSeries = false) {
@@ -88,4 +88,11 @@ test("the frame cap without a display's rhythm, and with one", () => {
   assert.ok(rate(0.3, 144) <= 290); // never over twice the number set
   assert.ok([71, 72].includes(rate(1000 / 144, 60))); // 144 Hz, cap 60: every other frame, evenly, as ev.io
   assert.ok([59, 60].includes(rate(1000 / 60, 30)));
+});
+
+test("no frame cap: no third frame while the graphics card still has two", async () => {
+  const done: (() => void)[] = [], f = new FramesInFlight({ queue: { onSubmittedWorkDone: () => new Promise<void>((r) => done.push(r)) } });
+  f.submitted(); assert.equal(f.full(), false); f.submitted(); assert.equal(f.full(), true);
+  done[0](); await new Promise((r) => setTimeout(r)); assert.equal(f.full(), false);
+  assert.equal(new FramesInFlight(null).full(), false);
 });

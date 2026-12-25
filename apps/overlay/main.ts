@@ -68,7 +68,9 @@ const bodies: unknown[] = (g.__evioClientBodies = []);
 let onWant: (() => void) | null = null, onDrawn: ((fps: number) => void) | null = null;
 let renderStats: RenderStats | null = null, liveStats: any = null;
 // our sounds while we play (step 3.6), at ev.io's master volume (its default 0.5 if Howler is hidden)
-let viewSettings = readViewSettings(null);
+// the desktop app's "Unlimited FPS" (UI Enhancer settings; the app lifts the browser's own limit): read once, a change needs a refresh
+const unlimited = (() => { try { return /\bEV\.IOClient\//.test(navigator.userAgent) && localStorage.getItem("evioDesktopUncapped") === "1"; } catch { return false; } })();
+let viewSettings = readViewSettings(null, unlimited);
 const screenFx = new ScreenEffects(document);
 /** we were hit, from these angles: the render worker draws the arcs */
 let hitFrom: (angles: number[]) => void = () => { /* no render worker yet */ };
@@ -446,7 +448,7 @@ async function start() {
     try { stored = localStorage.getItem("ev_settings_k"); } catch { /* storage blocked: defaults */ }
     reader.config = readInputConfig(stored);
     sendHud({ type: "keys", map: reader.config.keyCodeToActionMap });
-    viewSettings = readViewSettings(stored);
+    viewSettings = readViewSettings(stored, unlimited);
     send({ type: "view", settings: viewSettings });
     reader.oneClickTP = viewSettings.oneClickTP;
     sendHud({ type: "cinematic", on: viewSettings.enableCinematicMode });
@@ -654,7 +656,7 @@ async function start() {
   const offscreen = canvas.transferControlToOffscreen();
   let startStored: string | null = null;
   try { startStored = localStorage.getItem("ev_settings_k"); } catch { /* storage blocked: defaults */ }
-  const startSettings = readViewSettings(startStored);
+  const startSettings = readViewSettings(startStored, unlimited);
   send({ type: "init", canvas: offscreen, ...size(), assetBase: location.origin, world: channel.port1, forceWebGL: false, shadows: !startSettings.disableShadows, antialias: startSettings.enableAA, diagnose: config.diagnose, rawCache: rawCacheOn(), ...(numbersChannel ? { hud: numbersChannel.port1 } : {}) }, [offscreen, channel.port1, ...(numbersChannel ? [numbersChannel.port1] : [])]);
   send({ type: "view", settings: startSettings });
   new ResizeObserver(() => send({ type: "resize", ...size() })).observe(canvas);

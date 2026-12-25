@@ -30,7 +30,7 @@ import { PlayerMarks } from "./player-marks.ts";
 import { BossMarks } from "./boss-marks.ts";
 import { ZoneWall } from "./zone-wall.ts";
 import { uniform } from "three/tsl";
-import { AutoResolution, fixedResolution, GpuTimer, FramePace } from "./resolution.ts";
+import { AutoResolution, fixedResolution, GpuTimer, FramePace, FramesInFlight } from "./resolution.ts";
 import { StallLog, type Stall } from "./stall-log.ts";
 import { Minimap, type MapMark } from "./minimap.ts";
 import { DustWind, Fairies } from "./fairies.ts";
@@ -1118,6 +1118,7 @@ let gpuTiming = false, gpuMs: number | undefined, gpuSum = 0, gpuN = 0, resolvin
 const memoryNow = () => { const m = renderer.info.memory as any; return { textures: m.textures, geometries: m.geometries, targets: m.renderTargets, mb: Math.round(m.total / 1048576), skins: templates.size, weapons: weaponTemplates.size }; };
 let stalls: StallLog | null = null, lastWork = 0;
 const autoResolution = new AutoResolution(), pace = new FramePace();
+let inFlight: FramesInFlight | null = null;
 let gpuTimer: GpuTimer | null = null, gpuFrameMs: number | null = null;
 /** pixels per CSS pixel, by ev.io's settings (not told yet, as in the viewer: the display's own) */
 const pixelRatio = () => (viewSettings.resolution === undefined ? displayRatio : viewSettings.autoResolution ? autoResolution.ratio : fixedResolution(viewSettings.resolution));
@@ -1146,6 +1147,7 @@ function loop() {
 }
 function render() {
   if (viewSettings.frameCap && frameStartAt && pace.tooSoon(performance.now() - frameStartAt, viewSettings.frameCap)) return;
+  if (!viewSettings.frameCap && inFlight?.full()) return;
   renderer.info.reset(); // counts the frame's passes together (world, then the gun)
   const now = performance.now(), dt = Math.min((now - last) / 1000, 0.1);
   last = now;
@@ -1468,7 +1470,7 @@ function render() {
   if (characters.size) mark("firstPlayerFrame");
   renderMsSum += r1 - r0; frameMsSum += r1 - now;
   if (frameStartAt) gapMax = Math.max(gapMax, now - frameStartAt);
-  stalls?.frame(now, frameStartAt ? now - frameStartAt : 0, lastWork); lastWork = r1 - now; stalls?.submitted(); gpuTimer?.submitted();
+  stalls?.frame(now, frameStartAt ? now - frameStartAt : 0, lastWork); lastWork = r1 - now; stalls?.submitted(); gpuTimer?.submitted(); if (!viewSettings.frameCap) inFlight?.submitted();
   frameStartAt = now; workMax = Math.max(workMax, r1 - now); if (r1 - now > 25) slowFrames++;
   frames++; gpuFrames++;
   if (feed) post({ type: "want" } as any);
@@ -1540,7 +1542,7 @@ async function init(m: InitMessage) {
   const known = renderer.onDeviceLost;
   renderer.onDeviceLost = (info) => { known.call(renderer, info); post({ type: "cardLost" }); };
   mark("renderer");
-  gpuTimer = new GpuTimer((renderer.backend as any).device);
+  gpuTimer = new GpuTimer((renderer.backend as any).device); inFlight = new FramesInFlight((renderer.backend as any).device);
   if (m.diagnose) stalls = new StallLog((renderer.backend as any).device);
   backend = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? "WebGPU" : "WebGL 2";
   if (backend === "WebGPU") {

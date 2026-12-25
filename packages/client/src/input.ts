@@ -66,7 +66,8 @@ export interface ViewSettings { fov: number; horizontalFOV: boolean; zooms: Reco
   /** the frame rate and ping lines; no HUD but the crosshair; the big explosion as a fading light (M5 5.2) */
   showFPS: boolean; showPing: boolean; enableCinematicMode: boolean; noBigAnimatedSprites: boolean }
 const DEFAULT_ZOOMS = { zoomDEagle: 30, zoomSMG: 30, zoomAr: 30, zoomHandgun: 30, zoomLaser: 30, zoomShotgun: 30, zoomSniper: 40, zoomBR: 30 };
-export function readViewSettings(stored: string | null): ViewSettings {
+/** unlimited: the desktop app's "Unlimited FPS", over ev.io's own Frame Cap (0: none) */
+export function readViewSettings(stored: string | null, unlimited = false): ViewSettings {
   const v: ViewSettings = { fov: 90, horizontalFOV: false, zooms: { ...DEFAULT_ZOOMS }, lowDetailWeapons: false, disableGunVisibilityADS: false, disableMuzzleFlash: false, disableBulletShells: false, disableGunSmoke: false, disableBulletTracers: false, disableBulletImpactSmoke: false, disableBulletSparks: false, disableFairy: false, oneClickTP: false, resolution: 0.8, autoResolution: true, enableAA: true, disableShadows: false, frameCap: 144, showFPS: false, showPing: false, enableCinematicMode: false, noBigAnimatedSprites: false };
   if (!stored) return v;
   try {
@@ -94,6 +95,7 @@ export function readViewSettings(stored: string | null): ViewSettings {
     if (Number.isFinite(s.frameCap) && s.frameCap > 0) v.frameCap = s.frameCap;
     for (const [k, n] of Object.entries(s)) if (/^zoom[A-Z]/.test(k) && Number.isFinite(n)) v.zooms[k] = n as number;
   } catch { /* corrupted: defaults */ }
+  if (unlimited) v.frameCap = 0;
   return v;
 }
 

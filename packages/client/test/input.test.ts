@@ -65,6 +65,7 @@ test("the wheel: one switch a direction per 500 ms, however many events a notch 
 
 test("view settings: field of view, its kind and the zoomed fields of view, ev.io's defaults otherwise", () => {
   assert.deepEqual(readViewSettings(null).zooms.zoomSniper, 40);
+  assert.deepEqual([readViewSettings(null).frameCap, readViewSettings('{"frameCap":60}').frameCap, readViewSettings('{"frameCap":60}', true).frameCap], [144, 60, 0]);
   const v = readViewSettings(JSON.stringify({ fov: 105, horizontalFOV: true, zoomAr: 50, zoomSniper: "x", lowDetailWeapons: true, inputs: {} }));
   assert.deepEqual([v.fov, v.horizontalFOV, v.zooms.zoomAr, v.zooms.zoomSniper, v.lowDetailWeapons], [105, true, 50, 40, true]);
 });

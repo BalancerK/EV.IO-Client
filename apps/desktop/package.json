@@ -1,0 +1,64 @@
+{
+  "name": "evio-client-desktop",
+  "productName": "EV.IO Client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/main.js",
+  "description": "Unofficial desktop app: opens ev.io with the WebGPU client built in",
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "author": "BalancerK",
+  "scripts": {
+    "start": "electron .",
+    "prepare:app": "node build.mjs",
+    "dist": "node build.mjs && electron-builder --win --x64 --publish never"
+  },
+  "build": {
+    "appId": "io.github.balancerk.evio-client",
+    "productName": "EV.IO Client",
+    "electronDist": "node_modules/electron/dist",
+    "electronVersion": "45.8.2",
+    "electronLanguages": [
+      "en-US"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/extension",
+        "to": "extension"
+      }
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "EV.IO-Client-Setup-${version}.${ext}"
+    },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
+    }
+  },
+  "dependencies": {
+    "koffi": "^3.5.1"
+  }
+}

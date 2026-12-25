@@ -79,6 +79,20 @@ export class FramePace {
   }
 }
 
+/**
+ * Without a frame cap: at most `most` frames handed over and not yet drawn by the graphics card. A slow card fell ever
+ * further behind the frames given to it: later answers to the mouse, and in Chromium 156 the canvas's picture was taken
+ * away under it (WebGPU device lost, 2 of 4 starts on a Radeon 780M; ev.io's own client then plays).
+ */
+export class FramesInFlight {
+  private waiting = 0;
+  private readonly queue: { onSubmittedWorkDone(): Promise<unknown> } | undefined;
+  private readonly most: number;
+  constructor(device: any, most = 2) { this.queue = device?.queue; this.most = most; }
+  full(): boolean { return this.waiting >= this.most; }
+  submitted() { if (!this.queue) return; this.waiting++; const done = () => { this.waiting--; }; this.queue.onSubmittedWorkDone().then(done, done); }
+}
+
 /** The graphics card's time for a frame: how long after the hand-over it reports the work done (one frame in eight). */
 export class GpuTimer {
   private sum = 0;
