@@ -13,16 +13,16 @@ import http from "node:http";
 import path from "node:path";
 import zlib from "node:zlib";
 import * as esbuild from "esbuild";
+import { enhancer } from "./places.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const out = path.join(root, "dist/viewer");
 const cacheDir = path.join(root, "work/assets");
 const fixture = path.join(root, "packages/protocol/test/fixtures/custom-lobby-1-7-1.json.gz");
 const weaponsCache = path.join(root, "work/weapons.json");
-const uiEnhancer = process.env.EVIO_UI_ENHANCER ?? path.join(root, "../research-notes/EV.IO UI Enhancer");
 function weaponList(): Buffer | null {
   if (!fs.existsSync(weaponsCache)) {
-    const src = path.join(uiEnhancer, "sim/weapons.json");
+    const src = path.join(enhancer, "sim/weapons.json");
     if (!fs.existsSync(src)) return null;
     fs.mkdirSync(path.dirname(weaponsCache), { recursive: true });
     fs.copyFileSync(src, weaponsCache);

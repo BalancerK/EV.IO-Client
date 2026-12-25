@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { bundle as pinnedBundle, enhancer } from "../../../tools/places.ts";
 import { pathToFileURL } from "node:url";
 import schema171 from "../schema/1-7-1.json" with { type: "json" };
 import { StateDecoder, type Schema, type SchemaEntry } from "../src/decode.ts";
@@ -10,7 +11,7 @@ const decoder = new StateDecoder(schema171 as Schema);
 const all = (es: SchemaEntry[]): SchemaEntry[] => es.flatMap((e) => [e, ...(e.entries ? all(e.entries) : [])]);
 const byOp = new Map(all(schema171.schema as SchemaEntry[]).filter((e) => e.op !== undefined).map((e) => [e.op!, e]));
 
-test("schema 1-7-1: 341 opcodes, the kinds of the reverse-engineering table", () => {
+test("schema 1-7-1: 341 opcodes, and how many of each kind", () => {
   const kinds: Record<string, number> = {};
   for (const e of byOp.values()) kinds[e.kind] = (kinds[e.kind] || 0) + 1;
   assert.equal(byOp.size, 341);
@@ -79,7 +80,7 @@ test("what the server leaves out has ev.io's starting value", () => {
 
 // Cross-check with the UI Enhancer's server: what it writes, a decoder taken from ev.io's client
 // must read to the end. Skipped when that repository is not next to this one.
-const builderPath = path.resolve(import.meta.dirname, "../../../../research-notes/EV.IO UI Enhancer/sim/state_builder.js");
+const builderPath = path.join(enhancer, "sim/state_builder.js");
 test("the UI Enhancer server's first-spawn packet decodes to the end", { skip: !fs.existsSync(builderPath) && "UI Enhancer not found" }, async () => {
   const { buildFirstSpawnBody, buildStatePacket } = await import(pathToFileURL(builderPath).href);
   const body = buildFirstSpawnBody({ playerId: 5, displayName: "tester", tick: 40, spawn: { x: 10, y: 2, z: -4, yaw: 1 } });
@@ -94,9 +95,8 @@ test("the UI Enhancer server's first-spawn packet decodes to the end", { skip: !
   assert.equal(decoder.decode(null, packet[2]).consumed, packet[2].length);
 });
 
-// The committed schema must be what the extractor derives from the pinned 1-7-1 bundle (kept in the
-// renderer tests; not part of this repository). Skipped when that file is not there.
-const pinnedBundle = path.resolve(import.meta.dirname, "../../../../renderer-tests/snapshot/bundle.js");
+// The committed schema must be what the extractor derives from the pinned 1-7-1 bundle
+// (tools/places.ts; not part of this repository). Skipped when that file is not there.
 test("schema/1-7-1.json is what tools/extract-decoder.ts derives from the 1-7-1 bundle", { skip: !fs.existsSync(pinnedBundle) && "pinned bundle not found" }, async () => {
   const { execFileSync } = await import("node:child_process");
   const os = await import("node:os");

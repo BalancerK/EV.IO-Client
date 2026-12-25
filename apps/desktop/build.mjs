@@ -2,7 +2,8 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-const here = import.meta.dirname, enhancer = path.resolve(process.env.EVIO_UI_ENHANCER || path.join(here, "../../../research-notes/EV.IO UI Enhancer"));
+import { enhancer } from "../../tools/places.ts";
+const here = import.meta.dirname;
 execFileSync(process.execPath, ["tools/package.mjs"], { cwd: enhancer, stdio: "inherit" });
 const { version } = JSON.parse(fs.readFileSync(path.join(enhancer, "manifest.json"), "utf8"));
 const out = path.join(here, "build/extension");

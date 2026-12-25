@@ -1,6 +1,6 @@
 // Checks packages/assets/src/evformat.ts against ev.io's own readers on real files.
 //
-//   node tools/compare-readers.ts [bundle.js]      (default: ../renderer-tests/snapshot/bundle.js)
+//   node tools/compare-readers.ts [bundle.js]      (default: the one of tools/places.ts)
 //
 // ev.io's BinaryBufferReader and readEV*File module are taken from the bundle at run time and run
 // here with three.js; nothing of them is stored. Asset files are fetched from ev.io once, like the
@@ -10,10 +10,11 @@ import path from "node:path";
 import * as acorn from "acorn";
 import * as THREE from "three";
 import { readMapFile, readObjectModel, readSkinnedModel, readAnimationFile, BinaryReader } from "../packages/assets/src/evformat.ts";
+import { bundle, enhancer } from "./places.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
-const bundlePath = process.argv[2] || path.resolve(root, "../renderer-tests/snapshot/bundle.js");
-const enhancerMaps = path.resolve(root, "../research-notes/EV.IO UI Enhancer/sim/maps.json");
+const bundlePath = process.argv[2] || bundle;
+const enhancerMaps = path.join(enhancer, "sim/maps.json");
 
 // 1) ev.io's reader modules, evaluated with three.js as `wd`
 const source = fs.readFileSync(bundlePath, "utf8");

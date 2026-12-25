@@ -1,5 +1,6 @@
 // A map's teleporters in the player's tick (portals.ts).
 import path from "node:path";
+import { enhancer } from "../../../tools/places.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
@@ -24,7 +25,7 @@ test("battle royale: thrown 300 up; a portal to another mode only raises the fla
   assert.deepEqual([m.position.x, m.position.y], [0, 300]);
   assert.deepEqual(stepPortals(me(100), -1, pads, false), { inside: 2, teleported: true, moved: false });
 });
-const sim = path.resolve(process.env.EVIO_UI_ENHANCER || path.join(import.meta.dirname, "../../../../research-notes/EV.IO UI Enhancer"), "sim/map_teleporters.js");
+const sim = path.join(enhancer, "sim/map_teleporters.js");
 test("the same as the server's portals (when the sim is here)", { skip: !existsSync(sim) }, () => {
   const s = createRequire(import.meta.url)(sim), many = portalsOf([raw(0, 270, [1, 2, 3]), raw(50, 10, [0]), raw(80, 200, [0]), raw(120, 90, [0])]);
   const theirs = many.map((p) => ({ Qdsukt4: { x: p.x, y: p.y, z: p.z }, Qrmqlp: p.rotation, Quwa9s1: p.radius, Qcnqzx4: p.to, Qrtt124: "" }));

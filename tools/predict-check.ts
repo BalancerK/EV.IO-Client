@@ -17,10 +17,11 @@ import { readMapFile } from "../packages/assets/src/evformat.ts";
 import { physicsGeometry } from "../packages/physics/src/geometry.ts";
 import { Predictor, type InputFrame, type Physics } from "../packages/physics/src/predictor.ts";
 import { weaponDataById } from "../packages/physics/src/weapon-data.ts";
+import { enhancer } from "./places.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const SERVER = path.resolve(root, "../EV.IO-Custom-Server");
-const SIM = path.resolve(root, "../research-notes/EV.IO UI Enhancer/sim");
+const SIM = path.join(enhancer, "sim");
 const PORT = Number(process.env.EVIO_PORT ?? 18190);
 const TICKS = Number(process.env.EVIO_TICKS ?? 1200);
 let seed = Number(process.env.EVIO_SEED ?? 1);

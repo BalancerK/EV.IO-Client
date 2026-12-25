@@ -1,5 +1,5 @@
-// Derives the state-packet schema from ev.io's own decoder, in a bundle file the user already has
-// (e.g. renderer-tests/snapshot/bundle.js). Writes protocol facts only (opcode, field path,
+// Derives the state-packet schema from ev.io's own decoder, in a bundle file the user already has.
+// Writes protocol facts only (opcode, field path,
 // decode kind, nesting); no ev.io code is copied.
 //
 //   node tools/extract-decoder.ts <bundle.js> [out.json]

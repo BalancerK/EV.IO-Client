@@ -5,14 +5,14 @@
 // movement code the sim extracted from ev.io (sim/physics_extracted.js, loaded at runtime, never
 // copied here) uses the older obfuscated names. The table is metadata, like the decoder schema.
 //
-// Input: research-notes/data/1-7-1/q_names_171.json (obfuscated -> readable) and our schema.
+// Input: a table of field names (obfuscated -> readable; tools/places.ts) and our schema.
 //   node tools/extract-physics-names.ts
 import fs from "node:fs";
 import path from "node:path";
+import { fieldNames } from "./places.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
-const re = path.resolve(root, "../research-notes/data/1-7-1/q_names_171.json");
-const qNames: Record<string, string> = JSON.parse(fs.readFileSync(re, "utf8"));
+const qNames: Record<string, string> = JSON.parse(fs.readFileSync(fieldNames, "utf8"));
 const schema = JSON.parse(fs.readFileSync(path.join(root, "packages/protocol/schema/1-7-1.json"), "utf8"));
 
 const byName = new Map<string, string[]>();
@@ -31,5 +31,5 @@ for (const n of [...wanted].sort()) {
   else skipped.push(`${n}${q ? ` (${q.length} names)` : ""}`);
 }
 const out = path.join(root, "packages/physics/names/1-7-1.json");
-fs.writeFileSync(out, JSON.stringify({ build: "1-7-1", source: "research-notes/data/1-7-1/q_names_171.json", names }, null, 1) + "\n");
+fs.writeFileSync(out, JSON.stringify({ build: "1-7-1", names }, null, 1) + "\n");
 console.log(`${Object.keys(names).length} names -> ${path.relative(root, out)}; not mapped: ${skipped.join(", ")}`);

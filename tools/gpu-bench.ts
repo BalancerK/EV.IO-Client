@@ -1,4 +1,4 @@
-// GPU time per frame under another project's bench conditions (its docs/RENDER_SCALE.md, tools/perf/map-bench.ts):
+// GPU time per frame under fixed conditions:
 // headless Edge, 1920x1080, no frame cap, timestamp queries. The recorded match (Winter-Evasion, 9 players), seen by 7 of its players.
 //   EVIO_GPU=low: the integrated card (else the strong one)      node tools/gpu-bench.ts   -> work/gpu-<vendor>.json
 import { spawn } from "node:child_process";

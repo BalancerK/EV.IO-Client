@@ -4,7 +4,7 @@
 // results are compared. The chained packet stream is saved as a test fixture.
 //
 //   EVIO_BROWSER="C:/.../opera.exe" node tools/record-match.ts
-//   EVIO_UI_ENHANCER (default: ../research-notes/EV.IO UI Enhancer)  EVIO_SECONDS (40)  EVIO_BOTS (8)
+//   EVIO_UI_ENHANCER (else as in tools/places.ts)  EVIO_SECONDS (40)  EVIO_BOTS (8)
 //   EVIO_MAP (Winter-Evasion)
 //
 // The extension is copied to work/harness-ext and given ONE extra bundle patch there (never in the

@@ -4,7 +4,8 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-const here = import.meta.dirname, top = path.resolve(here, "../.."), enhancer = path.resolve(process.env.EVIO_UI_ENHANCER || path.join(top, "../research-notes/EV.IO UI Enhancer"));
+import { enhancer } from "../../tools/places.ts";
+const here = import.meta.dirname, top = path.resolve(here, "../..");
 const args = process.argv.slice(2), dry = args.includes("--dry-run"), [version, notes = "Fixes and improvements."] = args.filter((a) => a !== "--dry-run");
 const run = (cmd, a, cwd = top) => execFileSync(cmd, a, { cwd, stdio: "inherit" }), read = (cmd, a, cwd = top) => execFileSync(cmd, a, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const stop = (why) => { console.error(`Not released: ${why}`); process.exit(1); };

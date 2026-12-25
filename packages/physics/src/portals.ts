@@ -1,5 +1,5 @@
 // A map's teleporters (portals), as the server and ev.io's client run them in the player's tick, right
-// after the movement step: without it every trip through one is a correction (docs/NETCODE.md: the
+// after the movement step: without it every trip through one is a correction (the
 // position and justTeleported are compared).
 //   - entered: the player's middle (1 up) within the radius + 1 of a portal that leads somewhere; it
 //     acts once, and arriving counts as already inside the exit;

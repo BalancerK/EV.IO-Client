@@ -1,4 +1,4 @@
-// Local player prediction and reconciliation (research-notes docs/NETCODE.md).
+// Local player prediction and reconciliation.
 //
 // Movement runs ev.io's own movement code, the UI Enhancer sim's physics_extracted.js, handed in at
 // runtime (`Physics`); nothing of it is in this repository. The steps around it mirror the sim's

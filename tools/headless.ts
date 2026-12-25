@@ -35,10 +35,11 @@ import { ViewClock } from "../packages/world/src/view-clock.ts";
 import { placeEye, poseLerp, type FpFrame } from "../packages/render/src/eye.ts";
 import { readMapFile } from "../packages/assets/src/evformat.ts";
 import { physicsGeometry } from "../packages/physics/src/geometry.ts";
+import { enhancer } from "./places.ts";
 
 const env = process.env;
 const ROOT = path.resolve(import.meta.dirname, "..");
-const SIM = env.EVIO_SIM ?? path.join(ROOT, "../research-notes/EV.IO UI Enhancer/sim") + "/";
+const SIM = env.EVIO_SIM ?? path.join(enhancer, "sim") + "/";
 const REGIONS: Record<string, string> = {
   atl: "https://ev-game-na.159.65.175.174.sslip.io",
   fra: "https://ev-game-eu.139.59.151.96.sslip.io",

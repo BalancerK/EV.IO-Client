@@ -2,13 +2,14 @@
 // (never in the UI Enhancer itself), a browser with it loaded, and a private custom lobby hosted in
 // the extension. Official servers are not contacted: game WebSockets are closed by the page route.
 import { pickLanguage, readPhrases } from "../packages/client/src/phrases.ts";
+import { bundle, enhancer } from "./places.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { chromium, type BrowserContext, type Page, type Worker } from "playwright";
 
 export const root = path.resolve(import.meta.dirname, "..");
-export const enhancer = path.resolve(process.env.EVIO_UI_ENHANCER || path.join(root, "../research-notes/EV.IO UI Enhancer"));
+export { enhancer };
 
 export interface BundlePatch { name: string; from: string; to: string }
 
@@ -163,7 +164,7 @@ export async function openOfficialPrivate(ctx: BrowserContext, o: { mode?: strin
 
 // EVIO_LANG: ev.io's own word for its button in that language
 const lang = process.env.EVIO_LANG ? pickLanguage(process.env.EVIO_LANG) : null;
-export const PLAY = (lang && readPhrases(fs.readFileSync(path.join(root, "../renderer-tests/snapshot/bundle.js"), "utf8"), ["CLICK TO PLAY"], lang)["CLICK TO PLAY"]) || "CLICK TO PLAY";
+export const PLAY = (lang && readPhrases(fs.readFileSync(bundle, "utf8"), ["CLICK TO PLAY"], lang)["CLICK TO PLAY"]) || "CLICK TO PLAY";
 
 /** Opens ev.io's own client on a lobby already hosted (a second player: another tab, the same sim). */
 export async function joinCustomLobby(ctx: BrowserContext, code: string, initScript?: (() => void) | string): Promise<Page> {
