@@ -109,7 +109,7 @@ let behind: number | null = null;
 let startingOver = false;
 function onTap(e: TapEvent) {
   if (e.kind === "restart") { startingOver = false; state = emptyStateView(); sinceOpen = 0; if (takeover.active) takeover.serverRestarted(); return; }
-  if (e.kind === "open") { startingOver = false; stats.connections++; reset(); takeover.official = e.official; sinceOpen = 0; openLog.length = 0; return; }
+  if (e.kind === "open") { startingOver = false; stats.connections++; reset(); sinceOpen = 0; openLog.length = 0; return; }
   if (e.kind === "close") { if (takeover.active) { takeover.stop(); post({ type: "takeover", started: false, stats: takeover.stats }); } return; }
   if (e.kind === "sent") {
     // how far ev.io's game is behind the newest state at its latest tick
@@ -191,9 +191,6 @@ setInterval(() => {
 function play(sample: InputSample, armed: number[] | undefined, filler: boolean) {
   const r = takeover.frame(sample, armed, filler);
   if (!r) return;
-  // a shot's rays go first (ev.io's patched client sends them as it fires); the overlay sends
-  // them only in custom lobbies (official servers do not read them)
-  for (const ray of r.rays) post({ type: "ray", ray });
   if (r.bullets.length || r.numbers.length) send({ type: "shots", rays: r.bullets, ...(r.numbers.length ? { numbers: r.numbers } : {}), ...(r.hits.length ? { hits: r.hits } : {}) });
   for (const packet of r.packets) { if (sockets.here) sockets.sendOwn(packet); else post({ type: "out", packet }); }
   if (r.packets.length) {

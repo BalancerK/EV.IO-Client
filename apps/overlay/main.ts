@@ -151,8 +151,6 @@ async function start() {
     else if (ev.data.type === "body") bodies.push(ev.data.body);
     else if (ev.data.type === "players") { playersReply?.(ev.data.list); playersReply = null; }
       else if (ev.data.type === "live") liveStats = ev.data;
-    // a shot's ray: only a custom lobby's server reads it: sent only on the in-page sim's socket, never to a network server (M4 4.3)
-    else if (ev.data.type === "ray") { if (gate.on && gate.local && g.__EVIO_EXT_CUSTOM__?.enabled) gate.sendOwn(ev.data.ray); }
     else if (ev.data.type === "sounds") {
       // ev.io's "Out of ammo": its line and the empty click once, while the line fades
       if (gate.on) audio.play(ev.data.list.filter((s: { name: string }) => s.name !== "emptyClip" || outOfAmmo()));

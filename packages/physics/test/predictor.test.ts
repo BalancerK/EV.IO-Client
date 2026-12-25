@@ -167,54 +167,53 @@ test("Instagib and Mayhem refill their weapon every tick", () => {
 });
 
 test("the sprint's stamina is ours, not the server's old one; the server's difference is taken over without a correction", () => {
-  // stand-in sprint: like ev.io's (starts above 0.15, 0.006 a tick), its refill after the movement
+  // stand-in sprint: like the movement code's (refill first, starts above 0.15, 0.006 a tick)
   const phys: Physics = { ...fake, tickMovement: (_s, ps, frames) => {
     const f = (frames as { held: Set<number> }[])[0];
-    if (f.held.has(7) && (ps.Q2xg3ev || ps.Qwhpz0q > 0.15) && ps.Qwhpz0q > 0) { ps.Q2xg3ev = true; ps.Qwhpz0q -= 0.006; } else ps.Q2xg3ev = false;
     if (!ps.Q2xg3ev) ps.Qwhpz0q = Math.min(ps.Qwhpz0q + 0.0045, 1);
+    if (f.held.has(7) && (ps.Q2xg3ev || ps.Qwhpz0q > 0.15) && ps.Qwhpz0q > 0) { ps.Q2xg3ev = true; ps.Qwhpz0q -= 0.006; } else ps.Q2xg3ev = false;
   } };
   const at = { id: "a", position: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0, grounded: true, health: 1, deadCounter: 0 };
-  const start = (official: boolean, mana: number) => {
-    const p = new Predictor(phys, world, { dataById: {} }, names.names); p.official = official;
+  const start = (mana: number) => {
+    const p = new Predictor(phys, world, { dataById: {} }, names.names);
     p.reset({ ...at, mana }); p.server = { player: { ...at, mana }, ticksLeft: 999, tick: 10, matchState: 0 }; return p;
   };
   const near = (a: unknown, b: number) => assert.ok(Math.abs(Number(a) - b) < 1e-9, `${a} is not ${b}`);
-  const p = start(false, 0.5); // the server's view stays at 0.5: older than ours
+  const p = start(0.5); // the server's view stays at 0.5: older than ours
   for (let t = 0; t < 4; t++) p.step(t, [frame([7])], 10 + t);
-  near(p.get("mana"), 0.5 - 4 * 0.006);
-  assert.equal(p.reconcile(1, { ...at, sprinting: true, mana: 0.5 - 2 * 0.006 + 0.1 }), "");
-  near(p.get("mana"), 0.6 - 4 * 0.006);
-  // 0.1495: the UI Enhancer's server waits a tick, ev.io's refills first and starts at once (seen on an official server: 0.148)
-  const sim = start(false, 0.1495); sim.step(0, [frame([7])], 10);
-  assert.equal(!!sim.get("sprinting"), false); near(sim.get("mana"), 0.154);
-  const evio = start(true, 0.1495); evio.step(0, [frame([7])], 10);
+  near(p.get("mana"), 0.5045 - 4 * 0.006); // (one refill before it started)
+  assert.equal(p.reconcile(1, { ...at, sprinting: true, mana: 0.5045 - 2 * 0.006 + 0.1 }), "");
+  near(p.get("mana"), 0.6045 - 4 * 0.006);
+  // 0.1495: refilled first, so it starts at once (seen on an official server: 0.148)
+  const evio = start(0.1495); evio.step(0, [frame([7])], 10);
   assert.equal(!!evio.get("sprinting"), true); near(evio.get("mana"), 0.148);
   evio.step(1, [frame([])], 11); near(evio.get("mana"), 0.148); // (stopping: no refill in that tick, it was sprinting before)
   evio.step(2, [frame([])], 12); near(evio.get("mana"), 0.1525);
 });
 
-test("the slide's boost on ev.io's own servers: only after two ticks on the ground, also when replayed", () => {
-  // stand-in slide: C held on the ground starts it; the boost (x 1.5, once in 50 ticks) as ev.io's code has it
+test("the slide's boost: only after two ticks on the ground, also when replayed after a correction", () => {
+  // stand-in slide, as the movement code has it: C held on the ground starts it; the boost (once in 50 ticks) needs
+  // the ground in the tick before too (groundedBefore)
   let ground = [true]; // where each tick ends
   const phys: Physics = { ...fake, tickMovement: (_s, ps, frames, _w, gs) => {
     const f = (frames as { held: Set<number> }[])[0], was = ps.Q2r3ysn;
     ps.Q2r3ysn = f.held.has(8) && ps.Q9t2fit;
-    if (ps.Q2r3ysn && !was && ps.Qkm4yk4 + 50 <= (gs as { Qwhlcfo: number }).Qwhlcfo) { ps.Qdsukt4.x += 100; ps.Qkm4yk4 = (gs as { Qwhlcfo: number }).Qwhlcfo; }
+    const two = ps.Q9t2fit && ps.groundedBefore !== false; ps.groundedBefore = !!ps.Q9t2fit;
+    if (ps.Q2r3ysn && !was && two && ps.Qkm4yk4 + 50 <= (gs as { Qwhlcfo: number }).Qwhlcfo) { ps.Qdsukt4.x += 100; ps.Qkm4yk4 = (gs as { Qwhlcfo: number }).Qwhlcfo; }
     ps.Q9t2fit = ground.length > 1 ? ground.shift()! : ground[0];
   } };
   const at = { id: "a", position: { x: 0, y: 0, z: 0 }, yaw: 0, pitch: 0, grounded: false, health: 1, tickOfLastSlideSpeedBoost: 0 };
-  const run = (official: boolean, ends: boolean[], slideAt: number) => {
-    ground = ends.slice(); const p = new Predictor(phys, world, { dataById: {} }, names.names); p.official = official; p.reset(at);
+  const run = (ends: boolean[], slideAt: number) => {
+    ground = ends.slice(); const p = new Predictor(phys, world, { dataById: {} }, names.names); p.reset(at);
     for (let t = 0; t <= slideAt; t++) p.step(t, [frame(t === slideAt ? [8] : [])], 100 + t);
     return p;
   };
   // in the air, landed at the end of tick 1; slide in tick 2 (one tick on the ground) or 3 (two)
-  assert.equal(run(true, [false, true], 2).get("position").x, 0);
-  assert.equal(run(true, [false, true], 2).get("tickOfLastSlideSpeedBoost"), 0);
-  assert.equal(run(true, [false, true], 3).get("position").x, 100);
-  assert.equal(run(false, [false, true], 2).get("position").x, 100); // the UI Enhancer's server: one is enough
+  assert.equal(run([false, true], 2).get("position").x, 0);
+  assert.equal(run([false, true], 2).get("tickOfLastSlideSpeedBoost"), 0);
+  assert.equal(run([false, true], 3).get("position").x, 100);
   // corrected at the landing's tick, the slide replayed: still no boost
-  const p = run(true, [false, true], 2); ground = [true];
+  const p = run([false, true], 2); ground = [true];
   assert.match(p.reconcile(1, { ...at, position: { x: 5, y: 0, z: 0 }, grounded: true }), /^position/);
   assert.equal(p.get("position").x, 5);
 });

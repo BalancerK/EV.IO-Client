@@ -24,8 +24,6 @@ export type SocketTell =
   /** we play (or stopped), in order with the messages; ours: the last tick we sent, −1 none */
   | { op: "playing"; id: number; on: boolean; ours: number };
 
-/** A server on this machine or in this house is the player's own, not ev.io's. */
-export const isPrivateHost = (url: string) => /^wss?:\/\/(localhost|127\.|\[::1\]|10\.|192\.168\.)/i.test(url);
 
 export class WorkerSockets {
   private readonly all = new Map<number, WebSocket>();
@@ -90,7 +88,7 @@ export class WorkerSockets {
     ws.binaryType = "arraybuffer";
     ws.onopen = () => {
       this.tell({ op: "open", id, protocol: ws.protocol, extensions: ws.extensions });
-      if (this.current === id) this.emit({ kind: "open", url, official: !isPrivateHost(url) });
+      if (this.current === id) this.emit({ kind: "open", url });
     };
     ws.onmessage = (ev) => {
       const data = ev.data as string | ArrayBuffer;

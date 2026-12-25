@@ -60,9 +60,3 @@ export function shotRays(weapon: Record<string, unknown>, playerId: string, serv
   }
   return dirs.map((direction, index) => ({ id: `${index}:${playerId}:${serverTick}`, origin: { ...origin }, direction, index }));
 }
-
-/** The text the sim reads a client's ray from (its enqueueClientRay; the UI Enhancer's patched client sends the same). */
-export function shotMessage(r: Ray): string {
-  const q = (n: number) => Math.round(n * 1000) / 1000;
-  return `#SHOT#${q(r.origin.x)},${q(r.origin.y)},${q(r.origin.z)},${q(r.direction.x)},${q(r.direction.y)},${q(r.direction.z)},${r.id}`;
-}

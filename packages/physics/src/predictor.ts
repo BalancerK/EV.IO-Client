@@ -37,8 +37,6 @@ export interface Physics {
   hitscanPlayers?(world: unknown, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, shooter: unknown): RayHit | null;
   aimDirection?(yaw: number, pitch: number): XYZ;
   raycastWorld?(world: unknown, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxDist: number, mask?: number): XYZ | null;
-  /** the movement code's ability rules, when the loader could reach them (ability-rules.ts) */
-  abilities?: import("./ability-rules.ts").AbilityModule;
   meleeHit?(world: unknown, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, shooter: unknown): RayHit | null;
 }
 export interface RayHit { victimSid: string; headshot: boolean; point: XYZ | null }
@@ -55,8 +53,6 @@ export const COMPARED = ["equippedWeaponId", "position", "grounded", "yaw", "pit
 const TOLERANCE = 1e-4;
 /** shown with a position correction */
 const motion = (p: Record<string, any>) => { const f = (n: unknown) => (Number(n) || 0).toFixed(3); return `yaw ${f(p.yaw)}, at ${f(p.position?.x)} ${f(p.position?.y)} ${f(p.position?.z)}, velocity ${f(p.velocity?.x)} ${f(p.velocity?.y)} ${f(p.velocity?.z)}`; };
-/** ev.io's GameConstants.MANA_REG_RATE: stamina back per tick while not sprinting */
-const MANA_REG_RATE = 0.0045;
 // RING: ticks kept to correct against, as many as ev.io (its tickHistory): at 20, answers over a second old could not
 const RING = 100, SHIP_GLIDE_RANGE = 120;
 // ev.io's GameConstants for planting, defusing and reviving (metres; ticks at time scale 1), and its input actions
@@ -120,16 +116,6 @@ export class Predictor {
   private readonly held = new Set<number>();
   private readonly pressed = new Set<number>();
 
-  /**
-   * On ev.io's own servers, whose tick differs from the movement code as the UI Enhancer's server runs it (and as
-   * we load it) in two places:
-   * - stamina is refilled before the movement decides on sprinting, not after: a sprint waiting for its 0.15
-   *   starts a tick earlier;
-   * - the slide's speed boost asks whether the player stood on the ground two ticks before, not one: a slide
-   *   started the moment of landing gets none (six recorded sessions: 292 boosts, all after two ticks on the
-   *   ground or more; 127 slides one tick after landing, none boosted).
-   */
-  official = false;
   /** the room's time scale (roomParams.timeScale): weapon timings are in ticks at scale 1 */
   timeScale = 1;
 
@@ -159,8 +145,8 @@ export class Predictor {
   }
 
   /**
-   * The local player as the server has it. The portal it stands in follows from where it is: a server that
-   * does not send lastCollidingTP (our sim) would otherwise have us step into the exit's portal again.
+   * The local player as the server has it. The portal it stands in follows from where it is: no server sends
+   * lastCollidingTP, and without it we would step into the exit's portal again.
    */
   private fromServer(p: Record<string, any>): Ps {
     const ps = this.fromDecoded(p);
@@ -285,7 +271,7 @@ export class Predictor {
     // ev.io: take the server's player wholesale, then replay the inputs after the echoed tick
     this.ps = this.fromServer(server);
     this.standOn(this.ps);
-    this.ps.groundedBefore = this.ring[i - 1]?.after.grounded;
+    this.ps.groundedBefore = this.ring[i - 1]?.after.grounded; // (the movement code's own: no slide boost the tick after landing)
     this.ring[i].after = this.snapshot(this.ps);
     for (let j = i + 1; j < this.ring.length; j++) {
       const e = this.ring[j];
@@ -426,21 +412,12 @@ export class Predictor {
     const sync = { Qa7phk3: all, Qbu40n9: server?.matchState === 4 ? 4 : 1 };
     (this.world as { Qcw4fab(s: unknown[], t: number, id: unknown): void }).Qcw4fab([sync, sync], 0, ps.Q7q6byi);
     if (this.slope) { (this.world as { Qvq3qq?: Record<string, { Q5qhxmr?: { set(x: number, y: number, z: number): void } }> }).Qvq3qq?.[ps.Q7q6byi]?.Q5qhxmr?.set(this.slope.x, this.slope.y, this.slope.z); this.slope = null; }
-    const refill = this.official && Number.isFinite(ps[N.mana]);
-    if (refill && !ps[N.sprinting]) ps[N.mana] = Math.min(ps[N.mana] + MANA_REG_RATE * this.timeScale, 1);
-    const refilled = ps[N.mana];
     this.phys.tickRecoilPitch(ps, gs);
     switchWeapons(ps, held, pressed, weapons, this.timeScale);
     const wasGrounded = !!ps[N.grounded];
     // planting, defusing or reviving: no steps, jump or teleport
     const input = busy ? { held: new Set([...held].filter((a) => !MOVE_ACTIONS.includes(a))), pressed: new Set([...pressed].filter((a) => a !== JUMP && a !== TELEPORT)) } : { held, pressed };
-    // no boost: its cooldown (from the tick of the last one) made to run for this tick
-    const boost = N.tickOfLastSlideSpeedBoost, last = ps[boost], refuse = this.official && ps.groundedBefore === false;
-    if (refuse) ps[boost] = Infinity;
     this.phys.tickMovement(this.settings, ps, this.phys.makeRawFrames([input]), this.world, gs, this.mode, this.weapons);
-    if (refuse) ps[boost] = last;
-    ps.groundedBefore = wasGrounded; // (ours, not a field of ev.io's)
-    if (refill && !ps[N.sprinting]) ps[N.mana] = refilled; // (its own refill, after the movement, taken back)
     if (this.portals.length && !this.mode?.disableMapTeleporters) {
       const m = { position: ps[N.position], velocity: ps[N.velocity], yaw: ps[N.yaw] };
       const r = stepPortals(m, ps[N.lastCollidingTP], this.portals, !!this.mode?.battleRoyale);

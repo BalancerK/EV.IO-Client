@@ -104,7 +104,7 @@ test("fire: held fire makes ev.io's pulse (18) once per cooldown; the shot lands
   assert.equal(tk.stats.shots, 2);
 });
 
-test("hits: a shot's ray goes to the server with its id; the server's hit event with that id confirms it", async () => {
+test("hits: the server's hit event with our shot's id confirms it; nothing but input is sent", async () => {
   let t = 1000;
   const tk = new Takeover(names.names, () => t);
   // every ray hits player b
@@ -121,8 +121,8 @@ test("hits: a shot's ray goes to the server with its id; the server's hit event 
   tk.frame({ ...fire, held: [] }); // the clock starts
   t = 1060;
   const r = tk.frame(fire)!; // a tick (state 101 consumed), then the shot
-  assert.equal(r.rays.length, 1);
-  assert.match(r.rays[0], /^#SHOT#-?[\d.]+,-?[\d.]+,-?[\d.]+,-?[\d.]+,-?[\d.]+,-?[\d.]+,0:a:101$/);
+  assert.equal(r.bullets.length, 6); // one ray
+  assert.equal("rays" in r, false);
   assert.equal(tk.stats.hits.predicted, 1);
   // the server's event for that shot id, by us, on b
   tk.onState({ tick: 102, tickVer: 0, fullGameState: { players, events: { damageEvents: { "0:a:101": { originId: "a", targetId: "b" }, "x": { originId: "c", targetId: "a" } } } } }, -1, 0, "a");

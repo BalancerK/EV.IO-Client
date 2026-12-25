@@ -2,7 +2,7 @@
 // three's Euler "YXZ" rotation (none of their code is here).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hashString, randOnDisc, rotateYawPitch, shotRays, shotMessage } from "../src/shots.ts";
+import { hashString, randOnDisc, rotateYawPitch, shotRays } from "../src/shots.ts";
 
 const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-12, `${a} vs ${b}`);
 
@@ -19,12 +19,11 @@ test("rotation by yaw and pitch is three's Euler YXZ", () => {
   close(r.x, -0.8537625676489088); close(r.y, 0.27601354697498515); close(r.z, 0.44148159640898976);
 });
 
-test("one ray, spread on the tick's disc; ids and the sim's message", () => {
+test("one ray, spread on the tick's disc; its id", () => {
   const [r] = shotRays({}, "p7", 1234, { x: 1, y: 2, z: 3 }, 0, 0, 0.1, false);
   const c = randOnDisc("12340"), l = Math.hypot(0.1 * c.x, 0.1 * c.y, 1);
   close(r.direction.x, (0.1 * c.x) / l); close(r.direction.y, (0.1 * c.y) / l); close(r.direction.z, -1 / l);
   assert.equal(r.id, "0:p7:1234");
-  assert.match(shotMessage(r), /^#SHOT#1,2,3,-?0\.\d+,-?0\.\d+,-0\.99\d,0:p7:1234$/);
   // no spread: straight ahead (yaw 0, pitch 0 looks down -z)
   const [s] = shotRays({}, "p7", 1, { x: 0, y: 0, z: 0 }, 0, 0, 0, false);
   assert.deepEqual([s.direction.x, s.direction.y, s.direction.z].map((v) => +v.toFixed(9) + 0), [0, 0, -1]);

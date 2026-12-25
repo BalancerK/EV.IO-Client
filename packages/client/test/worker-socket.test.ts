@@ -48,7 +48,6 @@ test("the stand-in goes through the browser socket's states, events and errors",
   assert.equal(s.readyState, 3);
   assert.deepEqual(seen, ["open", "IDme", "listener", "binary " + state(-1).byteLength, "listener", "close 1000true"]);
   assert.deepEqual(w.taps.map((t) => t.kind), ["open", "text", "binary", "close"]);
-  assert.equal((w.taps[0] as { official: boolean }).official, true);
 });
 
 test("an address that cannot be opened, and a worker that is gone, end as a lost connection", () => {

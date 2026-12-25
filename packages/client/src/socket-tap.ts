@@ -11,14 +11,13 @@
 // `sendOwn`. ev.io still hears every message: the state packets are deltas, and a client that missed
 // some cannot decode the next ones (the protocol has no way to ask for a full state again), so the
 // game could not be given back. Text messages ev.io sends (events, chat) still go out, except the
-// shot rays the UI Enhancer's patched client sends to custom lobbies ("#SHOT#"): ours replace them.
+// shot rays the UI Enhancer's patched client sends to custom lobbies ("#SHOT#"): it is not the one shooting.
 
 import type { PageSockets } from "./page-socket.ts";
 import { TickShift } from "./tick-shift.ts";
-import { isPrivateHost } from "./worker-socket.ts";
 
 export type TapEvent =
-  | { kind: "open"; url: string; /** a real connection to another machine: ev.io's own server, not the UI Enhancer's */ official: boolean }
+  | { kind: "open"; url: string }
   | { kind: "close" }
   | { kind: "text"; data: string }
   | { kind: "binary"; data: ArrayBuffer }
@@ -35,8 +34,7 @@ export interface SocketGate {
   on: boolean;
   /** send on the current game socket (bypasses the gate); false when there is none open */
   sendOwn(data: ArrayBuffer | Uint8Array | string): boolean;
-  /** the current game socket is no network socket (the UI Enhancer's in-page sim, a custom lobby). Only
-   * there may we send what ev.io's client never sends (the shot ray): never to an official server */
+  /** the current game socket is no network socket (the UI Enhancer's in-page sim, a custom lobby) */
   readonly local: boolean;
   /** the current game socket is a network socket (an official server, or a hosted custom server) */
   readonly network: boolean;
@@ -131,7 +129,7 @@ export function installSocketTap(emit: (e: TapEvent) => void, remote: () => Page
     // Only the newest game socket is passed on (M4 4.4): ev.io opens a room's socket before the last one
     // (its home page's game behind the menu) has closed, and a late packet of the old one decoded into the
     // new room's fresh state left its tick NaN for good; a late close ended a takeover
-    sock.addEventListener("open", () => { if (current === sock) emit({ kind: "open", url, official: network(sock) && !isPrivateHost(url) }); });
+    sock.addEventListener("open", () => { if (current === sock) emit({ kind: "open", url }); });
     sock.addEventListener("close", () => { if (current === sock) { emit({ kind: "close" }); current = null; ownSend = null; } });
     sock.addEventListener("message", (ev: { data: unknown }) => {
       if (current !== sock) return;

@@ -27,11 +27,10 @@ import { readMapFile } from "../../assets/src/evformat.ts";
 import { physicsGeometry } from "../../physics/src/geometry.ts";
 import { Predictor, type InputFrame, type Physics, type ServerContext } from "../../physics/src/predictor.ts";
 import { weaponDataById } from "../../physics/src/weapon-data.ts";
-import { useEvioAbilityRules, type AbilityModule } from "../../physics/src/ability-rules.ts";
 import { ABILITIES, canUseAbility } from "../../physics/src/abilities.ts";
 import { SoundLoop, isLightningStrikeTick } from "../../world/src/sounds.ts";
 import { cooldownTicks } from "../../physics/src/weapon-rules.ts";
-import { shotRays, shotMessage } from "../../physics/src/shots.ts";
+import { shotRays } from "../../physics/src/shots.ts";
 import { modeRules, setModes, tickMillis, type ModeRules } from "../../world/src/modes.ts";
 import type { InputSample } from "./input.ts";
 import type { FpPlayer, PoseMessage, LookMessage } from "../../world/src/snapshot.ts";
@@ -75,18 +74,15 @@ export async function loadPhysics(src: Record<string, string>): Promise<Physics>
   const swap = (code: string, from: string, to: string) => code.replaceAll(`"./${from}"`, JSON.stringify(to)).replaceAll(`'./${from}'`, JSON.stringify(to));
   const core = blob(src["three.core.min.js"]);
   const mod = blob(swap(src["three.module.min.js"], "three.core.min.js", core));
-  // its ability rules are reached through a global for the moment of the import (ability-rules.ts)
-  const code = src["physics_extracted.js"].replace("var ed = {", "var ed = globalThis.__evioClientEd = {")
-    // and ev.io's game mode table (modes.ts)
-    .replace("t.Qaan90x = {", "t.Qaan90x = globalThis.__evioClientModes = {");
+  // ev.io's game mode table (modes.ts) is reached through a global for the moment of the import
+  const code = src["physics_extracted.js"].replace("t.Qaan90x = {", "t.Qaan90x = globalThis.__evioClientModes = {");
   const phys = blob(swap(code, "three.module.min.js", mod));
-  const g = globalThis as { __evioClientEd?: AbilityModule; __evioClientModes?: Record<string, ModeRules> };
+  const g = globalThis as { __evioClientModes?: Record<string, ModeRules> };
   try {
     const out = (await import(/* @vite-ignore */ phys)).default as Physics;
-    if (g.__evioClientEd) out.abilities = g.__evioClientEd;
     if (g.__evioClientModes) out.modes = g.__evioClientModes;
     return out;
-  } finally { delete g.__evioClientEd; delete g.__evioClientModes; }
+  } finally { delete g.__evioClientModes; }
 }
 
 /**
@@ -128,11 +124,11 @@ const BULLET_DIE_VOLUME = 0.2, BULLET_DIE_PELLETS = 2;
 const SLIDE_SPEED_THRESHOLD = 1.1, GLIDING_THRESHOLD = 1.4, MAX_FALL_SPEED = 1.6;
 interface QueuedState { tick: number; tickVer: number; sync: number; echo: number; players: Record<string, any>; bomb: ServerContext["bomb"]; damage: Record<string, any>; ticksLeft: number; matchState: number }
 const CAMERA_HEIGHT = 1.8, CAMERA_HEIGHT_DUCKED = 1, HIT_WAIT_TICKS = 30;
-/** One frame's output: input packets, our shots' rays for the server (custom lobbies), the camera pose. */
+/** One frame's output: input packets, the camera pose. */
 /** numbers: the damage numbers of this frame's predicted hits (step 3.5b) */
 /** sounds: to play now, placed from our camera (step 3.6) */
 /** speedLines: ev.io's speed lines' strength now (0: none; the page shows them, at most 0.3 opaque) */
-export interface TakeoverFrame { packets: Uint8Array[]; rays: string[]; bullets: number[]; numbers: DamageNumber[]; sounds: SoundPlay[]; pose: PoseMessage | LookMessage | null; speedLines: number;
+export interface TakeoverFrame { packets: Uint8Array[]; bullets: number[]; numbers: DamageNumber[]; sounds: SoundPlay[]; pose: PoseMessage | LookMessage | null; speedLines: number;
   /** our predicted hits' points this frame, x y z each (ev.io's hit sparks) */
   hits: number[];
   /** the ability actions usable now, when that changed (ev.io's pressButton checks) */
@@ -202,7 +198,6 @@ export class Takeover {
   async usePhysics(phys: Physics) {
     this.phys = phys;
     if (phys.modes) setModes(phys.modes);
-    if (phys.abilities) useEvioAbilityRules(phys.abilities, this.names);
     if (this.worldUrl) await this.setMap(this.worldUrl, true);
     this.updateReady();
   }
@@ -300,12 +295,9 @@ export class Takeover {
     this.stats.maps = (this.stats.maps ?? 0) + 1;
     this.follow(this.queue[0]?.players ?? this.players ?? {});
   }
-  /** connected to ev.io's own server (not the UI Enhancer's): Predictor.official */
-  official = false;
   private newPredictor() {
     this.predictor = new Predictor(this.phys!, this.world, this.weapons, this.names);
     this.predictor.portals = this.teleporters;
-    this.predictor.official = this.official;
     this.predictor.bombSites = this.bombSites;
   }
 
@@ -359,7 +351,7 @@ export class Takeover {
     this.prevTime = t;
     if (this.acc > 1000) this.acc = this.tickMs * 2; // a stall (tab in the background): do not replay seconds
     const period = this.tickMs + (this.evioClockRule ? this.serverSync : this.latestSync) * SYNC_ADJUST;
-    const packets: Uint8Array[] = [], rays: string[] = [], bullets: number[] = [], numbers: DamageNumber[] = [], hits: number[] = [];
+    const packets: Uint8Array[] = [], bullets: number[] = [], numbers: DamageNumber[] = [], hits: number[] = [];
     while (this.acc > period) {
       this.acc -= period;
       packets.push(this.tick(this.acc > period));
@@ -376,7 +368,7 @@ export class Takeover {
     if (this.alive && pressed.includes(18)) {
       const p = this.predictor!, code = p.canFire(!!this.mode.noShooting);
       { const f = (this.stats.fires ??= []); f.push([wallClock(), code]); if (f.length > 160) f.shift(); }
-      if (code === 0) { this.firedThisTick = true; this.stats.shots++; this.shoot(rays, bullets, numbers, hits); }
+      if (code === 0) { this.firedThisTick = true; this.stats.shots++; this.shoot(bullets, numbers, hits); }
       else if (code === 2) this.sounds.push({ name: "emptyClip", volume: 0.5 });
       else if (code === 4) this.fireWait = Number(p.get("switchWeaponCountdown")) / this.ticksPerSec;
       else if (code === 5) this.fireWait = Number(p.get("weaponReloadingCooldownCountdown")) / this.ticksPerSec;
@@ -388,7 +380,7 @@ export class Takeover {
       v[0] += sample.look[0]; v[1] = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, v[1] + sample.look[1]));
     } else this.view = null;
     this.leash = this.view ? sample.leash : undefined;
-    return { packets, rays, bullets, numbers, sounds: this.placeSounds(), speedLines: this.speedLines(), hits, ...this.usableChange(), ...this.screenChange(), pose: this.alive ? this.pose(t, held, period) : { type: "look", look: sample.look, held: [...new Set([...held, ...sample.pressed])], ...(sample.leash ? { leash: sample.leash } : {}) } }; // a press and release within one frame still counts
+    return { packets, bullets, numbers, sounds: this.placeSounds(), speedLines: this.speedLines(), hits, ...this.usableChange(), ...this.screenChange(), pose: this.alive ? this.pose(t, held, period) : { type: "look", look: sample.look, held: [...new Set([...held, ...sample.pressed])], ...(sample.leash ? { leash: sample.leash } : {}) } }; // a press and release within one frame still counts
   }
 
   /**
@@ -396,7 +388,7 @@ export class Takeover {
    * two predicted ticks, looking where the camera looks now (pitch with this subtick's recoil), and
    * getLocalDamageEvents: each ray tested against the players between the last two server states.
    */
-  private shoot(rays: string[], bullets: number[], numbers: DamageNumber[], hits: number[]) {
+  private shoot(bullets: number[], numbers: DamageNumber[], hits: number[]) {
     const p = this.predictor!, cur = this.cur, prev = this.prev ?? cur;
     if (!cur || !prev || !this.localId) return;
     const c = this.acc / this.tickMs;
@@ -416,7 +408,6 @@ export class Takeover {
     let pellet = 0;
     const damage: { victim: any; damage: number; mult: number }[] = [], counts = cur.equippedWeaponId !== 7; // (7: the shotgun)
     for (const r of shotRays(weapon, this.localId, this.view1.tick, origin, yaw, pitch, cur.spread, cur.zooming)) {
-      rays.push(shotMessage(r));
       this.impactSound(weapon, r.origin, r.direction, pellet++);
       if (counts) this.tally.shots++;
       bullets.push(r.origin.x, r.origin.y, r.origin.z, r.direction.x, r.direction.y, r.direction.z);
