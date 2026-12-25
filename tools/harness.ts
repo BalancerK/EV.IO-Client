@@ -163,7 +163,7 @@ export async function openOfficialPrivate(ctx: BrowserContext, o: { mode?: strin
 
 // EVIO_LANG: ev.io's own word for its button in that language
 const lang = process.env.EVIO_LANG ? pickLanguage(process.env.EVIO_LANG) : null;
-export const PLAY = (lang && readPhrases(fs.readFileSync("C:/Users/Balan/OneDrive/Desktop/renderer-tests/snapshot/bundle.js", "utf8"), ["CLICK TO PLAY"], lang)["CLICK TO PLAY"]) || "CLICK TO PLAY";
+export const PLAY = (lang && readPhrases(fs.readFileSync(path.join(root, "../renderer-tests/snapshot/bundle.js"), "utf8"), ["CLICK TO PLAY"], lang)["CLICK TO PLAY"]) || "CLICK TO PLAY";
 
 /** Opens ev.io's own client on a lobby already hosted (a second player: another tab, the same sim). */
 export async function joinCustomLobby(ctx: BrowserContext, code: string, initScript?: (() => void) | string): Promise<Page> {

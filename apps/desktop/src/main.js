@@ -4,6 +4,7 @@ import { app, BrowserWindow, dialog, ipcMain, screen, session, shell } from "ele
 import fs from "node:fs";
 import path from "node:path";
 import { holdCursor } from "./cursor.js";
+import { startUpdates } from "./updates.js";
 
 const HOME = "https://ev.io/", HERE = import.meta.dirname;
 // checks: their own profile, and a window nobody sees (transparent, off the screen, never focused): one that is not
@@ -13,7 +14,7 @@ const HIDDEN = process.env.EVIO_DESKTOP_HIDDEN === "1";
 const EXTENSION = app.isPackaged ? path.join(process.resourcesPath, "extension") : path.join(HERE, "../build/extension");
 
 // ---------------------------------------------------------------- settings (settings.json in the app's own folder)
-const DEFAULTS = { uncapped: false, fullscreen: false, bounds: null };
+const DEFAULTS = { uncapped: false, fullscreen: false, bounds: null, /** the address to open once, after an update */ openNext: null };
 const settingsFile = path.join(app.getPath("userData"), "settings.json");
 const settings = { ...DEFAULTS };
 try { Object.assign(settings, JSON.parse(fs.readFileSync(settingsFile, "utf8"))); } catch { /* first start */ }
@@ -31,8 +32,9 @@ if (settings.uncapped || MEASURE) { app.commandLine.appendSwitch("disable-frame-
 const isEvio = (url) => { try { const u = new URL(url); return u.protocol === "https:" && (u.hostname === "ev.io" || u.hostname.endsWith(".ev.io")); } catch { return false; } };
 const isWeb = (url) => /^https?:\/\//i.test(url);
 // an address to open: after the app started itself again
-const startAt = () => { const a = process.argv.find((v) => v.startsWith("--open="))?.slice(7); return a && isEvio(a) ? a : HOME; };
+const startAt = () => { const a = process.argv.find((v) => v.startsWith("--open="))?.slice(7); const n = settings.openNext; if (n) { settings.openNext = null; save(); } return [a, n].find((v) => v && isEvio(v)) ?? HOME; };
 let cursor = null;
+let updates = null;
 let win = null, admin = null, offscreen = null, extension = null;
 const isOurs = (url) => !!extension && url.startsWith(extension.url);
 
@@ -68,6 +70,7 @@ function createWindow() {
     else if (k.key === "F10") { e.preventDefault(); void about(); }
     else if (k.key === "F12" && !app.isPackaged) { e.preventDefault(); c.toggleDevTools(); }
   });
+  c.on("dom-ready", () => tellPage());
   let failed = 0;
   c.on("did-fail-load", async (_e, code, text, url, main) => {
     if (!main || code === -3 || HIDDEN) return; // (-3: another page was opened meanwhile)
@@ -88,9 +91,18 @@ ipcMain.on("mouse-lock", (e, on) => { if (fromPage(e)) cursor.locked(on === true
 // Chromium takes the frame limit's switches only when it starts: a page opened with the setting changed starts the app
 // again, at the same address. (A second time only if the first did not take: never in circles.)
 let restarting = false;
+/** Install the waiting update now, and come back to the same address. */
+function updateNow() {
+  if (!updates?.state.ready) return;
+  const url = win?.webContents.getURL() ?? ""; settings.openNext = isEvio(url) ? url : null; save();
+  updates.install();
+}
+ipcMain.on("update-now", (e) => { if (fromPage(e)) updateNow(); });
+const tellPage = () => { if (updates?.state.ready && win && !win.isDestroyed()) win.webContents.send("update-ready", updates.state.ready); };
 ipcMain.on("uncapped", (e, on) => {
   if (MEASURE || !fromPage(e) || restarting || (on === true) === settings.uncapped) return;
   restarting = true; settings.uncapped = on === true; save();
+  if (updates?.state.ready) { updateNow(); return; } // (the update installs as the app closes: it starts it again, not we)
   const url = win.webContents.getURL();
   app.relaunch({ args: [...process.argv.slice(1).filter((a) => !a.startsWith("--open=")), `--open=${isEvio(url) ? url : HOME}`] });
   win.close(); // (saves its place, and quits)
@@ -130,11 +142,12 @@ function serveWorker(ses) {
 
 // F10: what this is, and its keys
 async function about() {
-  await dialog.showMessageBox(win, {
+  const ready = !!updates?.state.ready, r = await dialog.showMessageBox(win, {
     type: "none", title: "EV.IO Client", message: `EV.IO Client ${app.getVersion()} (UI Enhancer ${extension.manifest.version})`,
-    detail: "F11: full screen\nF5 or Ctrl+R: refresh the page\nF8 in a match: ev.io's own client and back\nF3 in a match: debug log\n\nUnlimited FPS: ev.io's Settings menu, Experimental Features.\n\nUnofficial. The game and everything in it come from ev.io.",
-    buttons: ["Close"],
+    detail: `Updates: ${updates ? updates.state.status : "off in this copy"}${updates?.state.error ? ` (${updates.state.error})` : ""}\n\n` + "F11: full screen\nF5 or Ctrl+R: refresh the page\nF8 in a match: ev.io's own client and back\nF3 in a match: debug log\n\nUnlimited FPS: ev.io's Settings menu, Experimental Features.\n\nUnofficial. The game and everything in it come from ev.io.",
+    buttons: ready ? ["Close", "Update and restart"] : ["Close"], defaultId: 0, cancelId: 0,
   });
+  if (r.response === 1) updateNow();
 }
 
 // a process of the browser inside that ended (the graphics one: our client says so in the page and ev.io's plays on)
@@ -154,5 +167,7 @@ else {
     serveWorker(ses);
     extension = await ses.extensions.loadExtension(EXTENSION);
     createWindow();
+    // (from the installed app only; a check asks for it: tools/desktop-update-check.ts)
+    if (app.isPackaged && (!HIDDEN || process.env.EVIO_DESKTOP_UPDATES === "1")) updates = startUpdates({ playing: () => !!cursor?.state.held, changed: tellPage });
   }).catch((e) => { console.error(e); if (!HIDDEN) dialog.showErrorBox("EV.IO Client", `The app could not start: ${e.message}`); app.exit(1); });
 }

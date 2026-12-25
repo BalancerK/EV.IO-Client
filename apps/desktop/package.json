@@ -1,7 +1,7 @@
 {
   "name": "evio-client-desktop",
   "productName": "EV.IO Client",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "main": "src/main.js",
@@ -14,7 +14,8 @@
   "scripts": {
     "start": "electron .",
     "prepare:app": "node build.mjs",
-    "dist": "node build.mjs && electron-builder --win --x64 --publish never"
+    "dist": "node build.mjs && electron-builder --win --x64 --publish never",
+    "release": "node release.mjs"
   },
   "build": {
     "appId": "io.github.balancerk.evio-client",
@@ -56,9 +57,17 @@
       "enableNodeCliInspectArguments": false,
       "enableEmbeddedAsarIntegrityValidation": true,
       "onlyLoadAppFromAsar": true
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "BalancerK",
+        "repo": "EV.IO-Client"
+      }
+    ]
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "koffi": "^3.5.1"
   }
 }
