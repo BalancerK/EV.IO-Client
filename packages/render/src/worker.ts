@@ -1134,6 +1134,18 @@ let drawOn = true, looping = false, loopOn = false;
 let drawnOnMap = false, still = false, redraw = false, gunWasShown = false, stillSince = false;
 // The match over (matchState 1): players' animations, sprites and projectiles stop; the clock they stopped at
 let overAt: { f: number; seconds: number } | null = null;
+/**
+ * Draws the world. A resting player (off the screen) is left out: its parts keep the places they had when it was
+ * last seen, so with the camera back there the body or its gun stood there again, or, as a jump or a shot moves only
+ * a leg or the gun arm on, stretched from there to where the player is.
+ */
+const leftOut: CharacterInstance[] = [];
+function drawWorld() {
+  for (const c of characters.values()) if (c.resting && c.object.visible) { c.object.visible = false; leftOut.push(c); }
+  renderer.render(scene, camera);
+  for (const c of leftOut) c.object.visible = true;
+  leftOut.length = 0;
+}
 /** True: nothing changes in this frame. */
 function standStill(): boolean {
   if (!(cur && cur[8] === 2 && drawnOnMap && status === "map ready" && !warmGroup && !fixedPose && mode === "first")) {
@@ -1142,7 +1154,7 @@ function standStill(): boolean {
     return false;
   }
   still = stillSince = true;
-  if (redraw) { redraw = false; renderer.render(scene, camera); if (gunWasShown) viewModel.render(renderer, camera); minimap.render(renderer, cssW, cssH); }
+  if (redraw) { redraw = false; drawWorld(); if (gunWasShown) viewModel.render(renderer, camera); minimap.render(renderer, cssW, cssH); }
   return true;
 }
 // drawn while shown, and while a map's warm-up waits for its frames (hidden or not)
@@ -1462,7 +1474,7 @@ function render() {
   for (const c of characters.values()) if (c.resting && inView(c, c.object.scale.y)) c.resting = false;
   mapScene?.cull(viewFrustum.planes, camera.position);
   screenMarks?.frame(shownNumbers, reloadRing, performance.now(), cssW, cssH, gunShown);
-  renderer.render(scene, camera);
+  drawWorld();
   if (gunShown) viewModel.render(renderer, camera); else viewModel.hide();
   minimap.render(renderer, cssW, cssH);
   mapScene?.trimShadow();

@@ -1303,6 +1303,21 @@ try {
       await pin(4); await page.waitForTimeout(500); await shot("horde-dead-evio");
       await worker?.evaluate("globalThis.__hook = null; undefined");
     }],
+    // bots seen; we look away, they go 60 m up; we look back: nothing of them may still stand there (they jump and land all the while)
+    ["ghost", async () => {
+      const place = (up: number) => hook(`(function f(c) { const { me, bots, move, world, tick } = c, q = world.pickupPoints[0], y = globalThis.__ghostYaw ??= me.playerState._ps.Qqg4go0; globalThis.__hook = f;
+        if (tick % 10 === 0) { move(me, q.x, q.y + 0.3, q.z); bots.forEach((b, i) => { const a = y + (i - 1) * 0.35; move(b, q.x - Math.sin(a) * 5, q.y + 1.5 + ${up}, q.z - Math.cos(a) * 5); }); }
+        return bots.length + " bots"; })`);
+      const yaw = async () => (await page.evaluate(async () => (await (globalThis as any).__evioClient.probe()).camera.rotation[1])) as number;
+      console.log("ghost:", await place(0)); await page.waitForTimeout(1500); await shot("ghost-before");
+      const from = await yaw(); let turned = 0;
+      while (turned < 6000 && Math.cos((await yaw()) - from) > -0.7) { await turn(200); turned += 200; }
+      await page.waitForTimeout(300); await place(60); await page.waitForTimeout(1500); await shot("ghost-away");
+      while (turned > 0) { await turn(-200); turned -= 200; }
+      for (const i of [1, 2]) { await page.waitForTimeout(500); await shot("ghost-after-" + i); }
+      console.log("ghost: turned from", from.toFixed(2), "back to", (await yaw()).toFixed(2));
+      await worker?.evaluate("globalThis.__hook = null; undefined");
+    }],
     // the full map (X held), ours and ev.io's: modes with a minimap
     ["mapturn", async () => {
       await running(); await page.waitForTimeout(1500); await shot("mapturn-small"); const pr: any = await page.evaluate(async () => (await (globalThis as any).__evioClient.probe())); console.log("mapturn:", JSON.stringify([pr.camera, pr.minimap]));

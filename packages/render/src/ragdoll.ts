@@ -12,6 +12,7 @@
 //   turns toward the next point. ev.io turns it with setFromUnitVectors on vectors that are not unit
 //   length and reads last frame's bone matrices; both kept, so limbs bend as in ev.io;
 // - the kick at death: bullet, area weapon or rule death (see ragdollImpulse in the worker).
+// - ours only: a limb caught behind a wall comes free after 0.15 s (free()).
 // Collision is our CollisionWorld (packages/world/src/collision.ts), not ev.io's sweep.
 import * as THREE from "three/webgpu";
 import type { CollisionWorld } from "../../world/src/collision.ts";
@@ -24,10 +25,13 @@ export const IMPULSE = {
   EXPLOSION_POWER: 2, EXPLOSION_FALLOFF: 50, EXPLOSION_FOCUS: 0.1,
 } as const;
 
-interface Point { bone: THREE.Object3D; world: THREE.Vector3; last: THREE.Vector3; next: THREE.Vector3 }
-interface Constraint { a: Point; b: Point; distance: number }
+interface Point { bone: THREE.Object3D; world: THREE.Vector3; last: THREE.Vector3; next: THREE.Vector3; /** seconds left without collision (free()) */ free: number }
+/** limb: a is the nearer to the body; else two of the four roots */
+interface Constraint { a: Point; b: Point; distance: number; limb: boolean; /** seconds pulled too long */ long: number }
 
 const RADIUS = 0.1;
+/** a limb pulled this much too long (m) for this long (s) is caught, and gets this time (s) to come free */
+const CAUGHT = 0.3, CAUGHT_FOR = 0.15, FREE_FOR = 0.3;
 const v0 = new THREE.Vector3(), v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), q0 = new THREE.Quaternion(), q1 = new THREE.Quaternion();
 const m0 = new THREE.Matrix4(), ZERO = new THREE.Vector3(), ray = new THREE.Ray();
 
@@ -95,7 +99,7 @@ export class Ragdoll {
       const bone = findChildByName(model, name);
       if (!bone) throw new Error("ragdoll bone missing: " + name);
       const world = bone.getWorldPosition(new THREE.Vector3());
-      const p: Point = { bone, world, last: world.clone(), next: new THREE.Vector3() };
+      const p: Point = { bone, world, last: world.clone(), next: new THREE.Vector3(), free: 0 };
       byName.set(name, p);
       this.points.push(p);
     }
@@ -105,7 +109,7 @@ export class Ragdoll {
     this.roots = new Roots(t.world.x > a.world.x ? t : a, t.world.x > a.world.x ? a : t, n.world.x > r.world.x ? n : r, n.world.x > r.world.x ? r : n);
     for (const limb of spec.limbs) {
       const pts = limb.map((name) => byName.get(name)!);
-      for (let i = 0; i < pts.length - 1; i++) this.constraints.push({ a: pts[i], b: pts[i + 1], distance: pts[i].world.distanceTo(pts[i + 1].world) });
+      for (let i = 0; i < pts.length - 1; i++) this.constraints.push({ a: pts[i], b: pts[i + 1], distance: pts[i].world.distanceTo(pts[i + 1].world), limb: true, long: 0 });
       this.limbs.push(pts);
     }
     const bone = findChildByName(model, spec.root);
@@ -118,7 +122,7 @@ export class Ragdoll {
     bone.removeFromParent();
     bone.scale.x = -1; // as ev.io (the model's mirror; its other scales are dropped, as in ev.io)
     scene.add(bone);
-    for (let i = 1; i < tops.length; i++) for (let k = 0; k < i; k++) this.constraints.push({ a: tops[i], b: tops[k], distance: tops[i].world.distanceTo(tops[k].world) });
+    for (let i = 1; i < tops.length; i++) for (let k = 0; k < i; k++) this.constraints.push({ a: tops[i], b: tops[k], distance: tops[i].world.distanceTo(tops[k].world), limb: false, long: 0 });
     this.step(timeScale, 0, false);
     if (impulse) this.kick(timeScale, impulse);
   }
@@ -156,10 +160,11 @@ export class Ragdoll {
     }
     for (const p of this.points) {
       v0.subVectors(p.next, p.world);
-      const hit = this.world ? this.world.moveSphere(p.world, v0, RADIUS) : (p.world.add(v0), false);
+      const hit = this.world && p.free <= 0 ? this.world.moveSphere(p.world, v0, RADIUS) : (p.world.add(v0), false);
       p.next.copy(p.world);
       if (hit) p.last.sub(p.world).multiplyScalar(0.9).add(p.world);
     }
+    if (integrate) this.free(dt);
     if (!integrate) for (const p of this.points) p.last.copy(p.world);
     // the root bone follows the four roots
     const turn = q0.multiplyQuaternions(this.roots.quat(q1), this.rootsRotationInverse);
@@ -170,6 +175,23 @@ export class Ragdoll {
       const b = limb[i - 1], w = limb[i];
       const local = b.bone.worldToLocal(v2.copy(w.world));
       b.bone.quaternion.multiply(q1.setFromUnitVectors(w.bone.position, local));
+    }
+  }
+
+  /**
+   * Ours only: a point caught behind a wall or an edge while the body flies on stretched the model by up to 2 m until
+   * the player came back. It now passes through what holds it. (Every kick stretches a body for a few hundredths of a
+   * second: that stays.)
+   */
+  private free(dt: number) {
+    for (const p of this.points) p.free = Math.max(0, p.free - dt);
+    for (const c of this.constraints) {
+      if (c.a.world.distanceTo(c.b.world) - c.distance < CAUGHT) { c.long = 0; continue; }
+      c.long += dt;
+      if (c.long < CAUGHT_FOR) continue;
+      c.long = 0;
+      const mid = this.roots.center(v1);
+      (c.limb || c.b.world.distanceTo(mid) > c.a.world.distanceTo(mid) ? c.b : c.a).free = FREE_FOR;
     }
   }
 
