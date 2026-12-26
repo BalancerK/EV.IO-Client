@@ -97,6 +97,34 @@ export function skinSoundsFor(weaponId: number, userInfo: Record<string, string>
   return skin ? sounds.get(skinKey(skin)) ?? null : null;
 }
 
+/**
+ * Where a gun with a skin is held, aimed and carried in a sprint: the skin's own numbers (all-skins,
+ * field_weapon_data), by the skin's model as ev.io writes it: its base address, slash and all, before a
+ * path with a slash of its own ("https://ev.io//sites/..."). ev.io compares the whole text, so a player's
+ * skin address written in another way keeps the weapon's own places; so does ours. ev.io takes each in place of the weapon's own
+ * (_applyWeaponPositionOffsets, _applySprintRotationAndOffset); the ones a skin does not name stay the
+ * weapon's. The list holds the plain weapons too. As in ev.io, a model's first entry counts.
+ */
+const POSE_NUMBERS = ["positionX", "positionY", "positionZ", "zoomPositionX", "zoomPositionY", "zoomPositionZ", "sprintRotX", "sprintRotY", "sprintRotZ", "sprintPosX", "sprintPosY", "sprintPosZ"] as const;
+export const poseKey = (path: string) => CMS_BASE + "/" + path;
+export type SkinPose = Partial<Record<(typeof POSE_NUMBERS)[number], number>>;
+export function parseSkinPoses(list: unknown): Record<string, SkinPose> {
+  const out: Record<string, SkinPose> = {}, seen = new Set<string>();
+  if (!Array.isArray(list)) return out;
+  for (const v of list) {
+    if (!v || typeof v.field_model !== "string" || !v.field_model) continue;
+    const key = poseKey(v.field_model);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let data: any;
+    try { data = JSON.parse(v.field_weapon_data); } catch { continue; }
+    const pose: SkinPose = {};
+    for (const k of POSE_NUMBERS) { const n = data?.[k] == null ? NaN : Number(data[k]); if (Number.isFinite(n)) pose[k] = n; }
+    if (Object.keys(pose).length) out[key] = pose;
+  }
+  return out;
+}
+
 /** The JSON:API document out of a game-server reply, if the reply is a weapon list. */
 export function weaponListOf(reply: unknown): any | null {
   const r = reply as any;

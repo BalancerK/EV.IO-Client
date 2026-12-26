@@ -14,6 +14,8 @@
 // Lit by copies of the map's lights without shadow maps. ev.io's gun lights share the map's shadow,
 // so its gun darkens in shade; ours casts one ray a tick from the eye towards the sun through the
 // collision world and eases the sun down to the map's shade (1 - shadowStrength) when it is blocked.
+// A gun with a see-through part takes no shadow in ev.io (Soul LR and other skins with a glow): it stays
+// lit, and only the hands' colours darken.
 // Firing (step 3.4, ev.io's _onFire, _setWeaponPos): on our shot the gun kicks back and up for 16
 // ticks (the weapon's recoil; a melee weapon swings), a muzzle flash shows at BIND_BULLET for 0.7
 // ticks, a shell flies out (spawnShells) and the caller puffs gun smoke. A switch dips the gun out
@@ -83,6 +85,11 @@ export class ViewModel {
   private shade = 1;
   private readonly sunDir = new THREE.Vector3();
   private sunLit = 1;
+  /** the gun in hand darkens in shade (ev.io's receiveShadow) */
+  private receives = true;
+  /** the arms' materials and their own colours */
+  private armColors: { m: { color: THREE.Color }; own: THREE.Color }[] = [];
+  private armShade = 1;
   private sunTick = -1;
   private data: FirstPersonData | undefined;
   private readonly base = new THREE.Vector3(...WEAPON_POV_BASE);
@@ -161,6 +168,12 @@ export class ViewModel {
 
   setArms(left: THREE.Object3D, right: THREE.Object3D) {
     this.leftArm = left; this.rightArm = right;
+    const seen = new Set<unknown>();
+    this.armColors = []; this.armShade = 1;
+    for (const arm of [left, right]) arm.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      for (const m of (Array.isArray(o.material) ? o.material : [o.material]) as any[]) if (m.color && !seen.has(m)) { seen.add(m); this.armColors.push({ m, own: m.color.clone() }); }
+    });
     if (this.model) this.attachArms();
   }
 
@@ -177,6 +190,8 @@ export class ViewModel {
     if (data?.singleHand) { this.modelLeft = template.clone(); this.modelLeft.scale.set(s, s, s); this.group2Left.add(this.modelLeft); }
     this.model = m;
     this.data = data;
+    this.receives = true;
+    template.traverse((o) => { if (o.userData.receives === false) this.receives = false; });
     this.group2.add(m);
     this.base.set(...WEAPON_POV_BASE);
     if (firstPersonOffset) this.base.add(firstPersonOffset as THREE.Vector3);
@@ -232,7 +247,9 @@ export class ViewModel {
       this.sunTarget = !this.shadows || sees(eye, this.sunEnd.copy(this.sunDir).multiplyScalar(60).add(eye)) ? 1 : 0;
     }
     this.sunLit = push(this.sunLit, this.sunTarget, 0.25 * Math.max(v, 0));
-    this.sun.intensity = this.sunIntensity * (this.shade + (1 - this.shade) * this.sunLit);
+    const lit = this.shade + (1 - this.shade) * this.sunLit, arms = this.receives ? 1 : lit;
+    this.sun.intensity = this.sunIntensity * (this.receives ? lit : 1);
+    if (arms !== this.armShade) { this.armShade = arms; for (const a of this.armColors) a.m.color.copy(a.own).multiplyScalar(arms); }
   }
   private sunTarget = 1;
   /** The map's shadows are drawn; off, nothing shades the gun either (ev.io: a map that casts none). */

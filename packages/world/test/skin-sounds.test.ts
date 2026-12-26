@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseSkinSounds, skinSoundsFor } from "../src/weapons.ts";
+import { parseSkinPoses, parseSkinSounds, skinSoundsFor } from "../src/weapons.ts";
 import { SnapshotPacker, zoneAt } from "../src/snapshot.ts";
 
 test("skin sounds: kept by model path, short values dropped, paths become ev.io URLs", () => {
@@ -24,4 +24,14 @@ test("zone: sent when it changes, moved from start to end over the duration", ()
   assert.deepEqual(zoneAt(z, 300 + 250), [25, -25, 200]); // half of 25 s at 20 ticks a second
   assert.deepEqual(zoneAt(z, 5000), [50, -50, 100]);
   assert.deepEqual(p.zone({ roomParams: { gameModeId: "ffa" } }), { type: "zone", zone: null });
+});
+
+test("skin poses: a skin's own places, numbers in strings too; what it does not name is left out", () => {
+  const p = parseSkinPoses([
+    { field_model: "/m/SoulLR.evobj", field_weapon_data: '{"positionY": 0.2, "zoomPositionY": "-.1", "positionX": null, "dmg": 5}' },
+    { field_model: "/m/SoulLR.evobj", field_weapon_data: '{"positionY": 9}' }, // (the first entry counts)
+    { field_model: "/m/none.evobj" }, { field_model: "/m/broken.evobj", field_weapon_data: "{" }, { field_model: "/m/other.evobj", field_weapon_data: '{"dmg": 5}' },
+  ]);
+  assert.deepEqual(p, { "https://ev.io//m/SoulLR.evobj": { positionY: 0.2, zoomPositionY: -0.1 } });
+  assert.deepEqual(parseSkinPoses(null), {});
 });

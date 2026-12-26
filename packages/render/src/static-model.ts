@@ -51,7 +51,7 @@ function meshObject(node: SceneNode, mesh: ObjectMesh, materials: MaterialSet, c
   const lightmapIndex = node.features & 8 ? node.lightmapTextureIndex! : -1;
   const materialIndex = (i: number) => node.materialIndices?.[i] ?? 0;
   // ev.io: cast and receive only for nodes flagged 16 whose materials are all opaque
-  const shadows = cast && !!(node.features & 16) && mesh.submeshes.every((_, i) => !materials.isTransparent(materialIndex(i)));
+  const receives = !!(node.features & 16) && mesh.submeshes.every((_, i) => !materials.isTransparent(materialIndex(i))), shadows = cast && receives;
   if (world) return chunked(g, mesh, mesh.submeshes.map((_, i) => materials.get(materialIndex(i), lightmapIndex, shadows)), shadows, world, stats);
   let total = 0;
   for (const s of mesh.submeshes) total += s.indexBuffer.length;
@@ -67,6 +67,7 @@ function meshObject(node: SceneNode, mesh: ObjectMesh, materials: MaterialSet, c
   g.setIndex(new THREE.BufferAttribute(index, 1));
   const m = new THREE.Mesh(g, mats);
   m.castShadow = shadows; m.receiveShadow = shadows;
+  m.userData.receives = receives; // (the gun in first person: no shadow map, shaded by first-person.ts)
   stats.meshes++; stats.groups += mesh.submeshes.length; stats.triangles += total / 3;
   return m;
 }

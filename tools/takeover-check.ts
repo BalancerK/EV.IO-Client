@@ -71,7 +71,10 @@ const recorder = process.env.EVIO_RECORDER as "heavy" | "light" | undefined;
 const jitter = process.env.EVIO_JITTER ? process.env.EVIO_JITTER.split(",").map(Number) : null;
 // EVIO_HELPER=1: ev.io's own client only as a helper, as in the extension; 0: whole, but watched (evcost)
 const lite = process.env.EVIO_HELPER;
-const ext = makeHarnessExtension("harness-ext-takeover" + (process.env.EVIO_RUN ? "-" + process.env.EVIO_RUN : ""), [...(recorder ? [RECORDER_PATCH] : []), CAMERA_PATCH], [...(Number(process.env.EVIO_BOT_DAMAGE) > 0 ? [] : [HARMLESS_BOTS]), ...(/boss|specnext|portal|bomb|glide/.test(process.env.EVIO_PHASES ?? "") ? [PLACE] : []), HOOK, ...(/ammo/.test(process.env.EVIO_PHASES ?? "") ? [EMPTY] : []), ...(process.env.EVIO_DUST === "1" ? [DUST] : []), ...BOT_DEBUG, ...(jitter ? [JITTER] : [])]);
+// EVIO_SKIN=field=model URL: everyone's gun has this skin (the "skin" phase, with EVIO_GUN: the weapon's id)
+const [skinField, skinModel] = (process.env.EVIO_SKIN ?? "").split("=");
+const SKIN: FilePatch = { file: "sim/bundle.js", from: "roster.push({ user: s2.sessionId, field: PROP_KEY_SKIN_URL, value: s2.skinUrl });", to: `roster.push({ user: s2.sessionId, field: PROP_KEY_SKIN_URL, value: s2.skinUrl }); roster.push({ user: s2.sessionId, field: ${JSON.stringify(skinField)}, value: ${JSON.stringify(skinModel)} });` };
+const ext = makeHarnessExtension("harness-ext-takeover" + (process.env.EVIO_RUN ? "-" + process.env.EVIO_RUN : ""), [...(recorder ? [RECORDER_PATCH] : []), CAMERA_PATCH], [...(skinModel ? [SKIN] : []), ...(Number(process.env.EVIO_BOT_DAMAGE) > 0 ? [] : [HARMLESS_BOTS]), ...(/boss|specnext|portal|bomb|glide/.test(process.env.EVIO_PHASES ?? "") ? [PLACE] : []), HOOK, ...(/ammo/.test(process.env.EVIO_PHASES ?? "") ? [EMPTY] : []), ...(process.env.EVIO_DUST === "1" ? [DUST] : []), ...BOT_DEBUG, ...(jitter ? [JITTER] : [])]);
 const simFiles = new Set(["three.core.min.js", "three.module.min.js", "physics_extracted.js"]);
 // EVIO_HEADLESS=1: no window (a Chromium with extensions, e.g. Playwright's own)
 const { ctx, profile } = await launchWithExtension(ext, process.env.EVIO_HEADLESS === "1");
@@ -903,6 +906,15 @@ try {
       await second.close();
     }],
     // the sniper's scope: sniper_shotgun mode (EVIO_START_MODE); aims with it held
+    // a gun with a skin in hand, held, aimed and carried in a sprint (EVIO_SKIN, EVIO_GUN)
+    ["skin", async () => {
+      const gun = Number(process.env.EVIO_GUN ?? 9), weapon = async () => page.evaluate(async () => (await (globalThis as any).__evioClient.players()).find((p: any) => p.local)?.weapon);
+      for (let i = 1; i <= 9 && (await weapon()) !== gun; i++) { await page.keyboard.press("Digit" + i); await page.waitForTimeout(900); }
+      console.log("skin: weapon", await weapon());
+      await page.waitForTimeout(4000); await shot("skin");
+      await page.mouse.down({ button: "right" }); await page.waitForTimeout(1500); await shot("skin-aim"); await page.mouse.up({ button: "right" }); await page.waitForTimeout(800);
+      await page.keyboard.down("Shift"); await page.keyboard.down("KeyW"); await page.waitForTimeout(1200); await shot("skin-sprint"); await page.keyboard.up("KeyW"); await page.keyboard.up("Shift");
+    }],
     ["scope", async () => {
       const weapon = async () => page.evaluate(async () => (await (globalThis as any).__evioClient.players()).find((p: any) => p.local)?.weapon);
       for (let i = 1; i <= 9 && (await weapon()) !== 6; i++) { await page.keyboard.press("Digit" + i); await page.waitForTimeout(900); }

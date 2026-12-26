@@ -21,7 +21,7 @@ import { readStatePacket } from "./guards.ts";
 import schema from "../../protocol/schema/1-7-1.json" with { type: "json" };
 import { emptyStateView, StateDecoder, type Schema, type StateView } from "../../protocol/src/decode.ts";
 import { SnapshotPacker, type WorldMessage } from "../../world/src/snapshot.ts";
-import { CMS_BASE, parseSkinSounds, parseWeaponList, weaponIcons, weaponListOf } from "../../world/src/weapons.ts";
+import { CMS_BASE, parseSkinPoses, parseSkinSounds, parseWeaponList, weaponIcons, weaponListOf } from "../../world/src/weapons.ts";
 import { packProjectiles, projectileLooks } from "../../world/src/projectiles.ts";
 import { hudState } from "../../hud/src/state.ts";
 import { setPhrases } from "../../hud/src/texts.ts";
@@ -66,12 +66,12 @@ const post = (m: unknown) => (self as unknown as Worker).postMessage(m);
 // "~2`{user, field, value}" sets one field. We keep the skins: fields "skinUrl" and "...SkinUrl", and
 // the colour shaders ("allColorShaders").
 let profiles: Record<string, Record<string, string>> = {};
-// the weapon skins' own sounds: ev.io's all-skins list (it loads it too, when a game loads), once
-let skinSoundsAsked = false;
-function loadSkinSounds() {
-  if (skinSoundsAsked) return;
-  skinSoundsAsked = true;
-  fetch(CMS_BASE + "/all-skins").then((r) => (r.ok ? r.json() : null)).then((list) => { takeover.skinSounds = parseSkinSounds(list); }).catch(() => { skinSoundsAsked = false; });
+// the weapon skins' own sounds and places in the hand: ev.io's all-skins list (it loads it too, when a game loads), once
+let skinListAsked = false;
+function loadSkinList() {
+  if (skinListAsked) return;
+  skinListAsked = true;
+  fetch(CMS_BASE + "/all-skins").then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status))))).then((list) => { takeover.skinSounds = parseSkinSounds(list); send({ type: "skinPoses", poses: parseSkinPoses(list) }); }).catch(() => { skinListAsked = false; });
 }
 function onUserInfo(code: string, json: string) {
   let data: unknown;
@@ -248,7 +248,7 @@ self.onmessage = (ev: MessageEvent) => {
   else if (m.type === "physics") takeover.setPhysics(m.sources).then(() => post({ type: "takeover", started: takeover.active, stats: takeover.stats }), (err) => post({ type: "error", fatal: true, message: "movement code: " + err }));
   else if (m.type === "takeover") {
     if (m.settings) takeover.settings = { ...takeover.settings, ...m.settings };
-    if (m.on) { takeover.start(state, localId); speedLinesSent = 0; weaponSent = -1; loadSkinSounds(); } else takeover.stop();
+    if (m.on) { takeover.start(state, localId); speedLinesSent = 0; weaponSent = -1; loadSkinList(); } else takeover.stop();
     lastInput = null; sockets.setPlaying(takeover.active);
     post({ type: "takeover", started: takeover.active, stats: takeover.stats });
   } else if (m.type === "input") {

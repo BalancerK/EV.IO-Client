@@ -45,7 +45,7 @@ import { fieldOfView, placeEye, ViewModel, zoomLevel, type FovSettings, type FpF
 import { poseLerp } from "./eye.ts";
 import { MeleeEffects, type MeleeFrame } from "./melee-effects.ts";
 import { AbilityPreviews } from "./ability-previews.ts";
-import { WEAPON_SKIN_FIELDS } from "../../world/src/weapons.ts";
+import { poseKey, WEAPON_SKIN_FIELDS, type SkinPose } from "../../world/src/weapons.ts";
 import { weaponSpread } from "../../client/src/spread.ts";
 import { crosshairState, sameCrosshair, type CrosshairMessage } from "../../client/src/crosshair.ts";
 import { placeNumber, type DamageNumber, type ScreenNumber } from "../../world/src/damage-numbers.ts";
@@ -271,7 +271,7 @@ function spectateFirstPerson(r: RosterEntry, dt: number, t: number, timeScale: n
   if (fov !== camera.fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
   fpFov = true;
   const shown = curP.switchCountdown > 0.5 * curP.switchDuration && curP.oldEquippedWeaponId >= 0 ? curP.oldEquippedWeaponId : curP.equippedWeaponId;
-  updateViewWeapon(shown);
+  updateViewWeapon(shown, r.id);
   camera.updateMatrixWorld();
   gunShown = gunOn && cur![8] !== 1 && !(cur![3] & RF.HIDE_FP_GUN) && viewModel.frame(f, camera, zoom, {
     hideWhenAiming: viewSettings.disableGunVisibilityADS, sees: collision ? (a, b) => collision!.visible(a, b) : null,
@@ -474,17 +474,21 @@ function loadArms() {
   const arm = (f: string) => fetchBytes(GAME.PUBLIC_DIR + "data/" + f).then((b) => buildWeaponTemplate(readObjectModel(b)));
   Promise.all([arm("leftarm.evobj"), arm("rightarm.evobj")]).then(([l, r]) => viewModel.setArms(l.object, r.object)).catch(() => { armsAsked = false; /* no arms: the gun alone, until the next weapon */ });
 }
-/** The gun the local player holds in first person: ev.io's full model (LOD on low detail), or their weapon skin. */
-function updateViewWeapon(weaponId: number) {
+/** The gun in first person, held by us or by the player we follow (id): ev.io's full model (LOD on low detail), or their weapon skin, held where the skin says. */
+let skinPoses: Record<string, SkinPose> = {};
+function updateViewWeapon(weaponId: number, id: string | null) {
   const w = weapons[weaponId];
-  if (!w || w.invisible || !localId) { viewWeaponPath = ""; viewModel.setWeapon("", new THREE.Group(), undefined, undefined); return; }
-  const skinField = WEAPON_SKIN_FIELDS[weaponId], skin = skinField ? profiles[localId]?.[skinField] : undefined;
+  if (!w || w.invisible || !id) { viewWeaponPath = ""; viewModel.setWeapon("", new THREE.Group(), undefined, undefined); return; }
+  const skinField = WEAPON_SKIN_FIELDS[weaponId], skin = skinField ? profiles[id]?.[skinField] : undefined;
   const url = skin || (viewSettings.lowDetailWeapons ? w.lod : w.model);
-  const path = withShader(pathOf(url), shaderOf(localId, weaponId === SWORD_ID ? "sword" : "gun"));
+  const path = withShader(pathOf(url), shaderOf(id, weaponId === SWORD_ID ? "sword" : "gun"));
   if (viewWeaponPath === path) return;
   viewWeaponPath = path;
   loadArms();
-  weaponTemplate(path).then((t) => { if (!t) setTimeout(() => { if (viewWeaponPath === path) viewWeaponPath = ""; }, SKIN_RETRY_MS + 100); if (t && viewWeaponPath === path) viewModel.setWeapon(path, t.object, t.file.firstPersonOffset, w.fp); });
+  weaponTemplate(path).then((t) => { if (!t) setTimeout(() => { if (viewWeaponPath === path) viewWeaponPath = ""; }, SKIN_RETRY_MS + 100); if (t && viewWeaponPath === path) {
+    const pose = skinPoses[skin || poseKey(pathOf(url))];
+    viewModel.setWeapon(pose ? path + " " + JSON.stringify(pose) : path, t.object, t.file.firstPersonOffset, pose && w.fp ? { ...w.fp, ...pose } : w.fp);
+  } });
 }
 let viewWeaponPath = "";
 let gunShown = false, fpFov = false, gunOn = true;
@@ -916,6 +920,7 @@ function onWorld(m: WorldMessage) {
     return;
   }
   else if (m.type === "profiles") profiles = m.profiles;
+  else if (m.type === "skinPoses") { skinPoses = m.poses; viewWeaponPath = ""; } // (the gun in hand takes its place)
   else if (m.type === "weapons") { weapons = m.weapons; pickups?.refresh(weapons); if (projectiles && m.projectiles) projectiles.looks = m.projectiles; else if (m.projectiles) pendingLooks = m.projectiles; }
   else if (m.type === "zone") zoneInfo = m.zone;
   else if (m.type === "spawns") pickups?.setSpawns(m.spawns, m.noGun, weapons);
@@ -1335,7 +1340,7 @@ function render() {
     if (fov !== camera.fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
     // a switch shows the old weapon until half way (ev.io's FirstPersonRenderer)
     const c0 = lp.cur, shown = c0.switchCountdown > 0.5 * c0.switchDuration ? c0.oldEquippedWeaponId : c0.equippedWeaponId;
-    updateViewWeapon(shown);
+    updateViewWeapon(shown, localId);
     camera.updateMatrixWorld();
     const shot = lastShots >= 0 && lp.shots > lastShots;
     lastShots = lp.shots;

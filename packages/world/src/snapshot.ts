@@ -100,6 +100,8 @@ export interface LocalMessage { type: "local"; id: string | null }
  * shaders ("allColorShaders", see color-shaders.ts).
  */
 export interface ProfilesMessage { type: "profiles"; profiles: Record<string, Record<string, string>> }
+/** Where guns with a skin are held, by the skin's model address (weapons.ts, parseSkinPoses). */
+export interface SkinPosesMessage { type: "skinPoses"; poses: Record<string, import("./weapons.ts").SkinPose> }
 /** ev.io's weapon list, reduced to what drawing needs (see weapons.ts). */
 export interface WeaponsMessage { type: "weapons"; weapons: import("./weapons.ts").WeaponTable; projectiles?: Record<number, import("./projectiles.ts").ProjectileLook> }
 /** The weapon spawns' state, by map spawn index, and the game mode; sent when it changes. */
@@ -152,7 +154,7 @@ export interface PoseMessage { type: "pose"; tick: number; at: number; period: n
   hurtTick?: number; flinch?: number;
   /** examining: the camera's own yaw and pitch (we do not turn); wheel steps for its distance */
   view?: [number, number]; leash?: number[] }
-export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | WeaponsMessage | SpawnsMessage | ZoneMessage | PoseMessage | LookMessage | ShotsMessage;
+export type WorldMessage = TickMessage | RosterMessage | MapMessage | LocalMessage | ProfilesMessage | SkinPosesMessage | WeaponsMessage | SpawnsMessage | ZoneMessage | PoseMessage | LookMessage | ShotsMessage;
 
 /** Packs ev.io's fullGameState.players into a snapshot. Slots are kept per id across calls. */
 export class SnapshotPacker {
